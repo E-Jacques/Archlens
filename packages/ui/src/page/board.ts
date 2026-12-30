@@ -1,12 +1,11 @@
 // Dessin d'un plan : des blocs, des flèches, des cadres. Sert à la carte des écrans et à la carte d'un écran.
-import { g as svg, h } from '../lib/dom.js';
-import { camera, PHONE } from '../lib/nav.js';
-import { SIGN, TONE } from './delta.js';
-import { press, textWidth } from './map.js';
-import type { Pad } from './parts.tsx';
+import { g as svg, h } from '../lib/dom.ts';
+import { camera, PHONE, type Box, type Eye, type Pad, type Point } from '../lib/nav.ts';
+import { SIGN, TONE } from './delta.ts';
+import { press, textWidth } from './map.ts';
 import type { Surface } from './state.ts';
 
-export type Point = [number, number];
+export type { Point };
 export interface Block { id: string; name: string; sub?: string; title?: string; x: number; y: number; w: number; h: number; round?: boolean; outside?: boolean; status?: string; /** Ce qui y change, ligne par ligne. */ notes?: { status?: string; text: string }[] }
 /** Hauteur d'une ligne de changement. */
 export const NOTE = 18;
@@ -17,7 +16,7 @@ export interface Plan { blocks: Block[]; arrows: Arrow[]; zones: Zone[]; titles:
 /** Ce qui reste allumé. */
 export interface Lit { nodes: Set<string>; edges: Set<string>; chosen?: string }
 
-export const wide = textWidth as (t: string, size: number) => number;
+export const wide = textWidth;
 /** Coupe à la largeur donnée. `tail` : garde la fin, plus parlante dans une adresse. */
 export function clip(s: string, size: number, room: number, tail = false): string {
   if (wide(s, size) <= room) return s;
@@ -26,7 +25,7 @@ export function clip(s: string, size: number, room: number, tail = false): strin
   while (k > 3 && wide(cut(), size) > room) k--;
   return cut();
 }
-const tone = (s?: string) => (s ? `.${(TONE as Record<string, string>)[s]}` : '');
+const tone = (s?: string) => (s ? `.${TONE[s]}` : '');
 const TIP = 10;
 
 function road({ pts, flat }: Arrow): { line: string; tip: string } {
@@ -42,21 +41,21 @@ function road({ pts, flat }: Arrow): { line: string; tip: string } {
   return { line, tip: `M${z.join(' ')}L${side(1)}L${side(-1)}z` };
 }
 
-export function board(plan: Plan, o: { pad: Pad; label: string; onpick: (id: string) => void; /** Ce qu'une remarque viserait, par bloc. */ target?: (id: string) => string | undefined; onempty: () => void; at?: { x: number; y: number; k: number }; save?: (v: { x: number; y: number; k: number }) => void }): Surface {
-  const el = h('div.seq.plan', { tabindex: 0, ariaLabel: o.label }) as HTMLElement;
-  const world = svg('g'); const root = svg('svg', {}, world) as SVGSVGElement; el.append(root);
+export function board(plan: Plan, o: { pad: Pad; label: string; onpick: (id: string) => void; /** Ce qu'une remarque viserait, par bloc. */ target?: (id: string) => string | undefined; onempty: () => void; at?: Eye; save?: (v: Eye) => void }): Surface {
+  const el = h('div.seq.plan', { tabindex: 0, ariaLabel: o.label });
+  const world = svg('g'); const root = svg('svg', {}, world); el.append(root);
   const all: Point[] = [...[...plan.blocks, ...plan.zones].flatMap((b): Point[] => [[b.x, b.y], [b.x + b.w, b.y + b.h]]), ...plan.titles.map((t): Point => [t.x, t.y - 16]), ...plan.arrows.flatMap((a) => a.pts)];
-  const box = (ps: Point[], m: number) => { const [xs, ys] = [0, 1].map((i) => ps.map((p) => p[i])); const [x, y] = [Math.min(...xs) - m, Math.min(...ys) - m]; return [x, y, Math.max(...xs) + m - x, Math.max(...ys) + m - y]; };
-  const whole = all.length ? box(all, 12) : [0, 0, 100, 100];
+  const box = (ps: Point[], m: number): Box => { const [xs, ys] = [0, 1].map((i) => ps.map((p) => p[i])); const [x, y] = [Math.min(...xs) - m, Math.min(...ys) - m]; return [x, y, Math.max(...xs) + m - x, Math.max(...ys) + m - y]; };
+  const whole: Box = all.length ? box(all, 12) : [0, 0, 100, 100];
   const cam = camera(el, {
-    draw: ({ x, y, k }: { x: number; y: number; k: number }) => world.setAttribute('transform', `translate(${x} ${y}) scale(${k})`),
+    draw: ({ x, y, k }) => world.setAttribute('transform', `translate(${x} ${y}) scale(${k})`),
     world: () => whole, min: 0.08, max: 2.5, pad: o.pad,
-    onempty: (q: number[]) => { const r = el.getBoundingClientRect(); if (document.elementFromPoint(q[0] + r.left, q[1] + r.top)?.closest('.pick')) return false; o.onempty(); return true; },
-  } as never) as { v: { x: number; y: number; k: number }; set(t: object): void; fly(t: object, ms?: number): void; zoom(f: number): void; view(b: number[], top?: number): { x: number; y: number; k: number }; apply(): void; used: boolean };
+    onempty: (q) => { const r = el.getBoundingClientRect(); if (document.elementFromPoint(q[0] + r.left, q[1] + r.top)?.closest('.pick')) return false; o.onempty(); return true; },
+  });
 
   const items = new Map<string, Element>();
   const hold = (k: string, e: Element) => { items.set(k, e); return e; };
-  const sign = (s?: string) => (s ? `${(SIGN as Record<string, string>)[s]} ` : '');
+  const sign = (s?: string) => (s ? `${SIGN[s]} ` : '');
   world.append(
     ...plan.zones.map((z) => (z.hex ? svg('polygon.hexa', { points: ((s) => [[z.x, z.y + z.h / 2], [z.x + s, z.y], [z.x + z.w - s, z.y], [z.x + z.w, z.y + z.h / 2], [z.x + z.w - s, z.y + z.h], [z.x + s, z.y + z.h]])(60).map((p) => p.join()).join(' ') }) : svg('rect.module', { x: z.x, y: z.y, width: z.w, height: z.h, rx: 14 }))),
     ...plan.zones.filter((z) => z.name).map((z) => svg('text.titre-module', z.hex ? { x: z.x + z.w / 2, y: z.y + 30, 'text-anchor': 'middle' } : { x: z.x + 16, y: z.y + 26 }, svg('title', {}, z.name!), clip(z.name!, 14, z.w - (z.hex ? 150 : 30)))),

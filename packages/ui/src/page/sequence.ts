@@ -1,11 +1,10 @@
 // Dessin d'une séquence : ce qui est visible, où, puis le SVG. Une version, ou deux côte à côte.
 import type { Frame, LaneView, SequenceView, Step, StepNode } from '@archlens/core/review/sequences.ts';
-import { g as svg, h } from '../lib/dom.js';
-import { camera, PHONE } from '../lib/nav.js';
+import { g as svg, h } from '../lib/dom.ts';
+import { camera, PHONE, type Pad } from '../lib/nav.ts';
 import { uniq } from '../lib/text.ts';
-import { SIGN, TONE } from './delta.js';
-import { pname, press, textWidth } from './map.js';
-import type { Pad } from './parts.tsx';
+import { SIGN, TONE } from './delta.ts';
+import { pname, press, textWidth } from './map.ts';
 import type { Surface } from './state.ts';
 
 /** `tout` : les deux versions fondues, en couleurs. `avant` et `après` : une seule, sans couleur. */
@@ -95,7 +94,7 @@ function layout(v: SequenceView, side: Side, open: Set<number>) {
   const spans = msgs.map((m) => ({ lo: Math.min(m.a, m.b), hi: Math.max(m.a, m.b), w: Math.max(width(m.label, 14) + (m.s.status ? 16 : 0), width(m.ret, 12.5)) + 44 })).filter((s) => s.hi > s.lo).sort((p, q) => p.hi - p.lo - (q.hi - q.lo));
   for (const s of spans) { const have = gaps.slice(s.lo, s.hi).reduce((p, q) => p + q, 0); if (have < s.w) for (let i = s.lo; i < s.hi; i++) gaps[i] += (s.w - have) / (s.hi - s.lo); }
   const x: number[] = []; lanes.forEach((_, i) => x.push(i ? x[i - 1] + gaps[i - 1] : wide[0] / 2 + 20));
-  const boxes = groups.map((q) => { const is = q.lanes.map((l) => at.get(l.id)!); const lo = x[is[0]] - wide[is[0]] / 2 - 14; const hi = x[is.at(-1)!] + wide[is.at(-1)!] / 2 + 14; return { name: pname(q.project) as string, x: lo, w: hi - lo }; });
+  const boxes = groups.map((q) => { const is = q.lanes.map((l) => at.get(l.id)!); const lo = x[is[0]] - wide[is[0]] / 2 - 14; const hi = x[is.at(-1)!] + wide[is.at(-1)!] / 2 + 14; return { name: pname(q.project), x: lo, w: hi - lo }; });
   const W = Math.max(...lanes.map((_, i) => x[i] + wide[i] / 2), ...frames.map((f) => x[f.lo] + 60 + width(cut(f.parts[0].label, 74), 13))) + 34;
   return { lanes, x, wide, msgs, frames, boxes, W, H: y + 26, empty: !call };
 }
@@ -105,15 +104,15 @@ export interface SequenceOptions { pad: Pad; split: boolean; names: [string, str
 /** Une version de la séquence dans son cadre. `tell` : ce que la souris survole, pour l'autre version. */
 function pane(v: SequenceView, side: Side, o: SequenceOptions, tell: (key?: string) => void, refold: (id: number) => void, pad: Pad) {
   const el = h('div.seq', { tabindex: 0, ariaLabel: side === 'tout' ? 'Diagramme de séquence' : `Diagramme de séquence, ${side}` }) as HTMLElement;
-  const world = svg('g'); const root = svg('svg', {}, world) as SVGSVGElement;
+  const world = svg('g'); const root = svg('svg', {}, world);
   el.append(root);
   let p: ReturnType<typeof layout>; let head: SVGGElement; let keys = new Map<string, Element[]>();
   const cam = camera(el, {
-    draw: ({ x, y, k }: { x: number; y: number; k: number }) => { world.setAttribute('transform', `translate(${x} ${y}) scale(${k})`); head?.setAttribute('transform', `translate(0 ${Math.max(0, (pad()[0] - 12 - y) / k)})`); },
-    world: () => p && [0, 0, p.W, p.H], min: 0.12, max: 2.5, pad, onempty: (q: number[]) => { const r = el.getBoundingClientRect(); return !document.elementFromPoint(q[0] + r.left, q[1] + r.top)?.closest('.pick'); },
-  } as never) as { v: { x: number; y: number; k: number }; set(t: object): void; fly(t: object, ms?: number): void; zoom(f: number): void; view(b: number[], top?: number): object; apply(): void };
-  const tone = (s?: string) => (side === 'tout' && s ? `.${(TONE as Record<string, string>)[s]}` : '');
-  const sign = (s?: string) => (side === 'tout' && s ? `${(SIGN as Record<string, string>)[s]} ` : '');
+    draw: ({ x, y, k }) => { world.setAttribute('transform', `translate(${x} ${y}) scale(${k})`); head?.setAttribute('transform', `translate(0 ${Math.max(0, (pad()[0] - 12 - y) / k)})`); },
+    world: () => p && [0, 0, p.W, p.H], min: 0.12, max: 2.5, pad, onempty: (q) => { const r = el.getBoundingClientRect(); return !document.elementFromPoint(q[0] + r.left, q[1] + r.top)?.closest('.pick'); },
+  });
+  const tone = (s?: string) => (side === 'tout' && s ? `.${TONE[s]}` : '');
+  const sign = (s?: string) => (side === 'tout' && s ? `${SIGN[s]} ` : '');
 
   const light = (key?: string) => {
     const own = key ? keys.get(key) : undefined;

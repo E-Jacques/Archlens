@@ -6,7 +6,7 @@ import { Ico } from '../lib/icons.tsx';
 import { n, uniq } from '../lib/text.ts';
 import { board } from './board.ts';
 import { R, types, V, type ScreenRow } from './data.ts';
-import { pname } from './map.js';
+import { pname } from './map.ts';
 import { Link, MapScreen, Page, Part, Segmented, Sign, Some, Stat, TONES, Where, type Kids, type Pad } from './parts.tsx';
 import { appPlan, EVENT, everywhere, linkId, reach, screenPlan, tellers } from './screen-plan.ts';
 import { drawSequence, folds, isSplit, Next, Sequences, sides } from './sequences.tsx';

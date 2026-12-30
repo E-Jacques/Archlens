@@ -11,9 +11,7 @@
     ],
     "types": [],
     "jsx": "react-jsx",
-    "jsxImportSource": "preact",
-    "allowJs": true,
-    "checkJs": false
+    "jsxImportSource": "preact"
   },
   "include": [
     "src"

@@ -1,18 +1,18 @@
 // Modules : l'arborescence, le détail d'un module ou d'un système, et l'architecture de leurs classes.
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { h } from '../lib/dom.js';
+import { h } from '../lib/dom.ts';
 import { Term } from '../lib/pop.tsx';
 import { Ico } from '../lib/icons.tsx';
 import { n, plain, uniq } from '../lib/text.ts';
-import { classSource, inCycle, inE, outE, packagesOf, typesOf } from './classes.js';
-import { nice, packages, projects, types, V, type TypeRow } from './data.ts';
-import { code, last, pname, stackOf, statusOf, systemOf, touched } from './map.js';
+import { classSource, inCycle, inE, outE, packagesOf, typesOf } from './classes.ts';
+import { nice, packages, projects, types, V } from './data.ts';
+import { code, last, pname, stackOf, statusOf, systemOf, touched } from './map.ts';
 import { Chooser, Diagram, Link, Page, Segmented, Stat, Tag, TypeChips, type Kids } from './parts.tsx';
 import { showType, TieList } from './sheets.tsx';
 import { go, ui } from './state.ts';
 import { describe, outer, system, ties, type System } from './ties.ts';
 
-const rows = (id: string) => typesOf(id) as TypeRow[];
+const rows = (id: string) => typesOf(id);
 const opened = new Set<string>();
 interface Spot { k: string; id: string; pack?: string; cls?: string }
 
@@ -144,15 +144,14 @@ function SystemDetail({ s }: { s: System }) {
   );
 }
 
-interface Source { src: string; targets: Record<string, string>; drawn: TypeRow[]; hidden: number; alone: TypeRow[] }
-export const sourceOf = classSource as (list: TypeRow[], o?: { level?: number; max?: number; byModule?: boolean; first?: string }) => Source;
-const cyclic = inCycle as (a: string, b: string) => boolean;
+export const sourceOf = classSource;
+const cyclic = inCycle;
 const LEVELS = [[0, 'Noms seuls'], [1, 'Propriétés'], [2, 'Propriétés et méthodes']] as const;
 
 /** Panneau « Ses classes » : filtres, niveau de détail, diagramme cliquable. */
 function ClassPanel({ ids, pack, cls, title = 'Ses classes' }: { ids: string[]; pack?: string; cls?: string; title?: string }) {
   const [only, setOnly] = useState(cls);
-  const near = only ? uniq([...((outE.get(only) ?? []) as string[][]).map((e) => e[1]), ...((inE.get(only) ?? []) as string[][]).map((e) => e[0])]) : [];
+  const near = only ? uniq([...(outE.get(only) ?? []).map((e) => e[1]), ...(inE.get(only) ?? []).map((e) => e[0])]) : [];
   // Une classe choisie amène ses voisines des autres modules.
   const whole = uniq([...ids.flatMap(rows), ...near.map((x) => types.get(x)).filter((t) => t !== undefined)]);
   const many = ids.length > 1;
@@ -164,7 +163,7 @@ function ClassPanel({ ids, pack, cls, title = 'Ses classes' }: { ids: string[]; 
   // Deux packages qui finissent pareil gardent leur nom entier.
   const names = parts.map(([k, l]) => [k, parts.filter((q) => q[1] === l).length > 1 ? k : l] as const);
   const d = sourceOf(part ? whole.filter((t) => (many ? t.project : t.package) === part) : whole, { level, max, byModule: (many || whole.some((t) => t.project !== ids[0])) && !part, first: part ? undefined : only });
-  const legend = () => h('div.legend', h('span.k.is', 'est une sorte de'), h('span.k.has', 'contient'), h('span.k.use', 'utilise'), d.drawn.some((t) => t.status) ? h('span.k.chg', 'changé ici') : null, d.drawn.some((t) => ((outE.get(t.id) ?? []) as string[][]).some((e) => cyclic(e[0], e[1]))) ? h('span.k.cyc', 'cycle') : null);
+  const legend = () => h('div.legend', h('span.k.is', 'est une sorte de'), h('span.k.has', 'contient'), h('span.k.use', 'utilise'), d.drawn.some((t) => t.status) ? h('span.k.chg', 'changé ici') : null, d.drawn.some((t) => (outE.get(t.id) ?? []).some((e) => cyclic(e[0], e[1]))) ? h('span.k.cyc', 'cycle') : null);
   const decorate = (el: Element, a: string, b?: string) => { if (b) { if (cyclic(a, b)) el.classList.add('cyc'); } else { const t = types.get(a); if (t?.status) el.classList.add('chg', t.status === 'ajouté' ? 'new' : 'mod'); } };
   return (
     <section class="pan classes" id="classes">

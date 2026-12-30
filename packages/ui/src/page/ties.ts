@@ -1,21 +1,20 @@
 // Liens d'un module, dits en mots.
 import { n } from '../lib/text.ts';
-import { typesOf } from './classes.js';
-import { projects, R, V, type Project, type TypeRow } from './data.ts';
-import { code, flows, marks, systems } from './map.js';
+import { typesOf } from './classes.ts';
+import { projects, R, V, type Project } from './data.ts';
+import { code, flows, marks, systems } from './map.ts';
 
 export interface Tie { from: string; to: string; text: string; alert?: string; isNew?: boolean }
-interface Mark { kind: string; from: string; to: string; f: number }
 /** `from` s'appuie sur `to` : par son code, ses routes ou ses messages. */
 export const ties: Tie[] = (() => {
   const out: Tie[] = [];
-  const signs = marks as Mark[];
+  const signs = marks;
   const bad = new Map(signs.filter((m) => m.kind === 'ref').map((m) => [`${m.from}>${m.to}`, m.f]));
   for (const r of V.refs) if (r.status !== 'structurelle' && r.from !== r.to) {
     const f = bad.get(`${r.from}>${r.to}`);
     out.push({ from: r.from, to: r.to, text: r.uses ? `utilise son code (${n(r.uses, 'fichier')})` : 'déclaré, sans usage trouvé', alert: f !== undefined ? V.findings[f].label : r.status === 'non déclarée' ? 'Non déclarée' : undefined, isNew: r.isNew });
   }
-  for (const x of flows as { from: string; to: string[]; kind: string; text: string }[]) for (const to of x.to) out.push(x.kind === 'message' ? { from: to, to: x.from, text: `écoute ${x.text}` } : { from: x.from, to, text: `appelle ${x.text}` });
+  for (const x of flows) for (const to of x.to) out.push(x.kind === 'message' ? { from: to, to: x.from, text: `écoute ${x.text}` } : { from: x.from, to, text: `appelle ${x.text}` });
   for (const m of signs) if (m.kind === 'broken') {
     const gone = R!.interfaces.filter((i) => i.status === 'supprimée' && i.breaking && [m.from, m.to].includes(i.projectId));
     const msg = gone[0]?.kind === 'message';
@@ -24,7 +23,7 @@ export const ties: Tie[] = (() => {
   return out;
 })();
 
-const top = (id: string) => { const ts = [...(typesOf(id) as TypeRow[])].filter((t) => t.fanIn).sort((a, b) => b.fanIn - a.fanIn).slice(0, 3).map((t) => t.name); return ts.length ? `Les plus utilisées : ${ts.join(', ')}.` : ''; };
+const top = (id: string) => { const ts = [...typesOf(id)].filter((t) => t.fanIn).sort((a, b) => b.fanIn - a.fanIn).slice(0, 3).map((t) => t.name); return ts.length ? `Les plus utilisées : ${ts.join(', ')}.` : ''; };
 export const describe = (p: Project): string => p.description ?? (p.types ? `${n(p.types, 'classe')} dans ${n(p.files, 'fichier')}. ${top(p.id)}` : `${n(p.files, 'fichier')}, sans classe.`);
 
 export interface System { id: string; name: string; modules: string[]; description?: string }

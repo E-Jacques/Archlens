@@ -4,14 +4,14 @@ import { copy, toast } from '../lib/actions.ts';
 import { Ico } from '../lib/icons.tsx';
 import { Term } from '../lib/pop.tsx';
 import { n } from '../lib/text.ts';
-import { packagesOf, typesOf } from './classes.js';
-import { V, type TypeRow } from './data.ts';
-import { code } from './map.js';
+import { packagesOf, typesOf } from './classes.ts';
+import { V } from './data.ts';
+import { code } from './map.ts';
 import { sourceOf } from './modules.tsx';
 import { Diagram, Page, type DiagramResult } from './parts.tsx';
 import { ui } from './state.ts';
 
-const rows = (id: string) => typesOf(id) as TypeRow[];
+const rows = (id: string) => typesOf(id);
 const all: [string, () => string][] = [
   ['Modules du dépôt', () => V.diagrams.carte], ...(V.diagrams.sequence ? [['Séquence des échanges', () => V.diagrams.sequence!] as [string, () => string]] : []),
   ...V.systems.filter((s) => s.modules.length > 1 && s.modules.flatMap(rows).length > 1).map((s): [string, () => string] => [`Classes du système ${s.name}`, () => sourceOf(s.modules.flatMap(rows), { byModule: true }).src]),
