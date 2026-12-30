@@ -99,7 +99,7 @@ function parseCommandLine(commandLine: string[]) {
 
   try {
     return parseArgs({
-      argumentList: commandLine,
+      args: commandLine,
       allowPositionals: true,
       options: {
         output: { ...string, short: 'o' },
