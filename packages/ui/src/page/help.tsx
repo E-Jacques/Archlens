@@ -186,27 +186,30 @@ function Shortcuts() {
   );
 }
 
-function MapHelp() {
+function ChangesHelp() {
   return (
-    <section>
-      {R ? (
-        <>
-          <h2>La carte des changements</h2>
-          <p>
-            <Stat of="ajouté" /> <Stat of="retiré" /> <Stat of="modifié" />
-          </p>
-          <p>
-            Seul ce qui change est montré. Un module gris en pointillés ne change pas : il est au bout d’un
-            lien qui change. « ! » : un point à examiner en parle.
-          </p>
-          <p>
-            <b>Classes</b>
-            {
-              ' : le même changement en diagramme de classes. Chaque propriété, méthode et relation porte sa couleur ; ce qui n’a pas bougé est seulement compté.'
-            }
-          </p>
-        </>
-      ) : null}
+    <>
+      <h2>La carte des changements</h2>
+      <p>
+        <Stat of="ajouté" /> <Stat of="retiré" /> <Stat of="modifié" />
+      </p>
+      <p>
+        Seul ce qui change est montré. Un module gris en pointillés ne change pas : il est au bout d’un lien
+        qui change. « ! » : un point à examiner en parle.
+      </p>
+      <p>
+        <b>Classes</b>
+        {
+          ' : le même changement en diagramme de classes. Chaque propriété, méthode et relation porte sa couleur ; ce qui n’a pas bougé est seulement compté.'
+        }
+      </p>
+    </>
+  );
+}
+
+function UseCasesHelp() {
+  return (
+    <>
       <h2>Les cas d’usage</h2>
       <p>
         Tout part des points d’entrée : les écrans du routeur (Angular, React), les routes et les messages des
@@ -233,13 +236,13 @@ function MapHelp() {
         <b>Côte à côte</b>
         {' : survoler une flèche la retrouve de l’autre côté.'}
       </p>
-      <h2>{R ? 'La carte du dépôt' : 'Lire la carte'}</h2>
-      {MAP.map(([a, b]) => (
-        <p key={a}>
-          <b>{`${a} : `}</b>
-          {b}
-        </p>
-      ))}
+    </>
+  );
+}
+
+function SeveritiesHelp() {
+  return (
+    <>
       <h2>Les gravités</h2>
       {[
         ['critique', 'casse quelque chose à la fusion'],
@@ -254,6 +257,23 @@ function MapHelp() {
           {` ${t}`}
         </p>
       ))}
+    </>
+  );
+}
+
+function MapHelp() {
+  return (
+    <section>
+      {R ? <ChangesHelp /> : null}
+      <UseCasesHelp />
+      <h2>{R ? 'La carte du dépôt' : 'Lire la carte'}</h2>
+      {MAP.map(([a, b]) => (
+        <p key={a}>
+          <b>{`${a} : `}</b>
+          {b}
+        </p>
+      ))}
+      <SeveritiesHelp />
     </section>
   );
 }

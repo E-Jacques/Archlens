@@ -1,9 +1,11 @@
 // Carte des changements : seuls les éléments touchés, en vert, rouge ou bleu. Plus on s'approche, plus elle détaille.
+import type { TouchedModule, TouchedLink } from '@archlens/core/review/delta.ts';
 import { memberKey } from './remarks.tsx';
 import { h } from '../lib/dom.ts';
-import { camera, PHONE, type Box, type Eye, type Pad, type Point } from '../lib/nav.ts';
+import { type Camera, camera, PHONE, type Box, type Eye, type Pad, type Point } from '../lib/nav.ts';
 import { n } from '../lib/text.ts';
 import { KIND } from './classes.ts';
+import { deltaPaint } from './delta-paint.ts';
 import {
   byId,
   D,
@@ -91,6 +93,42 @@ export const alarmed = new Set((D ? points : []).flatMap(({ f }) => touchesFor(f
 
 export const mid = (b: { w: number; h: number }, x: number, y: number): Point => [x + b.w / 2, y + b.h / 2];
 
+/** Les places à essayer pour `b` : contre chaque rectangle déjà posé. */
+const spotsAround = (b: Rect, done: Rect[], far: number): Point[] =>
+  done.length
+    ? done.flatMap((d): Point[] => [
+        [d.x + d.w + far, d.y],
+        [d.x, d.y + d.h + far],
+        [d.x - b.w - far, d.y],
+        [d.x, d.y - b.h - far],
+        [d.x + d.w + far, d.y + d.h - b.h],
+        [d.x + d.w - b.w, d.y + d.h + far],
+      ])
+    : [[0, 0]];
+
+/** À moins de `far` l'un de l'autre, à un pixel près. */
+const touching = (a: Rect, d: Rect, far: number): boolean =>
+  a.x < d.x + d.w + far - 1 &&
+  d.x < a.x + a.w + far - 1 &&
+  a.y < d.y + d.h + far - 1 &&
+  d.y < a.y + a.h + far - 1;
+
+/** Ce que coûte cette place : un dessin étalé, et l'éloignement de ce à quoi le rectangle tient. */
+function costOf(spot: Rect, done: Rect[], tied: Rect[], aspect: number): number {
+  const all = [...done, spot];
+  const W = Math.max(...all.map((d) => d.x + d.w)) - Math.min(...all.map((d) => d.x));
+  const H = Math.max(...all.map((d) => d.y + d.h)) - Math.min(...all.map((d) => d.y));
+  const c = mid(spot, spot.x, spot.y);
+
+  const pulled = tied.reduce((s, o) => {
+    const q = mid(o, o.x, o.y);
+
+    return s + Math.hypot(c[0] - q[0], c[1] - q[1]);
+  }, 0);
+
+  return Math.max(W / aspect, H) * 2 + (W / aspect + H) * 0.3 + pulled * 0.35;
+}
+
 /** Pose des rectangles sans qu'ils se touchent, en épousant la forme de l'écran ; `pull` : couples à rapprocher. */
 export function arrange<T extends Rect>(
   boxes: T[],
@@ -124,44 +162,13 @@ export function arrange<T extends Rect>(
       .map(([f, t]) => at.get(f === key(b) ? t : f))
       .filter(Boolean) as T[];
 
-    const spots = done.length
-      ? done.flatMap((d) => [
-          [d.x + d.w + far, d.y],
-          [d.x, d.y + d.h + far],
-          [d.x - b.w - far, d.y],
-          [d.x, d.y - b.h - far],
-          [d.x + d.w + far, d.y + d.h - b.h],
-          [d.x + d.w - b.w, d.y + d.h + far],
-        ])
-      : [[0, 0]];
-
     let best: { x: number; y: number; cost: number } | undefined;
 
-    for (const [x, y] of spots) {
-      if (
-        done.some(
-          (d) =>
-            x < d.x + d.w + far - 1 &&
-            d.x < x + b.w + far - 1 &&
-            y < d.y + d.h + far - 1 &&
-            d.y < y + b.h + far - 1,
-        )
-      )
-        continue;
-      const all = [...done, { ...b, x, y }];
-      const W = Math.max(...all.map((d) => d.x + d.w)) - Math.min(...all.map((d) => d.x));
-      const H = Math.max(...all.map((d) => d.y + d.h)) - Math.min(...all.map((d) => d.y));
-      const c = mid(b, x, y);
+    for (const [x, y] of spotsAround(b, done, far)) {
+      const spot = { x, y, w: b.w, h: b.h };
 
-      const cost =
-        Math.max(W / aspect, H) * 2 +
-        (W / aspect + H) * 0.3 +
-        tied.reduce((s, o) => {
-          const q = mid(o, o.x, o.y);
-
-          return s + Math.hypot(c[0] - q[0], c[1] - q[1]);
-        }, 0) *
-          0.35;
+      if (done.some((d) => touching(spot, d, far))) continue;
+      const cost = costOf(spot, done, tied, aspect);
 
       if (!best || cost < best.cost) best = { x, y, cost };
     }
@@ -200,122 +207,164 @@ export interface DeltaPlan {
 /** Largeur d'un texte écrit en corps 1, à cette graisse. */
 export type Wide = (t: string, bold: number) => number;
 
+/** Largeur minimale d'une carte, écart entre elles, marge du cadre, place de son nom, écart entre deux modules. */
+const LEAST = 250;
+const GAP = 12;
+const PAD = 18;
+const HEAD = 58;
+const FAR = 130;
+
 /** Range les modules touchés, chacun avec ses éléments en colonnes. `aspect` : largeur sur hauteur de l'écran. */
 export function deltaPlan(aspect: number, wide: Wide): DeltaPlan {
-  const [LEAST, GAP, PAD, HEAD, FAR] = [250, 12, 18, 58, 130];
+  return new DeltaPlanner().run(aspect, wide);
+}
 
-  const boxes = D!.modules.map((m) => {
-    const all = touchesOf(m.id);
-
-    let CW = Math.round(
-      Math.min(
-        440,
-        Math.max(LEAST, ...all.map((t) => wide(t.name, 700) * 17 + (alarmed.has(t.id) ? 78 : 56))),
-      ),
-    );
-
-    const cards = all.map((t) => {
-      const ls = linesOf(t);
-      const shown = ls.slice(0, ls.length > 6 ? 5 : 6);
-
-      return {
-        t,
-        lines: shown,
-        more: ls.length - shown.length,
-        w: CW,
-        h: 58 + (ls.length ? 8 + Math.min(6, ls.length) * 20 : 0),
-      } as DeltaCard;
+class DeltaPlanner {
+  run(aspect: number, wide: Wide): DeltaPlan {
+    const boxes = D!.modules.map((m) => {
+      return moduleBox({ m, wide, aspect });
     });
 
-    if (!cards.length)
-      return { m, cards, w: Math.max(LEAST, Math.min(460, wide(m.name, 800) * 22 + 60)), h: 74 } as DeltaBox;
-    const tall = cards.reduce((s, c) => s + c.h + GAP, 0);
-
-    const cols = Math.max(
-      1,
-      Math.min(14, cards.length, Math.round(Math.sqrt((tall * Math.min(1.4, Math.max(0.6, aspect))) / CW))),
+    const at = arrange(
+      boxes,
+      aspect,
+      FAR,
+      D!.links.map((l) => [l.from, l.to]),
+      (b) => b.m.id,
     );
 
-    // Le nom du module tient en entier, quitte à élargir ses cartes.
-    CW = Math.max(CW, Math.ceil((Math.min(620, wide(m.name, 800) * 22 + 34) + GAP) / cols) - GAP);
-    for (const c of cards) c.w = CW;
-    const ys: number[] = Array(cols).fill(0);
+    for (const b of boxes)
+      for (const c of b.cards) {
+        c.x += b.x;
+        c.y += b.y;
+        c.box = b;
+      }
 
-    for (const c of cards) {
-      const i = ys.indexOf(Math.min(...ys));
+    // Un lien part du bord d'une boîte et arrive au bord de l'autre. Plusieurs liens d'un même couple s'écartent.
+    const count = new Map<string, number>();
 
-      c.x = PAD + i * (CW + GAP);
-      c.y = HEAD + ys[i];
-      ys[i] += c.h + GAP;
-    }
+    const links = D!.links.map((l) => {
+      return linkOf(at, l, count);
+    });
+
+    const xs = boxes.flatMap((b) => [b.x, b.x + b.w]);
+
+    const ys = boxes.flatMap((b) => [b.y, b.y + b.h]);
+
+    const [x0, y0] = [Math.min(...xs) - 30, Math.min(...ys) - 30];
 
     return {
-      m,
-      cards,
-      w: 2 * PAD + cols * (CW + GAP) - GAP,
-      h: HEAD + Math.max(...ys) - GAP + PAD,
-    } as DeltaBox;
-  });
+      boxes,
+      links,
+      at,
+      world: [x0, y0, Math.max(...xs) + 30 - x0, Math.max(...ys) + 30 - y0],
+      cards: byId(boxes.flatMap((b) => b.cards.map((c) => Object.assign(c, { id: c.t.id })))),
+    };
+  }
+}
 
-  const at = arrange(
-    boxes,
-    aspect,
-    FAR,
-    D!.links.map((l) => [l.from, l.to]),
-    (b) => b.m.id,
+interface ModuleBoxInput {
+  m: TouchedModule;
+  wide: Wide;
+  aspect: number;
+}
+
+function moduleBox({ m, wide, aspect }: ModuleBoxInput): DeltaBox {
+  const all = touchesOf(m.id);
+
+  let CW = Math.round(
+    Math.min(440, Math.max(LEAST, ...all.map((t) => wide(t.name, 700) * 17 + (alarmed.has(t.id) ? 78 : 56)))),
   );
 
-  for (const b of boxes)
-    for (const c of b.cards) {
-      c.x += b.x;
-      c.y += b.y;
-      c.box = b;
-    }
-
-  // Un lien part du bord d'une boîte et arrive au bord de l'autre. Plusieurs liens d'un même couple s'écartent.
-  const count = new Map<string, number>();
-
-  const links = D!.links.map((l) => {
-    const [a, b] = [at.get(l.from)!, at.get(l.to)!];
-    const pair = [l.from, l.to].sort().join('\n');
-    const nth = count.get(pair) ?? 0;
-
-    count.set(pair, nth + 1);
-    const [p, q] = [mid(a, a.x, a.y), mid(b, b.x, b.y)];
-    const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
-    const len = Math.hypot(dx, dy) || 1;
-    // Le même côté pour tout le couple, quel que soit le sens du lien.
-    const s = (l.from < l.to ? 1 : -1) * (nth % 2 ? -1 : 1) * Math.ceil((nth + 1) / 2) * 60;
-    const c: Point = [(p[0] + q[0]) / 2 - (dy / len) * s, (p[1] + q[1]) / 2 + (dx / len) * s];
-
-    const edge = (o: Rect, m: Point, to: Point): Point => {
-      const [ux, uy] = [to[0] - m[0], to[1] - m[1]];
-      const f = Math.min(ux ? o.w / 2 / Math.abs(ux) : Infinity, uy ? o.h / 2 / Math.abs(uy) : Infinity, 1);
-
-      return [m[0] + ux * f, m[1] + uy * f];
-    };
-
-    const [e, g2] = [edge(a, p, c), edge(b, q, c)];
-
-    const on = (t: number): Point => [
-      (1 - t) ** 2 * e[0] + 2 * t * (1 - t) * c[0] + t * t * g2[0],
-      (1 - t) ** 2 * e[1] + 2 * t * (1 - t) * c[1] + t * t * g2[1],
-    ];
-
-    return { l, a: e, c, b: g2, on };
+  const cards = all.map((t) => {
+    return cardOf(t, CW);
   });
 
-  const xs = boxes.flatMap((b) => [b.x, b.x + b.w]);
-  const ys = boxes.flatMap((b) => [b.y, b.y + b.h]);
-  const [x0, y0] = [Math.min(...xs) - 30, Math.min(...ys) - 30];
+  if (!cards.length)
+    return { m, cards, w: Math.max(LEAST, Math.min(460, wide(m.name, 800) * 22 + 60)), h: 74 } as DeltaBox;
+  const tall = cards.reduce((s, c) => s + c.h + GAP, 0);
+
+  const cols = Math.max(
+    1,
+    Math.min(14, cards.length, Math.round(Math.sqrt((tall * Math.min(1.4, Math.max(0.6, aspect))) / CW))),
+  );
+
+  // Le nom du module tient en entier, quitte à élargir ses cartes.
+  CW = Math.max(CW, Math.ceil((Math.min(620, wide(m.name, 800) * 22 + 34) + GAP) / cols) - GAP);
+  for (const c of cards) c.w = CW;
+  const ys: number[] = Array(cols).fill(0);
+
+  fillColumns({ cards, ys, CW });
 
   return {
-    boxes,
-    links,
-    at,
-    world: [x0, y0, Math.max(...xs) + 30 - x0, Math.max(...ys) + 30 - y0],
-    cards: byId(boxes.flatMap((b) => b.cards.map((c) => Object.assign(c, { id: c.t.id })))),
+    m,
+    cards,
+    w: 2 * PAD + cols * (CW + GAP) - GAP,
+    h: HEAD + Math.max(...ys) - GAP + PAD,
+  } as DeltaBox;
+}
+
+function linkOf(
+  at: Map<string, DeltaBox>,
+  l: TouchedLink,
+  count: Map<string, number>,
+): { l: TouchedLink; a: Point; c: Point; b: Point; on: (t: number) => Point } {
+  const [a, b] = [at.get(l.from)!, at.get(l.to)!];
+  const pair = [l.from, l.to].sort().join('\n');
+  const nth = count.get(pair) ?? 0;
+
+  count.set(pair, nth + 1);
+  const [p, q] = [mid(a, a.x, a.y), mid(b, b.x, b.y)];
+  const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
+  const len = Math.hypot(dx, dy) || 1;
+  // Le même côté pour tout le couple, quel que soit le sens du lien.
+  const s = (l.from < l.to ? 1 : -1) * (nth % 2 ? -1 : 1) * Math.ceil((nth + 1) / 2) * 60;
+  const c: Point = [(p[0] + q[0]) / 2 - (dy / len) * s, (p[1] + q[1]) / 2 + (dx / len) * s];
+
+  const edge = (o: Rect, m: Point, to: Point): Point => {
+    const [ux, uy] = [to[0] - m[0], to[1] - m[1]];
+    const f = Math.min(ux ? o.w / 2 / Math.abs(ux) : Infinity, uy ? o.h / 2 / Math.abs(uy) : Infinity, 1);
+
+    return [m[0] + ux * f, m[1] + uy * f];
   };
+
+  const [e, g2] = [edge(a, p, c), edge(b, q, c)];
+
+  const on = (t: number): Point => [
+    (1 - t) ** 2 * e[0] + 2 * t * (1 - t) * c[0] + t * t * g2[0],
+    (1 - t) ** 2 * e[1] + 2 * t * (1 - t) * c[1] + t * t * g2[1],
+  ];
+
+  return { l, a: e, c, b: g2, on };
+}
+
+function cardOf(t: Touch, CW: number): DeltaCard {
+  const ls = linesOf(t);
+  const shown = ls.slice(0, ls.length > 6 ? 5 : 6);
+
+  return {
+    t,
+    lines: shown,
+    more: ls.length - shown.length,
+    w: CW,
+    h: 58 + (ls.length ? 8 + Math.min(6, ls.length) * 20 : 0),
+  } as DeltaCard;
+}
+
+interface FillColumnsInput {
+  cards: DeltaCard[];
+  ys: number[];
+  CW: number;
+}
+
+function fillColumns({ cards, ys, CW }: FillColumnsInput): void {
+  for (const c of cards) {
+    const i = ys.indexOf(Math.min(...ys));
+
+    c.x = PAD + i * (CW + GAP);
+    c.y = HEAD + ys[i];
+    ys[i] += c.h + GAP;
+  }
 }
 
 export const linkText = (l: DeltaLink): string => {
@@ -366,6 +415,11 @@ export interface DeltaOptions {
   /** Diagramme de classes au lieu de la carte. */ uml?: boolean;
   /** Diagramme réduit à ce module. */ only?: string;
 }
+/** Ce qu'une remarque peut viser, et où. */
+interface Spot {
+  key: string;
+  box: Box;
+}
 export type DeltaMap = HTMLDivElement & {
   frame(t?: Scope): void;
   light(t?: Scope): void;
@@ -375,7 +429,7 @@ export type DeltaMap = HTMLDivElement & {
   fit(): void;
   shift(): void;
   keep?(): void;
-  spots(): { key: string; box: Box }[];
+  spots(): Spot[];
   probe(): object;
 };
 
@@ -383,446 +437,438 @@ export type DeltaMap = HTMLDivElement & {
  * `onpick(élément)`, `onmodule(id)`, `onlink(lien)`. `pad` : bords cachés par ce qui flotte au-dessus. `frame` : éléments ou modules à cadrer.
  * `el.select(id)`, `el.frame({ ids, modules })`, `el.light(…)`, `el.show(statuts)`, `el.zoom(f)`, `el.fit()`.
  */
-export function deltaMap({ onpick, onmodule, onlink, pad, frame, keep, uml, only }: DeltaOptions): DeltaMap {
-  const canvas = h('canvas', { tabIndex: 0 });
-  const el = h('div.dmap', canvas) as DeltaMap;
-  const ctx = canvas.getContext('2d')!;
+export function deltaMap(o: DeltaOptions): DeltaMap {
+  return new ChangeMap(o).run();
+}
 
-  canvas.setAttribute('role', 'img');
+/** La place de chaque membre d'une classe, dans le repère du dessin. */
+function memberSpots(c: DeltaCard | UmlCard): Spot[] {
+  if (!c.sections)
+    return c.t.parts.length && types.has(c.id)
+      ? c.lines.map((p, i) => ({
+          key: memberKey(c.id, p.text),
+          box: [c.x + 8, c.y + 58 + i * 20, c.w - 16, 20],
+        }))
+      : [];
 
-  canvas.setAttribute(
-    'aria-label',
-    uml
-      ? `Diagramme des ${n(umlClasses(only).length, 'classe touchée', 'classes touchées')}. La liste est dans le panneau.`
-      : `Carte des changements : ${n(D!.touches.length, 'élément touché', 'éléments touchés')} dans ${n(D!.modules.filter((m) => m.status).length, 'module')}. La liste complète est dans le panneau.`,
-  );
+  const spots: Spot[] = [];
+  let top = c.y + c.head;
 
-  const C: Record<string, string> = Object.fromEntries(
+  for (const rows of c.sections) {
+    rows.forEach((row, i) => {
+      if (!row.soft)
+        spots.push({ key: memberKey(c.id, row.text), box: [c.x + 2, top + 7 + i * 20, c.w - 4, 20] });
+    });
+
+    top += rows.length * 20 + 14;
+  }
+
+  return spots;
+}
+
+class ChangeMap {
+  private cam!: Camera;
+  /** Ce que le panneau recouvre a changé : on recadre tant que personne n'a bougé la carte. */
+  private touched = false;
+  private readonly onpick: (t: Picked) => void;
+  private readonly onmodule: (id: string) => void;
+  private readonly onlink: ((l: DeltaLink | Relation) => void) | undefined;
+  private readonly pad: Pad;
+  private readonly frame: Scope | undefined;
+  private readonly keep: Partial<Eye> | undefined;
+  private readonly uml: boolean | undefined;
+  private readonly only: string | undefined;
+  private readonly canvas = h('canvas', { tabIndex: 0 });
+  private readonly el: DeltaMap;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly C: Record<string, string> = Object.fromEntries(
     ['bg', 'ink', 'soft', 'panel', 'line', 'add', 'del', 'chg', 'slab', 'road'].map((k) => [
       k,
       css(`--${k}`),
     ]),
   );
+  private plan: DeltaPlan | UmlPlan | undefined;
+  private held!: Scope | undefined;
+  private chosen: Chosen | undefined;
+  private shown = new Set(Object.keys(TONE));
+  private hits: Hit[] = [];
+  private taken: Box[] = [];
+  private ask: number | undefined;
+  private readonly FONT = css('--sans');
+  private readonly widths = new Map<string, number>();
 
-  C.none = C.road;
-  const tone = (s?: string) => C[TONE[s!] ?? 'none'];
-  let plan: DeltaPlan | UmlPlan | undefined;
-  let held = frame;
-  let chosen: Chosen;
-  let shown = new Set(Object.keys(TONE));
-  let hits: Hit[] = [];
-  let ask: number | undefined;
-  const FONT = css('--sans');
-  const widths = new Map<string, number>();
+  constructor(o: DeltaOptions) {
+    this.onpick = o.onpick;
+    this.onmodule = o.onmodule;
+    this.onlink = o.onlink;
+    this.pad = o.pad;
+    this.frame = o.frame;
+    this.keep = o.keep;
+    this.uml = o.uml;
+    this.only = o.only;
+    this.el = h('div.dmap', this.canvas) as DeltaMap;
+    this.ctx = this.canvas.getContext('2d')!;
+  }
 
-  const wide: Wide = (t, bold) => {
+  run(): DeltaMap {
+    this.describe();
+
+    this.C.none = this.C.road;
+
+    this.held = this.frame;
+
+    this.aimCamera();
+    this.exposeMoves();
+    this.exposeSpots();
+    this.watchSize();
+
+    return this.el;
+  }
+
+  private readonly later = (): void => {
+    this.ask ??= requestAnimationFrame(this.paint);
+  };
+
+  private readonly paint = (): void => {
+    this.ask = undefined;
+    if (!this.plan || !this.canvas.width) return;
+    const { k } = this.cam.v;
+    const dpr = this.canvas.width / this.el.clientWidth;
+    const f = this.near();
+
+    this.hits = [];
+    this.taken = [];
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.ctx.clearRect(0, 0, this.el.clientWidth, this.el.clientHeight);
+    this.ctx.lineJoin = 'round';
+    this.ctx.textBaseline = 'alphabetic';
+
+    const scene = {
+      ctx: this.ctx,
+      S: this.S,
+      k,
+      C: this.C,
+      tone: this.tone,
+      off: this.off,
+      text: this.text,
+      wide: this.wide,
+      rect: this.rect,
+      pill: this.pill,
+      shown: this.shown,
+      chosen: this.chosen,
+      hits: this.hits,
+      f,
+    };
+
+    if (this.uml) return umlPaint({ ...scene, plan: this.plan as UmlPlan });
+    deltaPaint({ ...scene, plan: this.plan as DeltaPlan, cut: this.cut });
+  };
+
+  /** Une étiquette, à la première place libre ; rend cette place. */
+  private readonly pill: Pill = (t, spots, fill, ink, stroke) => {
+    const W = this.el.clientWidth;
+    const size = 13;
+    const w = this.wide(t, 700) * size + 16;
+    const hh = 25;
+
+    for (const [cx, cy] of spots) {
+      const b: Box = [
+        cx > 0 && cx < W && w < W - 12 ? Math.min(W - w - 6, Math.max(6, cx - w / 2)) : cx - w / 2,
+        cy - hh / 2,
+        w,
+        hh,
+      ];
+
+      if (!this.free(b)) continue;
+      this.taken.push(b);
+      if (this.off(...b)) return;
+      this.rect(...b, 7);
+      this.ctx.fillStyle = fill;
+      this.ctx.fill();
+
+      if (stroke) {
+        this.ctx.strokeStyle = stroke;
+        this.ctx.lineWidth = 2;
+        this.ctx.stroke();
+      }
+
+      this.text(t, b[0] + 8, b[1] + 17, size, 700, ink);
+
+      return b;
+    }
+  };
+
+  private readonly off = (sx: number, sy: number, sw: number, sh: number): boolean =>
+    sx > this.el.clientWidth || sy > this.el.clientHeight || sx + sw < 0 || sy + sh < 0;
+
+  private readonly S = (u: number, w: number): Point => [
+    u * this.cam.v.k + this.cam.v.x,
+    w * this.cam.v.k + this.cam.v.y,
+  ];
+
+  private readonly rect = (x: number, y: number, w: number, hh: number, r: number): void => {
+    this.ctx.beginPath();
+    this.ctx.roundRect(x, y, w, hh, r);
+  };
+
+  private readonly text: Write = (t, x, y, size, bold, color, max = Infinity) => {
+    this.ctx.font = `${bold} ${size}px ${this.FONT}`;
+    this.ctx.fillStyle = color;
+    this.ctx.fillText(this.cut(t, max, size, bold), x, y);
+  };
+
+  private readonly cut = (t: string, max: number, size: number, bold: number): string => {
+    if (this.wide(t, bold) * size <= max) return t;
+    let keep = Math.max(1, Math.floor((t.length * max) / (this.wide(t, bold) * size)));
+
+    while (keep > 1 && this.wide(`${t.slice(0, keep)}…`, bold) * size > max) keep--;
+
+    return `${t.slice(0, keep)}…`;
+  };
+
+  private readonly wide: Wide = (t, bold) => {
     const k = `${bold}${t}`;
-    let w = widths.get(k);
+    let w = this.widths.get(k);
 
     if (w === undefined) {
-      ctx.save();
-      ctx.font = `${bold} 100px ${FONT}`;
-      w = ctx.measureText(t).width / 100;
-      ctx.restore();
-      widths.set(k, w);
+      this.ctx.save();
+      this.ctx.font = `${bold} 100px ${this.FONT}`;
+      w = this.ctx.measureText(t).width / 100;
+      this.ctx.restore();
+      this.widths.set(k, w);
     }
 
     return w;
   };
 
-  const cut = (t: string, max: number, size: number, bold: number) => {
-    if (wide(t, bold) * size <= max) return t;
-    let keep = Math.max(1, Math.floor((t.length * max) / (wide(t, bold) * size)));
+  private readonly tone = (s?: string): string => this.C[TONE[s!] ?? 'none'];
 
-    while (keep > 1 && wide(`${t.slice(0, keep)}…`, bold) * size > max) keep--;
+  private describe(): void {
+    this.canvas.setAttribute('role', 'img');
 
-    return `${t.slice(0, keep)}…`;
-  };
+    this.canvas.setAttribute(
+      'aria-label',
+      this.uml
+        ? `Diagramme des ${n(umlClasses(this.only).length, 'classe touchée', 'classes touchées')}. La liste est dans le panneau.`
+        : `Carte des changements : ${n(D!.touches.length, 'élément touché', 'éléments touchés')} dans ${n(D!.modules.filter((m) => m.status).length, 'module')}. La liste complète est dans le panneau.`,
+    );
+  }
 
-  const text: Write = (t, x, y, size, bold, color, max = Infinity) => {
-    ctx.font = `${bold} ${size}px ${FONT}`;
-    ctx.fillStyle = color;
-    ctx.fillText(cut(t, max, size, bold), x, y);
-  };
+  private aimCamera(): void {
+    this.cam = camera(this.canvas, {
+      draw: this.later,
+      world: () => this.plan?.world,
+      max: 3,
+      min: () => (this.plan ? Math.min(0.5, this.cam.view(this.plan.world).k * 0.6) : 0.05),
+      pad: this.pad,
+      onempty: (p) => {
+        const x = this.hit(p);
 
-  const rect = (x: number, y: number, w: number, hh: number, r: number) => {
-    ctx.beginPath();
-    ctx.roundRect(x, y, w, hh, r);
-  };
+        if (!x) {
+          if (this.chosen) {
+            this.chosen = undefined;
+            this.later();
+          }
 
-  const near = (): Focus | undefined => {
-    if (!held) return;
-    const ids = new Set(held.ids ?? []);
-    const mods = new Set([...(held.modules ?? []), ...[...ids].map((i) => touches.get(i)?.project)]);
-
-    return { ids, mods, all: !ids.size };
-  };
-
-  const paint = () => {
-    ask = undefined;
-    if (!plan || !canvas.width) return;
-    const { x, y, k } = cam.v;
-    const dpr = canvas.width / el.clientWidth;
-    const [W, H] = [el.clientWidth, el.clientHeight];
-    const f = near();
-
-    hits = [];
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, W, H);
-    ctx.lineJoin = 'round';
-    ctx.textBaseline = 'alphabetic';
-    const S = (u: number, w: number): Point => [u * k + x, w * k + y];
-
-    const off = (sx: number, sy: number, sw: number, sh: number) =>
-      sx > W || sy > H || sx + sw < 0 || sy + sh < 0;
-
-    const taken: Box[] = [];
-
-    const free = (b: Box) =>
-      !taken.some(
-        (o) => b[0] < o[0] + o[2] && o[0] < b[0] + b[2] && b[1] < o[1] + o[3] && o[1] < b[1] + b[3],
-      );
-
-    const pill: Pill = (t, spots, fill, ink, stroke) => {
-      const size = 13;
-      const w = wide(t, 700) * size + 16;
-      const hh = 25;
-
-      for (const [cx, cy] of spots) {
-        const b: Box = [
-          cx > 0 && cx < W && w < W - 12 ? Math.min(W - w - 6, Math.max(6, cx - w / 2)) : cx - w / 2,
-          cy - hh / 2,
-          w,
-          hh,
-        ];
-
-        if (!free(b)) continue;
-        taken.push(b);
-        if (off(...b)) return;
-        rect(...b, 7);
-        ctx.fillStyle = fill;
-        ctx.fill();
-
-        if (stroke) {
-          ctx.strokeStyle = stroke;
-          ctx.lineWidth = 2;
-          ctx.stroke();
+          return true;
         }
 
-        text(t, b[0] + 8, b[1] + 17, size, 700, ink);
+        this.clicked(x);
 
-        return b;
-      }
+        return false;
+      },
+    });
+  }
+
+  private clicked(x: Aimed): void {
+    if (x.t) {
+      this.chosen = x.t.id;
+      this.onpick(x.t);
+      setTimeout(() => this.reveal(x.t!.id), 60);
+    } else if (x.l) {
+      this.chosen = x.l;
+      this.later();
+      this.onlink?.(x.l);
+    } else {
+      this.chosen = x.b!.m.id;
+      this.onmodule(x.b!.m.id);
+      setTimeout(() => this.cam.fly(this.cam.view(this.boxOf([], [x.b!.m.id])!, 1)));
+    }
+  }
+
+  private exposeMoves(): void {
+    this.canvas.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'mouse' && !e.buttons)
+        this.canvas.style.cursor = this.hit([e.offsetX, e.offsetY]) ? 'pointer' : 'grab';
+    });
+
+    this.el.frame = (t) => {
+      this.held = t;
+      const b = this.plan && this.aim(t);
+
+      if (this.plan) this.cam.fly(b ? this.cam.view(b, 1) : this.opening());
     };
 
-    if (uml)
-      return umlPaint({
-        ctx,
-        S,
-        k,
-        C,
-        tone,
-        off,
-        text,
-        wide,
-        rect,
-        pill,
-        plan: plan as UmlPlan,
-        shown,
-        chosen,
-        hits,
-        f,
-      });
-    // Liens entre modules, sous les boîtes
-    const { boxes, links, cards } = plan as DeltaPlan;
+    this.el.light = (t) => {
+      this.held = t ?? this.frame;
+      this.later();
+    };
 
-    const lit = (l: DeltaLink) =>
-      !f ||
-      (f.mods.has(l.from) && f.mods.has(l.to)) ||
-      (f.mods.size === 1 && (f.mods.has(l.from) || f.mods.has(l.to)));
+    this.el.select = (id) => {
+      this.chosen = id;
+      if (!this.plan) return;
+      if (this.plan.cards.has(id!)) this.reveal(id!);
+      else if (this.plan.at.has(id!)) this.cam.fly(this.cam.view(this.boxOf([], [id!])!, 1));
+    };
 
-    // Beaucoup de liens de code s'effacent derrière les échanges, sauf ceux du module choisi.
-    const home = typeof chosen === 'string' ? (touches.get(chosen)?.project ?? chosen) : undefined;
-    const crowd = links.length > 14;
-    const mine = (l: DeltaLink) => home && (l.from === home || l.to === home);
-    const loud = (l: DeltaLink) => mine(l) || l === chosen || !!f || l.broken || !crowd;
+    this.el.show = (s) => {
+      this.shown = s;
+      this.later();
+    };
 
-    for (const q of links) {
-      const [a, c, b] = [S(...q.a), S(...q.c), S(...q.b)];
+    this.el.zoom = (x) => this.cam.zoom(x);
 
-      ctx.globalAlpha =
-        !lit(q.l) || !shown.has(q.l.status)
-          ? 0.12
-          : loud(q.l)
-            ? 1
-            : home
-              ? 0.15
-              : q.l.kind === 'code'
-                ? 0.4
-                : 0.9;
+    this.el.fit = () => this.cam.fly(this.cam.view(this.plan!.world, 1));
 
-      const an = Math.atan2(b[1] - c[1], b[0] - c[0]);
-      const tip = 13;
-
-      ctx.strokeStyle = ctx.fillStyle = tone(q.l.status);
-      ctx.lineWidth = q.l === chosen ? 6 : 3.5;
-      ctx.setLineDash(q.l.status === 'retiré' ? [9, 7] : []);
-      ctx.beginPath();
-      ctx.moveTo(...a);
-      ctx.quadraticCurveTo(...c, b[0] - Math.cos(an) * tip * 0.8, b[1] - Math.sin(an) * tip * 0.8);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.moveTo(...b);
-      for (const s of [-1, 1])
-        ctx.lineTo(b[0] - Math.cos(an + s * 0.45) * tip * 1.2, b[1] - Math.sin(an + s * 0.45) * tip * 1.2);
-      ctx.fill();
-    }
-
-    // Boîtes et cartes
-    const tiny = k < 0.3;
-
-    for (const b of boxes) {
-      const [sx, sy] = S(b.x, b.y);
-      const [sw, sh] = [b.w * k, b.h * k];
-      const st = b.m.status;
-      const color = tone(st);
-
-      const on =
-        (!f || f.mods.has(b.m.id)) && (!st || !b.cards.length || b.cards.some((c) => shown.has(c.t.status)));
-
-      ctx.globalAlpha = on ? 1 : 0.16;
-      b.on = on;
-      b.s = [sx, sy, sw, sh];
-      if (off(sx, sy, sw, sh)) continue;
-      const r = Math.min(18, 18 * k + 3);
-
-      rect(sx, sy, sw, sh, r);
-      ctx.fillStyle = C.bg;
-      ctx.fill();
-      ctx.globalAlpha *= st ? 0.16 : 0.08;
-      ctx.fillStyle = color;
-      ctx.fill();
-      ctx.globalAlpha = on ? 1 : 0.16;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = b.m.id === chosen ? 4 : 2;
-      if (!st) ctx.setLineDash([6, 5]);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      if (!tiny) {
-        const size = Math.min(26, Math.max(22 * k, 12.5));
-        const base = sy + (b.cards.length ? 30 : 13 * k < 7 ? 37 : 26) * k + size * 0.36;
-        const pre = st ? `${SIGN[st]} ` : '';
-        const pw = wide(pre, 800) * size;
-
-        text(pre, sx + 18 * k, base, size, 800, color);
-        text(b.m.name, sx + 18 * k + pw, base, size, 800, C.ink, sw - 36 * k - pw);
-        if (!b.cards.length && 13 * k > 7)
-          text(
-            st ? `module ${st}` : 'inchangé, relié à ce qui change',
-            sx + 18 * k,
-            sy + 56 * k,
-            14 * k,
-            400,
-            C.soft,
-            sw - 36 * k,
-          );
-      }
-
-      for (const c of b.cards) {
-        const [cx, cy] = S(c.x, c.y);
-        const [cw, ch] = [c.w * k, c.h * k];
-
-        if (off(cx, cy, cw, ch)) continue;
-        const t = c.t;
-        const tc = tone(t.status);
-        const sel = t.id === chosen;
-
-        ctx.globalAlpha = !shown.has(t.status) ? 0.08 : !f || f.ids.has(t.id) || (f.all && on) ? 1 : 0.2;
-        rect(cx, cy, cw, ch, Math.min(9, 9 * k + 1));
-        const words = k >= 0.3;
-
-        if (!words) {
-          ctx.fillStyle = tc;
-          ctx.fill();
-        } else {
-          ctx.fillStyle = C.panel;
-          ctx.fill();
-          ctx.save();
-          ctx.clip();
-          ctx.fillStyle = tc;
-          ctx.fillRect(cx, cy, Math.max(4, 7 * k), ch);
-          ctx.globalAlpha *= 0.2;
-          ctx.fillRect(cx, cy, cw, ch);
-          ctx.restore();
-        }
-
-        if (sel) {
-          rect(cx - 3, cy - 3, cw + 6, ch + 6, 10);
-          ctx.strokeStyle = C.ink;
-          ctx.lineWidth = 3;
-          ctx.stroke();
-        }
-
-        if (words) {
-          const size = Math.min(17 * Math.max(k, 1), Math.max(17 * k, 10.5));
-          const fine = 13 * k >= 8;
-          const lx = cx + 18 * k;
-          const room = cw - 30 * k - (alarmed.has(t.id) ? 20 * k : 0);
-          const ty = fine ? cy + 27 * k : cy + Math.min(ch, 70 * k) / 2 + size * 0.36;
-          const s = `${SIGN[t.status]} `;
-          const pw = wide(s, 800) * size;
-
-          text(s, lx, ty, size, 800, tc);
-          text(t.name, lx + pw, ty, size, 700, C.ink, room - pw);
-
-          if (fine) {
-            text(kindLabel(t) + (t.from ? ', déplacé' : ''), lx, cy + 46 * k, 13.5 * k, 400, C.soft, room);
-
-            c.lines.forEach((p, i) => {
-              const py = cy + (72 + i * 20) * k;
-
-              if (p.status) text(SIGN[p.status], lx, py, 14.5 * k, 800, tone(p.status));
-              const dx = p.status ? 15 * k : 0;
-
-              text(p.text, lx + dx, py, 14 * k, 400, C.ink, cw - 30 * k - dx);
-            });
-
-            if (c.more)
-              text(`et ${c.more} de plus`, lx, cy + (72 + c.lines.length * 20) * k, 13.5 * k, 400, C.soft);
-          }
-        }
-
-        if (alarmed.has(t.id) && k > 0.16) {
-          const q = Math.max(7, 10 * k);
-          const [ox, oy] = [cx + cw - q - 4 * k, cy + q + 4 * k];
-
-          ctx.beginPath();
-          ctx.arc(ox, oy, q, 0, 7);
-          ctx.fillStyle = C.ink;
-          ctx.fill();
-          ctx.textAlign = 'center';
-          text('!', ox, oy + q * 0.55, q * 1.5, 800, C.bg);
-          ctx.textAlign = 'left';
-        }
-
-        if (ctx.globalAlpha > 0.1) hits.push({ box: [cx, cy, cw, ch], t, small: cw < 44 || ch < 16 });
-      }
-    }
-
-    // Liens entre classes : seulement ceux de l'élément choisi, sinon tout se croise.
-    if (typeof chosen === 'string' && cards.has(chosen))
-      for (const e of D!.edges)
-        if (e.from === chosen || e.to === chosen) {
-          const [a, b] = [cards.get(e.from), cards.get(e.to)];
-
-          if (!a || !b) continue;
-          const dir = b.x + b.w / 2 >= a.x + a.w / 2;
-          const p = S(a.x + (dir ? a.w : 0), a.y + 29);
-          const q = S(b.x + (a.x === b.x ? (dir ? b.w : 0) : dir ? 0 : b.w), b.y + 29);
-          const bend = Math.max(26, Math.abs(q[0] - p[0]) / 2) * (dir ? 1 : -1);
-          const inn = a.x === b.x ? bend : -bend;
-
-          ctx.globalAlpha = 1;
-          ctx.strokeStyle = ctx.fillStyle = tone(e.status);
-          ctx.lineWidth = 2.5;
-          if (e.status === 'retiré') ctx.setLineDash([6, 5]);
-          ctx.beginPath();
-          ctx.moveTo(...p);
-          ctx.bezierCurveTo(p[0] + bend, p[1], q[0] + inn, q[1], ...q);
-          ctx.stroke();
-          ctx.setLineDash([]);
-          const s = Math.sign(-inn);
-
-          ctx.beginPath();
-          ctx.moveTo(...q);
-          ctx.lineTo(q[0] - s * 10, q[1] - 6);
-          ctx.lineTo(q[0] - s * 10, q[1] + 6);
-          ctx.fill();
-        }
-
-    // Noms de modules quand les boîtes sont trop petites pour les porter, puis étiquettes des liens
-    if (tiny)
-      for (const b of [...boxes].sort(
-        (a, c) => Number(c.on) - Number(a.on) || c.cards.length - a.cards.length,
-      )) {
-        const [sx, sy, sw, sh] = b.s!;
-
-        ctx.globalAlpha = b.on ? 1 : 0.3;
-        const st = b.m.status;
-        const cx = sx + sw / 2;
-
-        pill(
-          `${st ? `${SIGN[st]} ` : ''}${cut(b.m.name, 170, 13, 700)}`,
-          [
-            [cx, sy + sh / 2],
-            [cx, sy],
-            [cx, sy + sh],
-            [cx, sy - 16],
-            [cx, sy + sh + 16],
-          ],
-          C.panel,
-          C.ink,
-          tone(st),
-        );
-      }
-
-    for (const q of [...links].sort((a, b) => Number(!!b.l.broken) - Number(!!a.l.broken))) {
-      if (!lit(q.l) || !shown.has(q.l.status)) continue;
-      const [a, b] = [S(...q.a), S(...q.b)];
-      const long = Math.hypot(a[0] - b[0], a[1] - b[1]);
-
-      if ((long < 46 && !q.l.broken) || (!loud(q.l) && (home || q.l.kind === 'code'))) continue;
-      ctx.globalAlpha = 1;
-
-      const box = pill(
-        linkText(q.l),
-        [0.5, 0.35, 0.65, 0.2, 0.8].map((t) => S(...q.on(t))),
-        tone(q.l.status),
-        C.bg,
+    for (const t of ['pointerdown', 'wheel'])
+      this.canvas.addEventListener(
+        t,
+        () => {
+          this.touched = true;
+        },
+        { passive: true },
       );
 
-      if (box) hits.push({ box, l: q.l });
-    }
+    this.el.shift = () => {
+      if (!this.touched && this.plan) this.el.frame(this.held);
+    };
+  }
 
-    ctx.globalAlpha = 1;
-  };
+  private exposeSpots(): void {
+    this.el.spots = () => this.spots();
 
-  const later = () => {
-    ask ??= requestAnimationFrame(paint);
-  };
+    this.el.probe = () => ({
+      ...this.cam.v,
+      hits: this.hits.map(({ box, t, l, small }) => ({
+        box,
+        name: t?.name ?? ('labels' in l! ? linkText(l) : relationText(l!)),
+        small,
+      })),
+      boxes: this.plan!.boxes.map((b) => ({ name: b.m.name, s: b.s })),
+    });
+  }
 
-  const hit = ([px, py]: Point): Aimed | undefined => {
-    for (let i = hits.length - 1; i >= 0; i--) {
+  /** Ce qu'une remarque peut viser : modules, classes, puis membres quand ils sont lisibles. */
+  private spots(): Spot[] {
+    if (!this.plan) return [];
+    const r = this.el.getBoundingClientRect();
+    const { x, y, k } = this.cam.v;
+
+    const at = (a: number, b: number, w: number, hh: number): Box => [
+      a * k + x + r.left,
+      b * k + y + r.top,
+      w * k,
+      hh * k,
+    ];
+
+    const readable = 14 * k >= 7.5;
+
+    return this.plan.boxes.flatMap((b) => [
+      { key: `p:${b.m.id}`, box: at(b.x, b.y, b.w, b.h) },
+      ...(b.cards as (DeltaCard | UmlCard)[]).flatMap((c) => [
+        { key: `t:${c.id}`, box: at(c.x, c.y, c.w, c.h) },
+        ...(readable ? memberSpots(c).map((q) => ({ key: q.key, box: at(...q.box) })) : []),
+      ]),
+    ]);
+  }
+
+  private watchSize(): void {
+    new ResizeObserver(() => {
+      const [w, hh] = [this.el.clientWidth, this.el.clientHeight];
+
+      if (!w || !hh) return;
+      const dpr = Math.min(3, devicePixelRatio || 1);
+
+      this.canvas.width = Math.round(w * dpr);
+      this.canvas.height = Math.round(hh * dpr);
+      this.settle(w, hh);
+
+      const keep = this.keep;
+
+      if (keep) {
+        Object.assign(keep, this.cam.v);
+        this.el.keep = () => Object.assign(keep, this.touched ? this.cam.v : { k: 0 });
+      }
+
+      this.paint();
+    }).observe(this.el);
+  }
+
+  private settle(w: number, hh: number): void {
+    if (!this.plan) {
+      const [t, r, b, l] = this.pad();
+      const shape = Math.max(0.4, Math.min(2.6, (w - l - r) / Math.max(120, hh - t - b)));
+
+      this.plan = this.uml ? umlPlan(shape, this.only, this.wide) : deltaPlan(shape, this.wide);
+      const b0 = this.aim(this.frame);
+
+      if (this.keep?.k && !this.frame) {
+        this.cam.set(this.keep);
+        this.touched = true;
+      } else this.cam.set(b0 ? this.cam.view(b0, 1) : this.opening());
+      if (this.plan.cards.has(this.chosen as string)) this.reveal(this.chosen as string);
+    } else if (!this.touched) this.cam.set(this.cam.view(this.aim(this.held) ?? this.plan.world, 1));
+  }
+
+  /** Le cadre de ce qu'on demande de montrer : ses éléments, ou à défaut ses modules. */
+  private aim(t?: Scope): Box | undefined {
+    return t && (t.ids?.length ? this.boxOf(t.ids) : this.boxOf([], t.modules));
+  }
+
+  private near(): Focus | undefined {
+    if (!this.held) return;
+    const ids = new Set(this.held.ids ?? []);
+    const mods = new Set([...(this.held.modules ?? []), ...[...ids].map((i) => touches.get(i)?.project)]);
+
+    return { ids, mods, all: !ids.size };
+  }
+
+  private free(b: Box): boolean {
+    return !this.taken.some(
+      (o) => b[0] < o[0] + o[2] && o[0] < b[0] + b[2] && b[1] < o[1] + o[3] && o[1] < b[1] + b[3],
+    );
+  }
+
+  private hit([px, py]: Point): Aimed | undefined {
+    for (let i = this.hits.length - 1; i >= 0; i--) {
       const {
         box: [x, y, w, hh],
         ...what
-      } = hits[i];
+      } = this.hits[i];
 
       const m = what.l ? 8 : 0;
 
       if (px >= x - m && px <= x + w + m && py >= y - m && py <= y + hh + m && !what.small) return what;
     }
 
-    const b = plan?.boxes.find(
+    const b = this.plan?.boxes.find(
       (q) =>
         q.s && px >= q.s[0] - 6 && px <= q.s[0] + q.s[2] + 6 && py >= q.s[1] - 6 && py <= q.s[1] + q.s[3] + 6,
     );
 
     if (b) return { b };
-    const { x, y, k } = cam.v;
+    const { x, y, k } = this.cam.v;
 
-    for (const q of plan?.links ?? [])
+    for (const q of this.plan?.links ?? [])
       for (let t = 0; t <= 1; t += 0.04) {
         const [u, v] = q.on(t);
 
         if (Math.hypot(u * k + x - px, v * k + y - py) < 16) return { l: q.l };
       }
-  };
+  }
 
-  const boxOf = (ids: string[] = [], mods: string[] = []): Box | undefined => {
-    const bs = [...ids.map((i) => plan!.cards.get(i)), ...mods.map((m) => plan!.at.get(m))].filter(
+  private boxOf(ids: string[] = [], mods: string[] = []): Box | undefined {
+    const bs = [...ids.map((i) => this.plan!.cards.get(i)), ...mods.map((m) => this.plan!.at.get(m))].filter(
       Boolean,
     ) as Rect[];
 
@@ -835,30 +881,36 @@ export function deltaMap({ onpick, onmodule, onlink, pad, frame, keep, uml, only
       Math.max(...bs.map((b) => b.x + b.w)) - x0 + 48,
       Math.max(...bs.map((b) => b.y + b.h)) - y0 + 48,
     ];
-  };
+  }
 
   /** Rapproche un élément s'il est caché ou trop petit pour être lu. */
-  const reveal = (id: string) => {
-    const c = plan!.cards.get(id);
+  private reveal(id: string): void {
+    const c = this.plan!.cards.get(id);
 
     if (!c) return;
-    const { x, y, k } = cam.v;
-    const [t, r, b, l] = pad();
+    const { x, y, k } = this.cam.v;
+    const [t, r, b, l] = this.pad();
     const [sx, sy, sw, sh] = [c.x * k + x, c.y * k + y, c.w * k, c.h * k];
 
-    if (k >= 0.6 && sx >= l && sy >= t && sx + sw <= el.clientWidth - r && sy + sh <= el.clientHeight - b)
-      return later();
-    const q = cam.view(boxOf([id])!, Math.max(0.9, Math.min(k, 1.4)));
+    if (
+      k >= 0.6 &&
+      sx >= l &&
+      sy >= t &&
+      sx + sw <= this.el.clientWidth - r &&
+      sy + sh <= this.el.clientHeight - b
+    )
+      return this.later();
+    const q = this.cam.view(this.boxOf([id])!, Math.max(0.9, Math.min(k, 1.4)));
 
-    cam.fly(q);
-  };
+    this.cam.fly(q);
+  }
 
   /** Vue d'ouverture : tout, sauf si un diagramme de classes devenait illisible ; on commence alors par la classe la plus reliée. */
-  const opening = () => {
-    const all = cam.view(plan!.world, 1);
+  private opening(): Eye {
+    const all = this.cam.view(this.plan!.world, 1);
 
-    if (!uml || !PHONE.matches || all.k >= 0.4) return all;
-    const { cards, links, world } = plan as UmlPlan;
+    if (!this.uml || !PHONE.matches || all.k >= 0.4) return all;
+    const { cards, links, world } = this.plan as UmlPlan;
 
     const deg = (c: UmlCard) =>
       links.filter((q) => q.l.status && (q.l.from === c.id || q.l.to === c.id)).length +
@@ -866,8 +918,8 @@ export function deltaMap({ onpick, onmodule, onlink, pad, frame, keep, uml, only
 
     const c = [...cards.values()].sort((a, b) => deg(b) - deg(a))[0];
     const k = 0.56;
-    const [t, r, b, l] = pad();
-    const [w, hh] = [el.clientWidth, el.clientHeight];
+    const [t, r, b, l] = this.pad();
+    const [w, hh] = [this.el.clientWidth, this.el.clientHeight];
 
     // Au bord du dessin, on ne montre pas de vide.
     const fix = (c0: number, size: number, w0: number, w1: number, lo: number, hi: number) => {
@@ -885,178 +937,5 @@ export function deltaMap({ onpick, onmodule, onlink, pad, frame, keep, uml, only
       x: fix(c.x + c.w / 2, ww, wx, wx + ww, l, w - r),
       y: fix(c.y + c.h / 2, wh, wy, wy + wh, t, hh - b),
     };
-  };
-
-  const cam = camera(canvas, {
-    draw: later,
-    world: () => plan?.world,
-    max: 3,
-    min: () => (plan ? Math.min(0.5, cam.view(plan.world).k * 0.6) : 0.05),
-    pad,
-    onempty: (p) => {
-      const x = hit(p);
-
-      if (!x) {
-        if (chosen) {
-          chosen = undefined;
-          later();
-        }
-
-        return true;
-      }
-
-      if (x.t) {
-        chosen = x.t.id;
-        onpick(x.t);
-        setTimeout(() => reveal(x.t!.id), 60);
-      } else if (x.l) {
-        chosen = x.l;
-        later();
-        onlink?.(x.l);
-      } else {
-        chosen = x.b!.m.id;
-        onmodule(x.b!.m.id);
-        setTimeout(() => cam.fly(cam.view(boxOf([], [x.b!.m.id])!, 1)));
-      }
-
-      return false;
-    },
-  });
-
-  canvas.addEventListener('pointermove', (e) => {
-    if (e.pointerType === 'mouse' && !e.buttons)
-      canvas.style.cursor = hit([e.offsetX, e.offsetY]) ? 'pointer' : 'grab';
-  });
-
-  el.frame = (t) => {
-    held = t;
-    const b = t && plan && boxOf(t.ids?.length ? t.ids : [], t.ids?.length ? [] : t.modules);
-
-    if (plan) cam.fly(b ? cam.view(b, 1) : opening());
-  };
-
-  el.light = (t) => {
-    held = t ?? frame;
-    later();
-  };
-
-  el.select = (id) => {
-    chosen = id;
-    if (!plan) return;
-    if (plan.cards.has(id!)) reveal(id!);
-    else if (plan.at.has(id!)) cam.fly(cam.view(boxOf([], [id!])!, 1));
-  };
-
-  el.show = (s) => {
-    shown = s;
-    later();
-  };
-
-  el.zoom = (x) => cam.zoom(x);
-  el.fit = () => cam.fly(cam.view(plan!.world, 1));
-  /** Ce que le panneau recouvre a changé : on recadre tant que personne n'a bougé la carte. */
-  let touched = false;
-
-  for (const t of ['pointerdown', 'wheel'])
-    canvas.addEventListener(
-      t,
-      () => {
-        touched = true;
-      },
-      { passive: true },
-    );
-
-  el.shift = () => {
-    if (!touched && plan) el.frame(held);
-  };
-
-  /** Ce qu'une remarque peut viser : modules, classes, puis membres quand ils sont lisibles. */
-  el.spots = () => {
-    if (!plan) return [];
-    const r = el.getBoundingClientRect();
-    const { x, y, k } = cam.v;
-
-    const at = (a: number, b: number, w: number, hh: number): Box => [
-      a * k + x + r.left,
-      b * k + y + r.top,
-      w * k,
-      hh * k,
-    ];
-
-    return plan.boxes.flatMap((b) => [
-      { key: `p:${b.m.id}`, box: at(b.x, b.y, b.w, b.h) },
-      ...(b.cards as (DeltaCard | UmlCard)[]).flatMap((c) => {
-        const id = c.id;
-        const own = [{ key: `t:${id}`, box: at(c.x, c.y, c.w, c.h) }];
-
-        if (14 * k < 7.5) return own;
-        if (c.sections) {
-          let top = c.y + c.head;
-
-          for (const rows of c.sections) {
-            rows.forEach((row, i) => {
-              if (!row.soft)
-                own.push({ key: memberKey(id, row.text), box: at(c.x + 2, top + 7 + i * 20, c.w - 4, 20) });
-            });
-
-            top += rows.length * 20 + 14;
-          }
-        } else if (c.t.parts.length && types.has(id))
-          c.lines.forEach((p, i) =>
-            own.push({ key: memberKey(id, p.text), box: at(c.x + 8, c.y + 58 + i * 20, c.w - 16, 20) }),
-          );
-
-        return own;
-      }),
-    ]);
-  };
-
-  el.probe = () => ({
-    ...cam.v,
-    hits: hits.map(({ box, t, l, small }) => ({
-      box,
-      name: t?.name ?? ('labels' in l! ? linkText(l) : relationText(l!)),
-      small,
-    })),
-    boxes: plan!.boxes.map((b) => ({ name: b.m.name, s: b.s })),
-  });
-
-  new ResizeObserver(() => {
-    const [w, hh] = [el.clientWidth, el.clientHeight];
-
-    if (!w || !hh) return;
-    const dpr = Math.min(3, devicePixelRatio || 1);
-
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(hh * dpr);
-    if (!plan) {
-      const [t, r, b, l] = pad();
-      const shape = Math.max(0.4, Math.min(2.6, (w - l - r) / Math.max(120, hh - t - b)));
-
-      plan = uml ? umlPlan(shape, only, wide) : deltaPlan(shape, wide);
-      const b0 = frame && boxOf(frame.ids?.length ? frame.ids : [], frame.ids?.length ? [] : frame.modules);
-
-      if (keep?.k && !frame) {
-        cam.set(keep);
-        touched = true;
-      } else cam.set(b0 ? cam.view(b0, 1) : opening());
-      if (plan.cards.has(chosen as string)) reveal(chosen as string);
-    } else if (!touched)
-      cam.set(
-        cam.view(
-          (held && boxOf(held.ids?.length ? held.ids : [], held.ids?.length ? [] : held.modules)) ??
-            plan.world,
-          1,
-        ),
-      );
-
-    if (keep) {
-      Object.assign(keep, cam.v);
-      el.keep = () => Object.assign(keep, touched ? cam.v : { k: 0 });
-    }
-
-    paint();
-  }).observe(el);
-
-  return el;
+  }
 }

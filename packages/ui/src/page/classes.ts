@@ -1,4 +1,5 @@
 // Architecture des classes d'un module ou d'un système, tirée des types et de leurs liens.
+import type { TypeKind, EdgeKind } from '@archlens/core/model.ts';
 import { uniq } from '../lib/text.ts';
 import { types, V, type TypeEdge, type TypeRow } from './data.ts';
 import { pname } from './map.ts';
@@ -87,59 +88,146 @@ export interface Source {
  */
 export function classSource(
   list: TypeRow[],
-  {
-    level = 1,
-    max = 30,
-    byModule = false,
-    first,
-  }: { level?: number; max?: number; byModule?: boolean; first?: string } = {},
+  o: { level?: number; max?: number; byModule?: boolean; first?: string } = {},
 ): Source {
-  const inside = new Set(list.map((t) => t.id));
+  return new ClassDiagram(list, o).run();
+}
 
-  const links = (id: string) =>
-    [...(outE.get(id) ?? []), ...(inE.get(id) ?? [])].filter(
-      (e) => inside.has(e[0]) && inside.has(e[1]) && e[0] !== e[1],
-    );
-
-  const degree = new Map(list.map((t) => [t.id, links(t.id).length]));
-  const linked = list.filter((t) => degree.get(t.id)).sort((a, b) => degree.get(b.id)! - degree.get(a.id)!);
-
-  // La classe demandée et ses voisines passent avant les plus reliées.
-  if (first) {
-    const near = new Set([first, ...links(first).flatMap((e) => [e[0], e[1]])]);
-
-    linked.sort((a, b) => Number(near.has(b.id)) - Number(near.has(a.id)));
-    max = Math.max(max, near.size);
-  }
-
-  const shown = linked.slice(0, max);
-  const keep = new Set(shown.map((t) => t.id));
+class ClassDiagram {
+  private readonly list: TypeRow[];
+  private readonly o: { level?: number; max?: number; byModule?: boolean; first?: string };
+  private readonly level: number;
+  private readonly byModule: boolean;
+  private readonly inside: Set<string>;
   // Une classe reliée seulement à des classes masquées flotterait seule dans le dessin.
-  const drawn = shown.filter((t) => links(t.id).some((e) => keep.has(e[0]) && keep.has(e[1])));
-  const ids = new Map<string, string>();
-  const used = new Set<string>();
-  const targets: Record<string, string> = {};
+  private drawn!: {
+    lines: Record<string, [number, number]>;
+    status: 'ajouté' | 'supprimé' | 'déplacé' | 'modifié' | undefined;
+    changes: string[] | undefined;
+    fields: string[];
+    methods: string[];
+    fanIn: number;
+    fanOut: number;
+    id: string;
+    name: string;
+    kind: TypeKind;
+    role: string | undefined;
+    abstract: boolean;
+    file: string;
+    line: number;
+    project: string;
+    package: string;
+    extends: string[];
+    implements: string[];
+    variants: string[];
+  }[];
+  private readonly ids = new Map<string, string>();
+  private readonly used = new Set<string>();
+  private readonly targets: Record<string, string> = {};
+  private out!: string[];
 
-  for (const t of drawn) {
-    const base = `c_${t.name.replace(NON_WORDS, '_') || 'x'}`;
-    let id = base;
-
-    for (let i = 2; used.has(id); i++) id = `${base}_${i}`;
-    used.add(id);
-    ids.set(t.id, id);
-    targets[id] = t.id;
+  constructor(list: TypeRow[], o: { level?: number; max?: number; byModule?: boolean; first?: string } = {}) {
+    this.list = list;
+    this.o = o;
+    this.level = this.o.level ?? 1;
+    this.byModule = this.o.byModule ?? false;
+    this.inside = new Set(this.list.map((t) => t.id));
   }
 
-  const out = ['classDiagram', `  direction ${byModule || drawn.length > 7 ? 'LR' : 'TB'}`];
+  run(): Source {
+    let max = this.o.max ?? 30;
 
-  const body = (t: TypeRow, pad: string) => {
+    const first = this.o.first;
+
+    const degree = new Map(this.list.map((t) => [t.id, this.links(t.id).length]));
+
+    const linked = this.list
+      .filter((t) => degree.get(t.id))
+      .sort((a, b) => degree.get(b.id)! - degree.get(a.id)!);
+
+    // La classe demandée et ses voisines passent avant les plus reliées.
+    if (first) {
+      const near = new Set([first, ...this.links(first).flatMap((e) => [e[0], e[1]])]);
+
+      linked.sort((a, b) => Number(near.has(b.id)) - Number(near.has(a.id)));
+      max = Math.max(max, near.size);
+    }
+
+    const shown = linked.slice(0, max);
+
+    const keep = new Set(shown.map((t) => t.id));
+
+    this.drawn = shown.filter((t) => this.links(t.id).some((e) => keep.has(e[0]) && keep.has(e[1])));
+
+    this.nameClasses();
+    this.out = ['classDiagram', `  direction ${this.byModule || this.drawn.length > 7 ? 'LR' : 'TB'}`];
+
+    this.drawBodies();
+    this.drawLinks();
+
+    return {
+      src: this.out.join('\n'),
+      targets: this.targets,
+      drawn: this.drawn,
+      hidden: linked.length - this.drawn.length,
+      alone: this.list.filter((t) => !degree.get(t.id)),
+    };
+  }
+
+  private nameClasses(): void {
+    for (const t of this.drawn) {
+      const base = `c_${t.name.replace(NON_WORDS, '_') || 'x'}`;
+      let id = base;
+
+      for (let i = 2; this.used.has(id); i++) id = `${base}_${i}`;
+      this.used.add(id);
+      this.ids.set(t.id, id);
+      this.targets[id] = t.id;
+    }
+  }
+
+  private drawBodies(): void {
+    if (this.byModule)
+      uniq(this.drawn.map((t) => t.project)).forEach((p, i) => {
+        this.out.push(`  namespace m${i + 1}["${safe(pname(p))}"] {`);
+        this.drawn.filter((t) => t.project === p).forEach((t) => this.body(t, '    '));
+        this.out.push('  }');
+      });
+    else this.drawn.forEach((t) => this.body(t, '  '));
+  }
+
+  private drawLinks(): void {
+    // Un seul trait par couple : le lien le plus fort l'emporte.
+    const rank = Object.keys(ARROW);
+
+    const pairs = new Map<string, TypeEdge>();
+
+    for (const t of this.drawn)
+      for (const e of outE.get(t.id) ?? [])
+        if (this.ids.has(e[1]) && e[0] !== e[1]) {
+          const k = `${e[0]}>${e[1]}`;
+
+          if (!pairs.has(k) || rank.indexOf(e[2]) < rank.indexOf(pairs.get(k)![2])) pairs.set(k, e);
+        }
+
+    for (const [a, b, k] of pairs.values())
+      this.out.push(`  ${this.ids.get(a)} ${ARROW[k]} ${this.ids.get(b)}${k === 'creates' ? ' : crée' : ''}`);
+  }
+
+  private links(id: string): (readonly [string, string, EdgeKind])[] {
+    return [...(outE.get(id) ?? []), ...(inE.get(id) ?? [])].filter(
+      (e) => this.inside.has(e[0]) && this.inside.has(e[1]) && e[0] !== e[1],
+    );
+  }
+
+  private body(t: TypeRow, pad: string): void {
     const rows: string[] = [];
 
     if (t.role) rows.push(`<<${t.role}>>`);
     else if (t.kind !== 'class' || t.abstract)
       rows.push(`<<${t.kind === 'class' ? 'abstraite' : KIND[t.kind]}>>`);
 
-    if (level) {
+    if (this.level) {
       // Ce qui change passe devant, et n'est jamais caché.
       const own = membersOf(t);
       const mark: Record<string, string> = { ajouté: '+ ', retiré: '− ', modifié: '~ ' };
@@ -151,47 +239,17 @@ export function classSource(
       };
 
       more(own.fields, 6);
-      if (level > 1)
+      if (this.level > 1)
         more(
           own.methods.map((m) => (m.text.includes('(') ? m : { ...m, text: `${m.text}()` })),
           6,
         );
     }
 
-    out.push(
-      `${pad}class ${ids.get(t.id)}["${safe(t.name)}"]${rows.length ? ' {' : ''}`,
+    this.out.push(
+      `${pad}class ${this.ids.get(t.id)}["${safe(t.name)}"]${rows.length ? ' {' : ''}`,
       ...rows.map((r) => `${pad}  ${r}`),
       ...(rows.length ? [`${pad}}`] : []),
     );
-  };
-
-  if (byModule)
-    uniq(drawn.map((t) => t.project)).forEach((p, i) => {
-      out.push(`  namespace m${i + 1}["${safe(pname(p))}"] {`);
-      drawn.filter((t) => t.project === p).forEach((t) => body(t, '    '));
-      out.push('  }');
-    });
-  else drawn.forEach((t) => body(t, '  '));
-  // Un seul trait par couple : le lien le plus fort l'emporte.
-  const rank = Object.keys(ARROW);
-  const pairs = new Map<string, TypeEdge>();
-
-  for (const t of drawn)
-    for (const e of outE.get(t.id) ?? [])
-      if (ids.has(e[1]) && e[0] !== e[1]) {
-        const k = `${e[0]}>${e[1]}`;
-
-        if (!pairs.has(k) || rank.indexOf(e[2]) < rank.indexOf(pairs.get(k)![2])) pairs.set(k, e);
-      }
-
-  for (const [a, b, k] of pairs.values())
-    out.push(`  ${ids.get(a)} ${ARROW[k]} ${ids.get(b)}${k === 'creates' ? ' : crée' : ''}`);
-
-  return {
-    src: out.join('\n'),
-    targets,
-    drawn,
-    hidden: linked.length - drawn.length,
-    alone: list.filter((t) => !degree.get(t.id)),
-  };
+  }
 }

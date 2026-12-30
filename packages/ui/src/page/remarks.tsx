@@ -1,11 +1,13 @@
 // Commenter : C, puis un clic sur un élément, ou un cadre autour de plusieurs. Les remarques vont dans un fichier pour un agent, ou sur la pull request.
+import type { RefObject } from 'preact';
+import type { Touch } from '@archlens/core/review/delta.ts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { remarksFile, scopeOf, type Remark, type Target } from '@archlens/core/remarks.ts';
 import { copy, save as store, toast } from '../lib/actions.ts';
 import { HOST } from '../lib/host.ts';
 import { Ico } from '../lib/icons.tsx';
 import { n } from '../lib/text.ts';
-import { byId, D, projects, types, V } from './data.ts';
+import { byId, D, projects, types, V, type TypeRow } from './data.ts';
 import { Modal } from './parts.tsx';
 import { persist, repaint, saved, ui } from './state.ts';
 
@@ -28,6 +30,22 @@ export const memberKey = (id: string, text: string): string =>
 export const projectKey = (id: string): string => `p:${id}`;
 export const placeKey = (at: { file: string; line: number }, name: string): string =>
   `e:${at.file}|${at.line}|${name}`;
+
+/** Une méthode ou une propriété de la classe `owner`. */
+function memberTarget(name: string, owner: Target, t: TypeRow | undefined, c: Touch | undefined): Target {
+  const at = t?.lines[name];
+  const own = c?.parts.find((p) => memberKey('', p.text).endsWith(`|${name}`))?.status;
+
+  return {
+    nature: CLOSING_PARENTHESIS.test(name) ? 'méthode' : 'propriété',
+    nom: name.replace(EMPTY_CALL, ''),
+    classe: owner.nom,
+    module: owner.module,
+    fichier: owner.fichier,
+    ...(at && own !== 'retiré' ? { ligne: at[0], fin: at[1] } : {}),
+    ...(own ? { statut: own } : {}),
+  };
+}
 
 /** L'élément derrière une clé : son nom, son fichier et sa ligne. */
 function targetOf(key: string): Target | undefined {
@@ -70,19 +88,7 @@ function targetOf(key: string): Target | undefined {
 
   const name = id.slice(cut + 1);
 
-  if (key[0] !== 'm' || !name) return whole;
-  const at = t?.lines[name];
-  const own = c?.parts.find((p) => memberKey('', p.text).endsWith(`|${name}`))?.status;
-
-  return {
-    nature: CLOSING_PARENTHESIS.test(name) ? 'méthode' : 'propriété',
-    nom: name.replace(EMPTY_CALL, ''),
-    classe: x.name,
-    module,
-    fichier: x.file,
-    ...(at && own !== 'retiré' ? { ligne: at[0], fin: at[1] } : {}),
-    ...(own ? { statut: own } : {}),
-  };
+  return key[0] === 'm' && name ? memberTarget(name, whole, t, c) : whole;
 }
 
 // ---------------------------------------------------------------- Ce qui est sous le pointeur
@@ -191,24 +197,74 @@ async function keep(): Promise<void> {
 }
 
 // ---------------------------------------------------------------- Le viseur
-function Aim() {
-  const at = useRef<HTMLDivElement>(null);
-  const from = useRef<{ x: number; y: number; zone: Element }>();
+type Origin = { x: number; y: number; zone: Element };
+
+/** Le cadre tracé depuis `f` jusqu'au pointeur. */
+const boxTo = (f: Origin, e: PointerEvent): Box => [
+  Math.min(f.x, e.clientX),
+  Math.min(f.y, e.clientY),
+  Math.abs(e.clientX - f.x),
+  Math.abs(e.clientY - f.y),
+];
+
+/** Un clic qui a un peu bougé, pas un cadre. */
+const small = (b: Box) => b[2] < 6 && b[3] < 6;
+
+// La molette continue de déplacer ou d'agrandir ce qui est dessous.
+function wheelBelow(me: HTMLElement, e: WheelEvent): void {
+  me.style.pointerEvents = 'none';
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+
+  me.style.pointerEvents = '';
+  e.preventDefault();
+  if (
+    under?.dispatchEvent(
+      new WheelEvent('wheel', {
+        deltaX: e.deltaX,
+        deltaY: e.deltaY,
+        deltaMode: e.deltaMode,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        ctrlKey: e.ctrlKey,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  )
+    zoneAt(e.clientX, e.clientY).scrollBy(0, e.deltaY);
+}
+
+/** Ouvre l'écriture d'une remarque sur ce qui est visé, s'il y a de quoi. */
+function writeAbout(spots: Spot[]): boolean {
+  const targets = spots.map((s) => targetOf(s.key)).filter((t) => t !== undefined);
+
+  if (!targets.length) return false;
+  writing = { targets };
+  repaint();
+
+  return true;
+}
+
+function useWheelBelow(at: RefObject<HTMLDivElement>, moved: () => void): void {
+  useEffect(() => {
+    const el = at.current!;
+
+    const wheel = (e: WheelEvent) => {
+      wheelBelow(el, e);
+      moved();
+    };
+
+    el.addEventListener('wheel', wheel, { passive: false });
+
+    return () => el.removeEventListener('wheel', wheel);
+  }, []);
+}
+
+/** Ce qui est visé, et ce que le pointeur en fait. */
+function useAim(at: RefObject<HTMLDivElement>) {
+  const from = useRef<Origin>();
   const [lit, setLit] = useState<Spot[]>([]);
   const [box, setBox] = useState<Box>();
-
-  const boxTo = (e: PointerEvent): Box => {
-    const f = from.current!;
-
-    return [
-      Math.min(f.x, e.clientX),
-      Math.min(f.y, e.clientY),
-      Math.abs(e.clientX - f.x),
-      Math.abs(e.clientY - f.y),
-    ];
-  };
-
-  const small = (b: Box) => b[2] < 6 && b[3] < 6;
 
   const move = (e: PointerEvent) => {
     if (!from.current) {
@@ -217,7 +273,7 @@ function Aim() {
       return;
     }
 
-    const b = boxTo(e);
+    const b = boxTo(from.current, e);
 
     if (small(b)) return;
     setBox(b);
@@ -228,55 +284,35 @@ function Aim() {
     const f = from.current;
 
     if (!f) return;
-    const b = boxTo(e);
+    const b = boxTo(f, e);
 
     from.current = undefined;
     setBox(undefined);
     const got = caught(f.zone, small(b) ? [f.x, f.y, 0.1, 0.1] : b, small(b));
-    const targets = got.map((s) => targetOf(s.key)).filter((t) => t !== undefined);
 
-    if (targets.length) {
-      setLit(got);
-      writing = { targets };
-      repaint();
-    } else if (!small(b)) toast('Rien à commenter dans ce cadre');
+    if (writeAbout(got)) setLit(got);
+    else if (!small(b)) toast('Rien à commenter dans ce cadre');
   };
 
-  // La molette continue de déplacer ou d'agrandir ce qui est dessous.
-  const wheel = (e: WheelEvent) => {
-    const me = at.current!;
+  useWheelBelow(at, () => setLit([]));
 
-    me.style.pointerEvents = 'none';
-    const under = document.elementFromPoint(e.clientX, e.clientY);
-
-    me.style.pointerEvents = '';
-    e.preventDefault();
-    setLit([]);
-    if (
-      under?.dispatchEvent(
-        new WheelEvent('wheel', {
-          deltaX: e.deltaX,
-          deltaY: e.deltaY,
-          deltaMode: e.deltaMode,
-          clientX: e.clientX,
-          clientY: e.clientY,
-          ctrlKey: e.ctrlKey,
-          bubbles: true,
-          cancelable: true,
-        }),
-      )
-    )
-      zoneAt(e.clientX, e.clientY).scrollBy(0, e.deltaY);
+  const start = (e: PointerEvent) => {
+    if (e.button) return;
+    at.current!.setPointerCapture(e.pointerId);
+    from.current = { x: e.clientX, y: e.clientY, zone: zoneAt(e.clientX, e.clientY) };
   };
 
-  useEffect(() => {
-    const el = at.current!;
+  const cancel = () => {
+    from.current = undefined;
+    setBox(undefined);
+  };
 
-    el.addEventListener('wheel', wheel, { passive: false });
+  return { lit, box, start, move, end, cancel };
+}
 
-    return () => el.removeEventListener('wheel', wheel);
-  }, []);
-
+function Aim() {
+  const at = useRef<HTMLDivElement>(null);
+  const { lit, box, start, move, end, cancel } = useAim(at);
   const top = document.querySelector('.entete')?.getBoundingClientRect().bottom ?? 0;
   const rect = ([left, y, width, height]: Box) => ({ left, top: y - top, width, height });
 
@@ -285,17 +321,10 @@ function Aim() {
       class="viseur"
       style={{ top }}
       ref={at}
-      onPointerDown={(e) => {
-        if (e.button) return;
-        at.current!.setPointerCapture(e.pointerId);
-        from.current = { x: e.clientX, y: e.clientY, zone: zoneAt(e.clientX, e.clientY) };
-      }}
+      onPointerDown={start}
       onPointerMove={move}
       onPointerUp={end}
-      onPointerCancel={() => {
-        from.current = undefined;
-        setBox(undefined);
-      }}
+      onPointerCancel={cancel}
     >
       {lit.map((s) => (
         <i key={s.key} class="vise" style={rect(s.box)} />
@@ -337,6 +366,40 @@ const Aimed = ({ of }: { of: Target[] }) => (
   </ul>
 );
 
+/** Ajoute la remarque, ou corrige celle qui existe. */
+function write(texte: string, targets: Target[], old: Remark | undefined): void {
+  if (old) old.texte = texte;
+  else
+    remarks().push({
+      id: `r${Date.now().toString(36)}`,
+      texte,
+      elements: targets,
+      le: new Date().toISOString(),
+    });
+  writing = undefined;
+  void keep();
+  toast('Remarque ajoutée');
+}
+
+interface WriterActionsProps {
+  known: boolean;
+  save: () => void;
+  close: () => void;
+}
+
+function WriterActions({ known, save, close }: WriterActionsProps) {
+  return (
+    <div class="rangee">
+      <button class="cta petit" onClick={save}>
+        {known ? 'Enregistrer' : 'Ajouter'}
+      </button>
+      <button class="btn" onClick={close}>
+        Annuler
+      </button>
+    </div>
+  );
+}
+
 function Writer() {
   const w = writing!;
   const old = remarks().find((r) => r.id === w.id);
@@ -355,23 +418,15 @@ function Writer() {
   const save = () => {
     const texte = text.current!.value.trim();
 
-    if (!texte) {
-      text.current!.focus();
+    if (!texte) return text.current!.focus();
 
-      return;
-    }
+    write(texte, w.targets, old);
+  };
 
-    if (old) old.texte = texte;
-    else
-      remarks().push({
-        id: `r${Date.now().toString(36)}`,
-        texte,
-        elements: w.targets,
-        le: new Date().toISOString(),
-      });
-    writing = undefined;
-    void keep();
-    toast('Remarque ajoutée');
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    save();
   };
 
   return (
@@ -383,23 +438,11 @@ function Writer() {
         rows={5}
         aria-label="Remarque"
         placeholder="Ce que vous attendez, ou votre question"
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            save();
-          }
-        }}
+        onKeyDown={onKeyDown}
       >
         {old?.texte ?? ''}
       </textarea>
-      <div class="rangee">
-        <button class="cta petit" onClick={save}>
-          {old ? 'Enregistrer' : 'Ajouter'}
-        </button>
-        <button class="btn" onClick={close}>
-          Annuler
-        </button>
-      </div>
+      <WriterActions known={!!old} save={save} close={close} />
     </Modal>
   );
 }
@@ -412,6 +455,26 @@ const SCOPE: Record<ReturnType<typeof scopeOf>, string> = {
   fichier: 'sur sa ligne ou son fichier',
   'plusieurs éléments': 'en commentaire général',
 };
+
+/** Publie ce qui ne l'est pas encore, et retient l'adresse de chaque commentaire. */
+async function publishAll(all: Remark[], left: Remark[]): Promise<void> {
+  try {
+    const got = await HOST!.publish!(left, V.pr!.sha);
+
+    for (const g of got) {
+      const r = all.find((x) => x.id === g.id);
+
+      if (r && g.urls.length) r.envoyee = g.urls;
+    }
+
+    const bad = got.find((g) => g.error)?.error;
+
+    await keep();
+    toast(bad ?? `${n(got.length, 'remarque publiée', 'remarques publiées')}`);
+  } catch (e) {
+    toast((e as Error).message);
+  }
+}
 
 function List() {
   const all = remarks();
@@ -428,23 +491,7 @@ function List() {
   const send = async () => {
     setBusy(true);
 
-    try {
-      const got = await HOST!.publish!(left, V.pr!.sha);
-
-      for (const g of got) {
-        const r = all.find((x) => x.id === g.id);
-
-        if (r && g.urls.length) r.envoyee = g.urls;
-      }
-
-      const bad = got.find((g) => g.error)?.error;
-
-      await keep();
-      toast(bad ?? `${n(got.length, 'remarque publiée', 'remarques publiées')}`);
-    } catch (e) {
-      toast((e as Error).message);
-    }
-
+    await publishAll(all, left);
     setBusy(false);
     setSure(false);
   };
@@ -471,20 +518,26 @@ function List() {
   );
 }
 
+function Published({ urls }: { urls: string[] }) {
+  return (
+    <p class="soft">
+      Publiée{' '}
+      {urls.map((u, i) => (
+        <a key={u} href={u} target="_blank" rel="noopener">
+          {i ? `, ${i + 1}` : 'sur GitHub'}
+        </a>
+      ))}
+    </p>
+  );
+}
+
 function RemarkRow({ r, all }: { r: Remark; all: Remark[] }) {
   return (
     <li>
       <Aimed of={r.elements} />
       <p>{r.texte}</p>
       {r.envoyee?.length ? (
-        <p class="soft">
-          Publiée{' '}
-          {r.envoyee.map((u, i) => (
-            <a key={u} href={u} target="_blank" rel="noopener">
-              {i ? `, ${i + 1}` : 'sur GitHub'}
-            </a>
-          ))}
-        </p>
+        <Published urls={r.envoyee} />
       ) : V.pr ? (
         <p class="soft">{`Ira ${SCOPE[scopeOf(r.elements)]}`}</p>
       ) : null}

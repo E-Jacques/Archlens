@@ -10,7 +10,7 @@ import { n, plain, uniq } from '../lib/text.ts';
 import { R, V, type PatternRow } from './data.ts';
 import { Chooser, Diagram, Locs, Page, Rich, Segmented, Tag, Where } from './parts.tsx';
 import { showType } from './sheets.tsx';
-import { address, closeSheet, repaint } from './state.ts';
+import { replaceAddress, closeSheet, repaint, stacked } from './state.ts';
 
 const CONF: Record<string, [number, string]> = {
   haute: [3, 'Élevée'],
@@ -40,25 +40,35 @@ const all = [...V.patterns].sort(
     b.score - a.score,
 );
 
-export function Patterns({ focus }: { focus?: string }) {
-  const [family, setFamily] = useState('');
-  const [text, setText] = useState('');
-  const art = useRef<HTMLDivElement>(null);
-
-  const lead = (
+function PatternsLead() {
+  return (
     <>
       {'Un '}
       <Term of="pattern" />
       {' est une façon de faire connue. Voici ceux qu’archlens reconnaît ici, du plus sûr au moins sûr.'}
     </>
   );
+}
+
+function NoPattern() {
+  return (
+    <section class="pan rien">
+      <h2>Aucun pattern reconnu dans ce code</h2>
+    </section>
+  );
+}
+
+export function Patterns({ focus }: { focus?: string }) {
+  const [family, setFamily] = useState('');
+  const [text, setText] = useState('');
+  const art = useRef<HTMLDivElement>(null);
+
+  const lead = <PatternsLead />;
 
   if (!all.length)
     return (
       <Page title="Patterns" lead={lead}>
-        <section class="pan rien">
-          <h2>Aucun pattern reconnu dans ce code</h2>
-        </section>
+        <NoPattern />
       </Page>
     );
   const cur = all.find((p) => p.key === focus) ?? all.find(isNew) ?? all[0];
@@ -69,21 +79,13 @@ export function Patterns({ focus }: { focus?: string }) {
   );
 
   const pick = (p: PatternRow) => {
-    history.replaceState(null, '', address('patterns', p.key));
-    closeSheet(false);
-    repaint();
-    if (innerWidth < 1000 && !PHONE.matches)
-      requestAnimationFrame(() => art.current?.scrollIntoView({ block: 'start' }));
+    replaceAddress('patterns', p.key);
+    if (stacked()) requestAnimationFrame(() => art.current?.scrollIntoView({ block: 'start' }));
   };
 
   const row = (p: PatternRow) => <PatternRowButton key={p.key} p={p} cur={cur} pick={pick} />;
 
-  const sure = xs.filter((p) => !p.missing);
-  const hints = xs.filter((p) => p.missing);
-
-  const list = () => (
-    <PatternList text={text} setText={setText} sure={sure} row={row} xs={xs} hints={hints} />
-  );
+  const list = () => <PatternList text={text} setText={setText} row={row} xs={xs} />;
 
   return (
     <Page title="Patterns" lead={lead}>
@@ -144,13 +146,14 @@ function PatternRowButton({
 interface PatternListProps {
   text: string;
   setText: (value: string) => void;
-  sure: PatternRow[];
   row: (p: PatternRow) => VNode;
   xs: PatternRow[];
-  hints: PatternRow[];
 }
 
-function PatternList({ text, setText, sure, row, xs, hints }: PatternListProps) {
+function PatternList({ text, setText, row, xs }: PatternListProps) {
+  const sure = xs.filter((p) => !p.missing);
+  const hints = xs.filter((p) => p.missing);
+
   return (
     <section class="pan liste" aria-label="Patterns reconnus">
       {all.length > 12 ? (

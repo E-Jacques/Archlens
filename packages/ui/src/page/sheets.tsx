@@ -85,7 +85,7 @@ export function SheetPane() {
       const e = el.current!;
 
       e.scrollTop = 0;
-      ui.sheet!.to(s.full ? 'plein' : was.current ? ui.sheet!.stage : 'moitié');
+      ui.sheet!.to(s.full ? 'plein' : was.current ? ui.sheet!.stage() : 'moitié');
       e.focus({ preventScroll: true });
       if (s.spot) e.querySelector(`.${s.spot}`)?.scrollIntoView({ block: 'start' });
       if (s.full) requestAnimationFrame(() => e.querySelector('.ici')?.scrollIntoView({ block: 'center' }));
@@ -769,22 +769,23 @@ const Members = ({ title, of, id }: { title: string; of: Member[]; id: string })
     </Part>
   ) : null;
 
-function TypeSheet({ t }: { t: TypeRow }) {
-  const links = (es: TypeEdge[] | undefined, i: number, side: 0 | 1) =>
-    Object.entries(Object.groupBy(es ?? [], (e) => e[2])).map(([k, xs]) => (
-      <div key={`${side}${k}`} class="paquet">
-        <span class="soft">{verb[k][side]}</span>
-        <TypeChips
-          of={
-            uniq(xs!.map((e) => e[i]))
-              .map((x) => types.get(x))
-              .filter(Boolean) as TypeRow[]
-          }
-          max={10}
-        />
-      </div>
-    ));
+/** Les liens d'une classe, rangés par nature. `side` : dans quel sens les lire. */
+const linkRows = (es: TypeEdge[] | undefined, i: number, side: 0 | 1) =>
+  Object.entries(Object.groupBy(es ?? [], (e) => e[2])).map(([k, xs]) => (
+    <div key={`${side}${k}`} class="paquet">
+      <span class="soft">{verb[k][side]}</span>
+      <TypeChips
+        of={
+          uniq(xs!.map((e) => e[i]))
+            .map((x) => types.get(x))
+            .filter(Boolean) as TypeRow[]
+        }
+        max={10}
+      />
+    </div>
+  ));
 
+function TypeSheet({ t }: { t: TypeRow }) {
   const home = `${t.project}::${t.package}`;
   const own = membersOf(t);
   const edges = (D?.edges ?? []).filter((e) => e.from === t.id || e.to === t.id);
@@ -797,8 +798,8 @@ function TypeSheet({ t }: { t: TypeRow }) {
       <TypePatterns t={t} />
       {outE.has(t.id) || inE.has(t.id) ? (
         <Part title="Ses liens">
-          {links(outE.get(t.id), 1, 0)}
-          {links(inE.get(t.id), 0, 1)}
+          {linkRows(outE.get(t.id), 1, 0)}
+          {linkRows(inE.get(t.id), 0, 1)}
         </Part>
       ) : null}
       <Members id={t.id} title="Ce qu’elle sait faire" of={own.methods} />

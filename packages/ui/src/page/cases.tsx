@@ -155,50 +155,56 @@ const Lines = ({
   </section>
 );
 
-function AllScreens({ app, pick }: { app: string; pick?: string }) {
-  const screens = V.screens.filter((s) => s.app === app);
-  const by = new Map(screens.map((s) => [s.key, s]));
-  const cur = pick ? by.get(pick) : undefined;
-  const near = [...everywhere(screens)].flatMap((k) => by.get(k) ?? []);
+/** L'écran choisi, d'après l'adresse. */
+const pickedScreen = () => {
+  const f = decodeURIComponent(location.hash.split('/')[1] ?? '');
 
-  const into = cur
-    ? screens.flatMap((s) =>
-        s === cur ? [] : s.opens.filter((o) => o.to === cur.key).map((o) => ({ s, status: o.status })),
-      )
-    : [];
+  return f.startsWith('app:') ? cut(f.slice(4))[1] : undefined;
+};
 
-  const out = cur
+/** Le bloc choisi, d'après l'adresse. */
+const pickedNode = () => cut(decodeURIComponent(location.hash.split('/')[1] ?? '').slice(4))[1];
+
+function departures(cur: ScreenView | undefined, by: Map<string, ScreenView>): Way[] {
+  return cur
     ? cur.opens.flatMap((o) => {
         const s = by.get(o.to);
 
         return s && s !== cur ? [{ s, status: o.status }] : [];
       })
     : [];
+}
 
-  const id = `app|${app}`;
-
-  const draw = (pad: Pad) =>
+const appSurface =
+  (app: string, id: string, screens: ScreenView[], by: Map<string, ScreenView>) => (pad: Pad) =>
     board(appPlan(screens, zone()), {
       pad,
       label: 'Carte des écrans',
       at: kept.get(id),
       save: (v) => kept.set(id, v),
       onempty: () => {
-        if (cutPick()) openApp(app);
+        if (pickedScreen()) openApp(app);
       },
       target: (k) => {
         const t = by.get(k)?.type;
 
         return t && typeKey(t);
       },
-      onpick: (k) => (cutPick() === k ? openScreen(k) : openApp(app, k)),
+      onpick: (k) => (pickedScreen() === k ? openScreen(k) : openApp(app, k)),
     });
 
-  const cutPick = () => {
-    const f = decodeURIComponent(location.hash.split('/')[1] ?? '');
+function AllScreens({ app, pick }: { app: string; pick?: string }) {
+  const screens = V.screens.filter((s) => s.app === app);
+  const by = new Map(screens.map((s) => [s.key, s]));
+  const cur = pick ? by.get(pick) : undefined;
+  const near = [...everywhere(screens)].flatMap((k) => by.get(k) ?? []);
 
-    return f.startsWith('app:') ? cut(f.slice(4))[1] : undefined;
-  };
+  const into = arrivals(cur, screens);
+
+  const out = departures(cur, by);
+  const id = `app|${app}`;
+
+  const draw = appSurface(app, id, screens, by);
 
   useLight(id, cur?.key, () => ({
     nodes: new Set([cur!.key, ...into.map((x) => x.s.key), ...out.map((x) => x.s.key)]),
@@ -219,6 +225,20 @@ function AllScreens({ app, pick }: { app: string; pick?: string }) {
   );
 
   return <MapScreen id={id} draw={draw} top={<Apps on={app} />} panel={panel} label="Écrans" />;
+}
+
+/** Un écran voisin, et ce que la branche fait du lien. */
+interface Way {
+  s: ScreenView;
+  status: Status | undefined;
+}
+
+function arrivals(cur: ScreenView | undefined, screens: ScreenView[]): Way[] {
+  return cur
+    ? screens.flatMap((s) =>
+        s === cur ? [] : s.opens.filter((o) => o.to === cur.key).map((o) => ({ s, status: o.status })),
+      )
+    : [];
 }
 
 interface PickedScreenProps {
@@ -364,15 +384,8 @@ function UseRow({ here, st, s, u, x }: UseRowProps) {
   );
 }
 
-/** Les blocs du chemin, du plus proche de l'utilisateur au plus lointain. */
-function Chain({ s, pick }: { s: ScreenView; pick: ScreenNodeView }) {
-  const lit = reach(s, pick.id);
-  const at = (x: ScreenNodeView) => x.id !== pick.id && lit.nodes.has(x.id);
-  const own = s.edges.filter((e) => lit.edges.has(e.id));
-  const sent = new Set(own.filter((e) => e.kind === 'action').map((e) => e.to));
-  const read = new Set(own.filter((e) => e.kind === 'donnée').map((e) => e.from));
-
-  const Row = ({ x }: { x: ScreenNodeView }) => (
+function ChainRow({ s, x }: { s: ScreenView; x: ScreenNodeView }) {
+  return (
     <li>
       <button class={`ligne${x.status ? ` ${TONES[x.status]}` : ''}`} onClick={() => openScreen(s.key, x.id)}>
         {x.status ? <Sign of={x.status} /> : null}
@@ -387,59 +400,70 @@ function Chain({ s, pick }: { s: ScreenView; pick: ScreenNodeView }) {
       </button>
     </li>
   );
+}
 
-  const Group = ({
-    title,
-    side,
-    has,
-  }: {
-    title: string;
-    side: ScreenNodeView['side'][];
-    has?: Set<string>;
-  }) => {
-    const xs = s.nodes.filter((x) => at(x) && side.includes(x.side) && (!has || has.has(x.id)));
+function ChainGroup({ title, s, xs }: { title: string; s: ScreenView; xs: ScreenNodeView[] }) {
+  return xs.length ? (
+    <Part title={title}>
+      <ul class="chaine">
+        <Some of={xs} max={12}>
+          {(x) => <ChainRow key={x.id} s={s} x={x} />}
+        </Some>
+      </ul>
+    </Part>
+  ) : null;
+}
 
-    return xs.length ? (
-      <Part title={title}>
-        <ul class="chaine">
-          <Some of={xs} max={12}>
-            {(x) => <Row key={x.id} x={x} />}
-          </Some>
-        </ul>
-      </Part>
-    ) : null;
-  };
+interface ChainPart {
+  title: string;
+  side: ScreenNodeView['side'][];
+  /** Seulement ce qui reçoit une action, ou seulement ce qui donne sans en recevoir. */
+  only?: 'envoyé' | 'reçu';
+}
 
-  if (pick.side === 'agit')
-    return (
-      <>
-        <Group title="Dans l’écran" side={['dedans']} />
-        <Group title="Services et magasins" side={['global']} />
-        <Group title="Appelle dehors" side={['externe']} has={sent} />
-        <Group
-          title="Reçoit de dehors"
-          side={['externe']}
-          has={new Set([...read].filter((k) => !sent.has(k)))}
-        />
-        <Group title="Ouvre" side={['écran']} />
-      </>
-    );
-  if (pick.side === 'voit')
-    return (
-      <>
-        <Group title="Composé dans l’écran" side={['dedans']} />
-        <Group title="Global" side={['global']} />
-        <Group title="Vient de dehors" side={['externe']} />
-      </>
-    );
+/** Les groupes montrés, selon l'endroit d'où part le chemin. */
+const CHAIN: Record<'agit' | 'voit' | 'ailleurs', ChainPart[]> = {
+  agit: [
+    { title: 'Dans l’écran', side: ['dedans'] },
+    { title: 'Services et magasins', side: ['global'] },
+    { title: 'Appelle dehors', side: ['externe'], only: 'envoyé' },
+    { title: 'Reçoit de dehors', side: ['externe'], only: 'reçu' },
+    { title: 'Ouvre', side: ['écran'] },
+  ],
+  voit: [
+    { title: 'Composé dans l’écran', side: ['dedans'] },
+    { title: 'Global', side: ['global'] },
+    { title: 'Vient de dehors', side: ['externe'] },
+  ],
+  ailleurs: [
+    { title: 'Ce que fait l’utilisateur', side: ['agit'] },
+    { title: 'Ce qu’il voit', side: ['voit'] },
+    { title: 'Dans l’écran', side: ['dedans'] },
+    { title: 'Global', side: ['global'] },
+    { title: 'Externe', side: ['externe', 'écran'] },
+  ],
+};
+
+/** Les blocs du chemin, du plus proche de l'utilisateur au plus lointain. */
+function Chain({ s, pick }: { s: ScreenView; pick: ScreenNodeView }) {
+  const lit = reach(s, pick.id);
+  const at = (x: ScreenNodeView) => x.id !== pick.id && lit.nodes.has(x.id);
+  const own = s.edges.filter((e) => lit.edges.has(e.id));
+  const sent = new Set(own.filter((e) => e.kind === 'action').map((e) => e.to));
+  const read = new Set(own.filter((e) => e.kind === 'donnée').map((e) => e.from));
+
+  const has = { envoyé: sent, reçu: new Set([...read].filter((k) => !sent.has(k))) };
 
   return (
     <>
-      <Group title="Ce que fait l’utilisateur" side={['agit']} />
-      <Group title="Ce qu’il voit" side={['voit']} />
-      <Group title="Dans l’écran" side={['dedans']} />
-      <Group title="Global" side={['global']} />
-      <Group title="Externe" side={['externe', 'écran']} />
+      {CHAIN[pick.side === 'agit' || pick.side === 'voit' ? pick.side : 'ailleurs'].map((g) => (
+        <ChainGroup
+          key={g.title}
+          title={g.title}
+          s={s}
+          xs={s.nodes.filter((x) => at(x) && g.side.includes(x.side) && (!g.only || has[g.only].has(x.id)))}
+        />
+      ))}
     </>
   );
 }
@@ -550,6 +574,37 @@ const HEADS: Record<ScreenNodeView['side'], string> = {
   externe: 'Externe',
 };
 
+/** Ce qu'une remarque viserait sous un bloc de la carte. */
+function targetIn(s: ScreenView, k: string): string | undefined {
+  const x = s.nodes.find((q) => q.id === k);
+
+  if (!x) return undefined;
+  if (x.type) return typeKey(x.type);
+  const m = METHOD_NODE.exec(k);
+
+  return m && types.has(m[1])
+    ? `m:${m[1]}|${k[0] === 'h' ? `${m[2]}()` : m[2]}`
+    : x.at && x.side !== 'écran'
+      ? placeKey(x.at, x.name)
+      : undefined;
+}
+
+/** La carte d'un écran. `only` : seulement ce chemin. */
+const screenSurface = (s: ScreenView, id: string, only?: () => Lit) => (pad: Pad) =>
+  board(screenPlan(s, only?.()), {
+    pad,
+    label: `Carte de l’écran ${s.title}`,
+    at: only ? undefined : kept.get(id),
+    save: (v) => {
+      if (!only) kept.set(id, v);
+    },
+    target: (k) => targetIn(s, k),
+    onpick: (k) => openScreen(s.key, k === pickedNode() ? undefined : k),
+    onempty: () => {
+      if (pickedNode()) openScreen(s.key);
+    },
+  });
+
 function OneScreen({ s, pick }: { s: ScreenView; pick?: string }) {
   const cur = s.nodes.find((x) => x.id === pick);
   const use = s.uses.find((u) => u.node === pick);
@@ -562,36 +617,7 @@ function OneScreen({ s, pick }: { s: ScreenView; pick?: string }) {
   const id = suite ? `suite|${q.key}|${isSplit()}` : `scr|${s.key}|${lone ? pick : ''}`;
   const lit = () => reach(s, pick!);
 
-  const draw = suite
-    ? drawSequence(q)
-    : (pad: Pad) =>
-        board(screenPlan(s, lone ? lit() : undefined), {
-          pad,
-          label: `Carte de l’écran ${s.title}`,
-          at: lone ? undefined : kept.get(id),
-          save: (v) => {
-            if (!lone) kept.set(id, v);
-          },
-          target: (k) => {
-            const x = s.nodes.find((q) => q.id === k);
-
-            if (!x) return undefined;
-            if (x.type) return typeKey(x.type);
-            const m = METHOD_NODE.exec(k);
-
-            return m && types.has(m[1])
-              ? `m:${m[1]}|${k[0] === 'h' ? `${m[2]}()` : m[2]}`
-              : x.at && x.side !== 'écran'
-                ? placeKey(x.at, x.name)
-                : undefined;
-          },
-          onpick: (k) => openScreen(s.key, k === chosen() ? undefined : k),
-          onempty: () => {
-            if (chosen()) openScreen(s.key);
-          },
-        });
-
-  const chosen = () => cut(decodeURIComponent(location.hash.split('/')[1] ?? '').slice(4))[1];
+  const draw = suite ? drawSequence(q) : screenSurface(s, id, lone ? lit : undefined);
 
   useLight(id, suite ? undefined : pick, () =>
     lone
@@ -709,6 +735,21 @@ function ScopeSwitch({
   ) : null;
 }
 
+function NodeHead({ s, cur }: { s: ScreenView; cur: ScreenNodeView }) {
+  return (
+    <>
+      <Link onClick={() => openScreen(s.key)}>{s.title}</Link>
+      <p class="soft">{HEADS[cur.side]}</p>
+      <h1 class="nom">{cur.name}</h1>
+      <p class="soft">
+        {[EVENT[cur.note?.toLowerCase() ?? ''] ?? cur.note, cur.within && `dans ${cur.within}`]
+          .filter(Boolean)
+          .join(', ')}
+      </p>
+    </>
+  );
+}
+
 function ScreenHead({
   cur,
   s,
@@ -721,16 +762,7 @@ function ScreenHead({
   return (
     <div class="apercu" data-apercu="1">
       {cur ? (
-        <>
-          <Link onClick={() => openScreen(s.key)}>{s.title}</Link>
-          <p class="soft">{HEADS[cur.side]}</p>
-          <h1 class="nom">{cur.name}</h1>
-          <p class="soft">
-            {[EVENT[cur.note?.toLowerCase() ?? ''] ?? cur.note, cur.within && `dans ${cur.within}`]
-              .filter(Boolean)
-              .join(', ')}
-          </p>
-        </>
+        <NodeHead s={s} cur={cur} />
       ) : (
         <>
           <p class="soft">{`Écran ${s.tech}, ${pname(s.project)}`}</p>

@@ -8,7 +8,7 @@ import { packagesOf, typesOf } from './classes.ts';
 import { V } from './data.ts';
 import { code } from './map.ts';
 import { sourceOf } from './modules.tsx';
-import { Diagram, Page, type DiagramResult } from './parts.tsx';
+import { Diagram, Page, type DiagramResult, type Kids } from './parts.tsx';
 import { ui } from './state.ts';
 
 const MERMAID_FENCE = /^[ \t]*```\s*mermaid[^\n]*\n([\s\S]*?)^[ \t]*```/m;
@@ -36,7 +36,8 @@ const all: [string, () => string][] = [
   ...V.patterns.map((p): [string, () => string] => [`${p.pattern} : ${p.subject}`, () => p.diagram]),
 ];
 
-export function Workshop() {
+/** Le texte Mermaid, et le dessin qui le suit avec un peu de retard. */
+function useSource() {
   const [from] = useState(() => {
     const d = ui.draft;
 
@@ -48,7 +49,6 @@ export function Workshop() {
   const [text, setText] = useState(() => from?.src ?? all[0][1]());
   const [src, setSrc] = useState(text);
   const [result, setResult] = useState<DiagramResult>({});
-  const [over, setOver] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
 
   // Oublier l'erreur d'avant : un diagramme caché ne se dessine jamais.
@@ -69,6 +69,42 @@ export function Workshop() {
     show(s);
   };
 
+  return { from, text, src, result, setResult, type, put };
+}
+
+function copySvg(svg: SVGSVGElement): void {
+  const c = svg.cloneNode(true) as SVGSVGElement;
+
+  c.style.transform = '';
+  void copy(new XMLSerializer().serializeToString(c), 'SVG copié');
+}
+
+/** Un fichier déposé sur l'atelier s'importe. */
+function DropZone({ take, children }: { take: (f?: File) => Promise<void>; children: Kids }) {
+  const [over, setOver] = useState(false);
+
+  return (
+    <div
+      class={`cols atelier${over ? ' depot' : ''}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setOver(false);
+        void take(e.dataTransfer?.files[0]);
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function Workshop() {
+  const { from, text, src, result, setResult, type, put } = useSource();
+
   const take = async (f?: File) => {
     if (!f) return;
     const s = await f.text();
@@ -82,41 +118,22 @@ export function Workshop() {
   const line = error && ERROR_LINE.exec(error.message)?.[1];
   const svg = blank ? undefined : result.svg;
 
-  const copySvg = () => {
-    const c = svg!.cloneNode(true) as SVGSVGElement;
-
-    c.style.transform = '';
-    void copy(new XMLSerializer().serializeToString(c), 'SVG copié');
-  };
-
   return (
     <Page title="Diagrammes" lead={<WorkshopLead />}>
       <Sources put={put} from={from} take={take} />
-      <div
-        class={`cols atelier${over ? ' depot' : ''}`}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setOver(true);
-        }}
-        onDragLeave={() => setOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setOver(false);
-          void take(e.dataTransfer?.files[0]);
-        }}
-      >
+      <DropZone take={take}>
         <Editor text={text} type={type} error={error} line={line} />
         <Result
           svg={svg}
           result={result}
-          copySvg={copySvg}
+          copySvg={() => copySvg(svg!)}
           text={text}
           blank={blank}
           error={error}
           src={src}
           setResult={setResult}
         />
-      </div>
+      </DropZone>
       <p class="soft">
         {'Pour savoir si le code suit un schéma cible : '}
         <code>archlens import cible.mmd</code>
@@ -131,6 +148,18 @@ function WorkshopLead() {
       {'Écrivez ou importez du '}
       <Term of="mermaid">Mermaid</Term>
       {', le dessin suit pendant que vous tapez.'}
+    </>
+  );
+}
+
+function DepotDiagrams() {
+  return (
+    <>
+      {all.map(([l], i) => (
+        <option key={i} value={i}>
+          {l}
+        </option>
+      ))}
     </>
   );
 }
@@ -155,11 +184,7 @@ function Sources({
         }}
       >
         {from ? <option value="">{from.name}</option> : null}
-        {all.map(([l], i) => (
-          <option key={i} value={i}>
-            {l}
-          </option>
-        ))}
+        <DepotDiagrams />
       </select>
       <label class="btn" for="fichier">
         Importer un fichier

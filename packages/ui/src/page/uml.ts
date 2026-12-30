@@ -2,7 +2,7 @@
 import { KIND } from './classes.ts';
 import { byId, D, types, type ClassNode, type Delta, type Relation, type Status } from './data.ts';
 import type { Box, Point } from '../lib/nav.ts';
-import type { Dagre } from '../lib/dagre.ts';
+import type { Dagre, DGraph } from '../lib/dagre.ts';
 import { pname, type Rect } from './map.ts';
 import {
   alarmed,
@@ -141,30 +141,99 @@ export function umlCard(c: ClassNode, wide: Wide): UmlCard {
   } as UmlCard;
 }
 
+/** Marge du cadre d'un module, place de son nom, écart entre ses classes. */
+const PAD = 22;
+const HEAD = 52;
+const GAP = 26;
+
 /** Place les classes : dagre pour celles qui sont reliées, une grille pour les autres, puis les groupes côte à côte. */
 export function umlPlan(aspect: number, only: string | undefined, wide: Wide): UmlPlan {
-  const own = new Set(umlClasses(only).map((c) => c.id));
-  const relations = U.relations.filter((r) => own.has(r.from) || own.has(r.to));
-  const used = new Set([...own, ...relations.flatMap((r) => [r.from, r.to])]);
-  const cards = U.nodes.filter((c) => used.has(c.id)).map((c) => umlCard(c, wide));
-  const byCard = byId(cards);
-  const [PAD, HEAD, GAP] = [22, 52, 26];
-  // Les modules que des relations rapprochent forment un même dessin.
-  const lead = new Map(cards.map((c) => [c.c.project, c.c.project]));
+  return new UmlPlanner(aspect, only, wide).run();
+}
 
-  const root = (p: string) => {
-    while (lead.get(p) !== p) p = lead.get(p)!;
+class UmlPlanner {
+  private readonly wide: Wide;
+  private readonly aspect: number;
+  private readonly own: Set<string>;
+  private readonly relations: Relation[];
+  private readonly used: Set<string>;
+  private readonly cards: UmlCard[];
+  private readonly byCard: Map<string, UmlCard>;
+  // Les modules que des relations rapprochent forment un même dessin.
+  private readonly lead: Map<string, string>;
+
+  constructor(aspect: number, only: string | undefined, wide: Wide) {
+    this.wide = wide;
+    this.aspect = aspect;
+    this.own = new Set(umlClasses(only).map((c) => c.id));
+    this.relations = U.relations.filter((r) => this.own.has(r.from) || this.own.has(r.to));
+    this.used = new Set([...this.own, ...this.relations.flatMap((r) => [r.from, r.to])]);
+    this.cards = U.nodes.filter((c) => this.used.has(c.id)).map((c) => umlCard(c, this.wide));
+    this.byCard = byId(this.cards);
+    this.lead = new Map(this.cards.map((c) => [c.c.project, c.c.project]));
+  }
+
+  run(): UmlPlan {
+    for (const r of this.relations)
+      this.lead.set(
+        this.root(this.byCard.get(r.from)!.c.project),
+        this.root(this.byCard.get(r.to)!.c.project),
+      );
+
+    const groups = Object.values(Object.groupBy(this.cards, (c) => this.root(c.c.project))) as UmlCard[][];
+
+    const parts = groups.map((list) => {
+      const ids = new Set(list.map((c) => c.id));
+      const rels = this.relations.filter((r) => ids.has(r.from));
+
+      return (list.length <= 40 && this.best(list, rels)) || this.spread(list, rels);
+    });
+
+    arrange(parts, this.aspect, 70);
+
+    const boxes: UmlBox[] = [];
+
+    const links: UmlLink[] = [];
+
+    for (const p of parts) {
+      const [dx, dy] = [p.x - p.x0, p.y - p.y0];
+
+      landBoxes(p, dx, dy, boxes);
+
+      landLinks(p, dx, dy, links);
+    }
+
+    const [x0, y0] = [
+      Math.min(...boxes.map((b) => b.x), ...links.flatMap((q) => q.pts.map((p) => p[0]))) - 30,
+      Math.min(...boxes.map((b) => b.y), ...links.flatMap((q) => q.pts.map((p) => p[1]))) - 30,
+    ];
+
+    const [x1, y1] = [
+      Math.max(...boxes.map((b) => b.x + b.w), ...links.flatMap((q) => q.pts.map((p) => p[0]))) + 30,
+      Math.max(...boxes.map((b) => b.y + b.h), ...links.flatMap((q) => q.pts.map((p) => p[1]))) + 30,
+    ];
+
+    return {
+      boxes,
+      links,
+      at: new Map(boxes.map((b) => [b.m.id, b])),
+      cards: this.byCard,
+      world: [x0, y0, x1 - x0, y1 - y0],
+    };
+  }
+
+  private root(p: string): string {
+    while (this.lead.get(p) !== p) p = this.lead.get(p)!;
 
     return p;
-  };
-
-  for (const r of relations) lead.set(root(byCard.get(r.from)!.c.project), root(byCard.get(r.to)!.c.project));
-  const groups = Object.values(Object.groupBy(cards, (c) => root(c.c.project))) as UmlCard[][];
+  }
 
   // Un parent se lit au-dessus de ce qui en hérite.
-  const up = (r: Relation) => r.kind === 'extends' || r.kind === 'implements';
+  private up(r: Relation): boolean {
+    return r.kind === 'extends' || r.kind === 'implements';
+  }
 
-  const draw = (list: UmlCard[], dir: string, mine: Relation[]): Drawing => {
+  private draw(list: UmlCard[], dir: string, mine: Relation[]): Drawing {
     const tied = new Set(mine.flatMap((r) => [r.from, r.to]));
     const g = new dagre.graphlib.Graph({ compound: true });
 
@@ -173,11 +242,33 @@ export function umlPlan(aspect: number, only: string | undefined, wide: Wide): U
     const mods = Object.groupBy(list, (c) => c.c.project) as Record<string, UmlCard[]>;
     const grids: { id: string; at: [UmlCard, number, number][]; w: number; h: number }[] = [];
 
+    this.placeModules(mods, g, tied, grids);
+
+    this.addRelations(mine, g);
+
+    dagre.layout(g);
+    const place = positions(list, tied, g, grids);
+
+    const boxes = this.frames(mods, place);
+
+    const links = mine.map((r) => {
+      return this.linkOf(g, r, place);
+    });
+
+    return bounded(boxes, links, place);
+  }
+
+  private placeModules(
+    mods: Record<string, UmlCard[]>,
+    g: DGraph,
+    tied: Set<string>,
+    grids: { id: string; at: [UmlCard, number, number][]; w: number; h: number }[],
+  ): void {
     for (const [m, cs] of Object.entries(mods)) {
       g.setNode(`m:${m}`, {});
       const free = cs.filter((c) => !tied.has(c.id)).sort((a, b) => b.h - a.h);
       // Le nom du module réserve sa place : sa plus large classe compte pour lui.
-      const need = wide(mname(m), 800) * 22 + 60 - 2 * PAD;
+      const need = this.wide(mname(m), 800) * 22 + 60 - 2 * PAD;
       const big = cs.filter((c) => tied.has(c.id)).sort((a, b) => b.w - a.w)[0];
 
       for (const c of cs)
@@ -187,59 +278,17 @@ export function umlPlan(aspect: number, only: string | undefined, wide: Wide): U
         }
 
       if (free.length) {
-        const cw = Math.max(...free.map((c) => c.w));
-        const tall = free.reduce((s, c) => s + c.h + GAP, 0);
-        const cols = Math.max(1, Math.min(free.length, Math.round(Math.sqrt((tall * aspect) / (cw + GAP)))));
-        const ys: number[] = Array(cols).fill(0);
-
-        const at = free.map((c): [UmlCard, number, number] => {
-          const i = ys.indexOf(Math.min(...ys));
-          const p: [UmlCard, number, number] = [c, i * (cw + GAP), ys[i]];
-
-          ys[i] += c.h + GAP;
-
-          return p;
-        });
-
-        const box = { id: `g:${m}`, at, w: cols * (cw + GAP) - GAP, h: Math.max(...ys) - GAP };
-
-        grids.push(box);
-        g.setNode(box.id, { width: box.w, height: box.h });
-        g.setParent(box.id, `m:${m}`);
+        this.placeFree(free, m, grids, g);
       }
     }
+  }
 
-    for (const r of mine) {
-      const w = r.status ? wide(relationText(r), 700) * 13 + 18 : 0;
-
-      g.setEdge(...((up(r) ? [r.to, r.from] : [r.from, r.to]) as [string, string]), {
-        width: w,
-        height: w ? 24 : 0,
-        labelpos: 'c',
-      });
-    }
-
-    dagre.layout(g);
-    const place = new Map<string, Point>();
-
-    for (const c of list)
-      if (tied.has(c.id)) {
-        const q = g.node(c.id);
-
-        place.set(c.id, [q.x - c.w / 2, q.y - c.h / 2]);
-      }
-
-    for (const b of grids) {
-      const q = g.node(b.id);
-
-      for (const [c, x, y] of b.at) place.set(c.id, [q.x - b.w / 2 + x, q.y - b.h / 2 + y]);
-    }
-
+  private frames(mods: Record<string, UmlCard[]>, place: Map<string, Point>): UmlBox[] {
     const boxes = Object.entries(mods).map(([m, cs]) => {
       let x0 = Math.min(...cs.map((c) => place.get(c.id)![0])) - PAD;
       const y0 = Math.min(...cs.map((c) => place.get(c.id)![1])) - HEAD;
       const w = Math.max(...cs.map((c) => place.get(c.id)![0] + c.w)) + PAD - x0;
-      const more = wide(mname(m), 800) * 22 + 60 - w;
+      const more = this.wide(mname(m), 800) * 22 + 60 - w;
       const tight = x0;
 
       if (more > 0) x0 -= more / 2;
@@ -250,7 +299,7 @@ export function umlPlan(aspect: number, only: string | undefined, wide: Wide): U
         x: x0,
         y: y0,
         least: w + tight - x0,
-        w: Math.max(w, wide(mname(m), 800) * 22 + 60),
+        w: Math.max(w, this.wide(mname(m), 800) * 22 + 60),
         h: Math.max(...cs.map((c) => place.get(c.id)![1] + c.h)) + PAD - y0,
       } as UmlBox;
     });
@@ -261,86 +310,112 @@ export function umlPlan(aspect: number, only: string | undefined, wide: Wide): U
         if (o !== b && o.x > b.x && o.y < b.y + b.h && b.y < o.y + o.h)
           b.w = Math.max(b.least, Math.min(b.w, o.x - b.x - 14));
 
-    const links = mine.map((r) => {
-      const e = g.edge(...((up(r) ? [r.to, r.from] : [r.from, r.to]) as [string, string]));
-      const pts = e.points.map((p): Point => [p.x, p.y]);
+    return boxes;
+  }
 
-      if (up(r)) pts.reverse();
+  private placeFree(
+    free: UmlCard[],
+    m: string,
+    grids: { id: string; at: [UmlCard, number, number][]; w: number; h: number }[],
+    g: DGraph,
+  ): void {
+    const cw = Math.max(...free.map((c) => c.w));
+    const tall = free.reduce((s, c) => s + c.h + GAP, 0);
 
-      // La place réservée peut dépasser la classe : le trait va jusqu'à son bord.
-      const touch = (id: string, [x, y]: Point): Point => {
-        const [cx, cy] = place.get(id)!;
-        const c = byCard.get(id)!;
+    const cols = Math.max(1, Math.min(free.length, Math.round(Math.sqrt((tall * this.aspect) / (cw + GAP)))));
 
-        return [Math.min(cx + c.w, Math.max(cx, x)), Math.min(cy + c.h, Math.max(cy, y))];
-      };
+    const ys: number[] = Array(cols).fill(0);
 
-      pts[0] = touch(r.from, pts[0]);
-      pts[pts.length - 1] = touch(r.to, pts.at(-1)!);
+    const at = free.map((c): [UmlCard, number, number] => {
+      const i = ys.indexOf(Math.min(...ys));
+      const p: [UmlCard, number, number] = [c, i * (cw + GAP), ys[i]];
 
-      return { l: r, pts, at: r.status ? [e.x, e.y] : undefined } as UmlLink;
+      ys[i] += c.h + GAP;
+
+      return p;
     });
 
-    const all = [
-      ...boxes.flatMap((b) => [
-        [b.x, b.y],
-        [b.x + b.w, b.y + b.h],
-      ]),
-      ...links.flatMap((q) => q.pts),
-    ];
+    const box = { id: `g:${m}`, at, w: cols * (cw + GAP) - GAP, h: Math.max(...ys) - GAP };
 
-    const [x, y] = [0, 1].map((i) => Math.min(...all.map((p) => p[i])));
+    grids.push(box);
+    g.setNode(box.id, { width: box.w, height: box.h });
+    g.setParent(box.id, `m:${m}`);
+  }
 
-    return {
-      boxes,
-      links,
-      place,
-      x0: x,
-      y0: y,
-      w: Math.max(...all.map((p) => p[0])) - x,
-      h: Math.max(...all.map((p) => p[1])) - y,
-    } as Drawing;
-  };
+  private linkOf(g: DGraph, r: Relation, place: Map<string, Point>): UmlLink {
+    const e = g.edge(...((this.up(r) ? [r.to, r.from] : [r.from, r.to]) as [string, string]));
+    const pts = e.points.map((p): Point => [p.x, p.y]);
 
-  const fits = (p: Drawing) => Math.min(aspect / p.w, 1 / p.h);
+    if (this.up(r)) pts.reverse();
+
+    // La place réservée peut dépasser la classe : le trait va jusqu'à son bord.
+    const touch = (id: string, [x, y]: Point): Point => {
+      const [cx, cy] = place.get(id)!;
+      const c = this.byCard.get(id)!;
+
+      return [Math.min(cx + c.w, Math.max(cx, x)), Math.min(cy + c.h, Math.max(cy, y))];
+    };
+
+    pts[0] = touch(r.from, pts[0]);
+    pts[pts.length - 1] = touch(r.to, pts.at(-1)!);
+
+    return { l: r, pts, at: r.status ? [e.x, e.y] : undefined } as UmlLink;
+  }
+
+  private addRelations(mine: Relation[], g: DGraph): void {
+    for (const r of mine) {
+      const w = r.status ? this.wide(relationText(r), 700) * 13 + 18 : 0;
+
+      g.setEdge(...((this.up(r) ? [r.to, r.from] : [r.from, r.to]) as [string, string]), {
+        width: w,
+        height: w ? 24 : 0,
+        labelpos: 'c',
+      });
+    }
+  }
+
+  private fits(p: Drawing): number {
+    return Math.min(this.aspect / p.w, 1 / p.h);
+  }
 
   // dagre refuse de rares dessins : on s'en passe alors, sans perdre de relation.
-  const best = (list: UmlCard[], rels: Relation[]): Drawing | undefined =>
-    (rels.length ? ['TB', 'LR'] : ['TB'])
+  private best(list: UmlCard[], rels: Relation[]): Drawing | undefined {
+    return (rels.length ? ['TB', 'LR'] : ['TB'])
       .flatMap((d) => {
         try {
-          return [draw(list, d, rels)];
+          return [this.draw(list, d, rels)];
         } catch {
           return [];
         }
       })
-      .sort((a, b) => fits(b) - fits(a))[0];
+      .sort((a, b) => this.fits(b) - this.fits(a))[0];
+  }
 
   /** Beaucoup de classes : chaque module se dessine seul, et les relations entre modules vont tout droit. */
-  const spread = (list: UmlCard[], rels: Relation[]): Drawing => {
+  private spread(list: UmlCard[], rels: Relation[]): Drawing {
     const far: Relation[] = [];
 
     const subs = Object.entries(Object.groupBy(list, (c) => c.c.project) as Record<string, UmlCard[]>).map(
       ([m, cs]) => {
         const inner = rels.filter(
-          (r) => byCard.get(r.from)!.c.project === m && byCard.get(r.to)!.c.project === m,
+          (r) => this.byCard.get(r.from)!.c.project === m && this.byCard.get(r.to)!.c.project === m,
         );
 
-        const p = best(cs, inner);
+        const p = this.best(cs, inner);
 
         if (!p) far.push(...inner);
 
-        return Object.assign(p ?? draw(cs, 'TB', []), { m });
+        return Object.assign(p ?? this.draw(cs, 'TB', []), { m });
       },
     );
 
-    const home = (id: string) => byCard.get(id)!.c.project;
+    const home = (id: string) => this.byCard.get(id)!.c.project;
 
     far.push(...rels.filter((r) => home(r.from) !== home(r.to)));
 
     arrange(
       subs,
-      aspect,
+      this.aspect,
       80,
       far.map((r) => [home(r.from), home(r.to)]),
       (b) => b.m,
@@ -350,19 +425,24 @@ export function umlPlan(aspect: number, only: string | undefined, wide: Wide): U
     const boxes: UmlBox[] = [];
     const links: UmlLink[] = [];
 
-    for (const s of subs) {
-      const [dx, dy] = [s.x - s.x0, s.y - s.y0];
+    shifted(subs, place, boxes, links);
 
-      for (const [id, [x, y]] of s.place) place.set(id, [x + dx, y + dy]);
-      for (const b of s.boxes) boxes.push(Object.assign(b, { x: b.x + dx, y: b.y + dy }));
-      for (const q of s.links)
-        links.push({
-          ...q,
-          pts: q.pts.map(([x, y]): Point => [x + dx, y + dy]),
-          at: q.at && [q.at[0] + dx, q.at[1] + dy],
-        });
-    }
+    this.straightLinks(place, far, links);
 
+    const [x0, y0] = [Math.min(...boxes.map((b) => b.x)), Math.min(...boxes.map((b) => b.y))];
+
+    return {
+      boxes,
+      links,
+      place,
+      x0,
+      y0,
+      w: Math.max(...boxes.map((b) => b.x + b.w)) - x0,
+      h: Math.max(...boxes.map((b) => b.y + b.h)) - y0,
+    } as Drawing;
+  }
+
+  private straightLinks(place: Map<string, Point>, far: Relation[], links: UmlLink[]): void {
     const rim = (c: UmlCard, to: Point): Point => {
       const [x, y] = place.get(c.id)!;
       const [mx, my] = [x + c.w / 2, y + c.h / 2];
@@ -379,7 +459,7 @@ export function umlPlan(aspect: number, only: string | undefined, wide: Wide): U
     };
 
     for (const r of far) {
-      const [a, b] = [byCard.get(r.from)!, byCard.get(r.to)!];
+      const [a, b] = [this.byCard.get(r.from)!, this.byCard.get(r.to)!];
       const [p, q] = [rim(a, heart(b)), rim(b, heart(a))];
 
       links.push({
@@ -389,87 +469,112 @@ export function umlPlan(aspect: number, only: string | undefined, wide: Wide): U
         far: far.length > 14,
       } as UmlLink);
     }
-
-    const [x0, y0] = [Math.min(...boxes.map((b) => b.x)), Math.min(...boxes.map((b) => b.y))];
-
-    return {
-      boxes,
-      links,
-      place,
-      x0,
-      y0,
-      w: Math.max(...boxes.map((b) => b.x + b.w)) - x0,
-      h: Math.max(...boxes.map((b) => b.y + b.h)) - y0,
-    } as Drawing;
-  };
-
-  const parts = groups.map((list) => {
-    const ids = new Set(list.map((c) => c.id));
-    const rels = relations.filter((r) => ids.has(r.from));
-
-    return (list.length <= 40 && best(list, rels)) || spread(list, rels);
-  });
-
-  arrange(parts, aspect, 70);
-  const boxes: UmlBox[] = [];
-  const links: UmlLink[] = [];
-
-  for (const p of parts) {
-    const [dx, dy] = [p.x - p.x0, p.y - p.y0];
-
-    for (const b of p.boxes) {
-      b.x += dx;
-      b.y += dy;
-
-      for (const c of b.cards) {
-        const [x, y] = p.place.get(c.id)!;
-
-        c.x = x + dx;
-        c.y = y + dy;
-        c.t = touches.get(c.id) ?? types.get(c.id) ?? c.c;
-      }
-
-      boxes.push(b);
-    }
-
-    for (const q of p.links) {
-      q.pts = q.pts.map(([x, y]): Point => [x + dx, y + dy]);
-      if (q.at) q.at = [q.at[0] + dx, q.at[1] + dy];
-      const len = q.pts.slice(1).map((b, i) => Math.hypot(b[0] - q.pts[i][0], b[1] - q.pts[i][1]));
-      const sum = len.reduce((a, b) => a + b, 0);
-
-      q.on = (t: number) => {
-        let d = t * sum;
-        let i = 0;
-
-        while (i < len.length - 1 && d > len[i]) d -= len[i++];
-        const [a, b] = [q.pts[i], q.pts[i + 1]];
-        const f = len[i] ? Math.min(1, d / len[i]) : 0;
-
-        return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-      };
-
-      links.push(q);
-    }
   }
+}
 
-  const [x0, y0] = [
-    Math.min(...boxes.map((b) => b.x), ...links.flatMap((q) => q.pts.map((p) => p[0]))) - 30,
-    Math.min(...boxes.map((b) => b.y), ...links.flatMap((q) => q.pts.map((p) => p[1]))) - 30,
+function landLinks(p: Drawing, dx: number, dy: number, links: UmlLink[]): void {
+  for (const q of p.links) {
+    q.pts = q.pts.map(([x, y]): Point => [x + dx, y + dy]);
+    if (q.at) q.at = [q.at[0] + dx, q.at[1] + dy];
+    const len = q.pts.slice(1).map((b, i) => Math.hypot(b[0] - q.pts[i][0], b[1] - q.pts[i][1]));
+    const sum = len.reduce((a, b) => a + b, 0);
+
+    q.on = (t: number) => {
+      let d = t * sum;
+      let i = 0;
+
+      while (i < len.length - 1 && d > len[i]) d -= len[i++];
+      const [a, b] = [q.pts[i], q.pts[i + 1]];
+      const f = len[i] ? Math.min(1, d / len[i]) : 0;
+
+      return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+    };
+
+    links.push(q);
+  }
+}
+
+function shifted(
+  subs: (Drawing & { m: string })[],
+  place: Map<string, Point>,
+  boxes: UmlBox[],
+  links: UmlLink[],
+): void {
+  for (const s of subs) {
+    const [dx, dy] = [s.x - s.x0, s.y - s.y0];
+
+    for (const [id, [x, y]] of s.place) place.set(id, [x + dx, y + dy]);
+    for (const b of s.boxes) boxes.push(Object.assign(b, { x: b.x + dx, y: b.y + dy }));
+    for (const q of s.links)
+      links.push({
+        ...q,
+        pts: q.pts.map(([x, y]): Point => [x + dx, y + dy]),
+        at: q.at && [q.at[0] + dx, q.at[1] + dy],
+      });
+  }
+}
+
+function bounded(boxes: UmlBox[], links: UmlLink[], place: Map<string, Point>): Drawing {
+  const all = [
+    ...boxes.flatMap((b) => [
+      [b.x, b.y],
+      [b.x + b.w, b.y + b.h],
+    ]),
+    ...links.flatMap((q) => q.pts),
   ];
 
-  const [x1, y1] = [
-    Math.max(...boxes.map((b) => b.x + b.w), ...links.flatMap((q) => q.pts.map((p) => p[0]))) + 30,
-    Math.max(...boxes.map((b) => b.y + b.h), ...links.flatMap((q) => q.pts.map((p) => p[1]))) + 30,
-  ];
+  const [x, y] = [0, 1].map((i) => Math.min(...all.map((p) => p[i])));
 
   return {
     boxes,
     links,
-    at: new Map(boxes.map((b) => [b.m.id, b])),
-    cards: byCard,
-    world: [x0, y0, x1 - x0, y1 - y0],
-  };
+    place,
+    x0: x,
+    y0: y,
+    w: Math.max(...all.map((p) => p[0])) - x,
+    h: Math.max(...all.map((p) => p[1])) - y,
+  } as Drawing;
+}
+
+function positions(
+  list: UmlCard[],
+  tied: Set<string>,
+  g: DGraph,
+  grids: { id: string; at: [UmlCard, number, number][]; w: number; h: number }[],
+): Map<string, Point> {
+  const place = new Map<string, Point>();
+
+  for (const c of list)
+    if (tied.has(c.id)) {
+      const q = g.node(c.id);
+
+      place.set(c.id, [q.x - c.w / 2, q.y - c.h / 2]);
+    }
+
+  for (const b of grids) {
+    const q = g.node(b.id);
+
+    for (const [c, x, y] of b.at) place.set(c.id, [q.x - b.w / 2 + x, q.y - b.h / 2 + y]);
+  }
+
+  return place;
+}
+
+function landBoxes(p: Drawing, dx: number, dy: number, boxes: UmlBox[]): void {
+  for (const b of p.boxes) {
+    b.x += dx;
+    b.y += dy;
+
+    for (const c of b.cards) {
+      const [x, y] = p.place.get(c.id)!;
+
+      c.x = x + dx;
+      c.y = y + dy;
+      c.t = touches.get(c.id) ?? types.get(c.id) ?? c.c;
+    }
+
+    boxes.push(b);
+  }
 }
 
 /** La surface, ses outils et son état du moment (voir deltaMap). */
@@ -492,276 +597,446 @@ export interface UmlScene {
 }
 
 /** Dessin d'une image. */
-export function umlPaint({
-  ctx,
-  S,
-  k,
-  C,
-  tone,
-  off,
-  text,
-  wide,
-  rect,
-  pill,
-  plan,
-  shown,
-  chosen,
-  hits,
-  f,
-}: UmlScene): void {
-  const tiny = k < 0.17;
-  const seen = (s?: string) => !s || shown.has(s);
+export function umlPaint(o: UmlScene): void {
+  return new UmlPainter(o).run();
+}
 
-  for (const b of plan.boxes) {
-    const [sx, sy] = S(b.x, b.y);
-    const [sw, sh] = [b.w * k, b.h * k];
+interface BoxTitleInput {
+  st: Status | undefined;
+  sx: number;
+  sy: number;
+  b: UmlBox;
+  sw: number;
+}
 
-    b.s = [sx, sy, sw, sh];
-    b.on = (!f || f.mods.has(b.m.id)) && b.cards.some((c) => seen(c.c.status));
-    if (off(sx, sy, sw, sh)) continue;
-    const st = b.m.status;
+interface CardBodyInput {
+  st: Status | undefined;
+  alpha: number;
+  color: string;
+  cx: number;
+  cy: number;
+  cw: number;
+  c: UmlCard;
+  ch: number;
+  r: number;
+}
 
-    ctx.globalAlpha = b.on ? 1 : 0.2;
-    rect(sx, sy, sw, sh, Math.min(16, 16 * k + 3));
-    ctx.fillStyle = C.bg;
-    ctx.fill();
-    ctx.globalAlpha *= 0.45;
-    ctx.fillStyle = C.panel;
-    ctx.fill();
-    ctx.globalAlpha = b.on ? 1 : 0.2;
-    ctx.strokeStyle = b.m.id === chosen ? C.ink : C.road;
-    ctx.lineWidth = b.m.id === chosen ? 3 : 1.5;
-    ctx.stroke();
+interface SectionsInput {
+  cy: number;
+  c: UmlCard;
+  cx: number;
+  cw: number;
+  alpha: number;
+}
 
-    if (!tiny) {
-      const size = Math.max(20 * k, 11);
-      const pre = st && st !== 'modifié' ? `${SIGN[st]} ` : '';
-      const pw = wide(pre, 800) * size;
+interface MemberRowInput {
+  y: number;
+  i: number;
+  row: Line;
+  alpha: number;
+  cx: number;
+  cw: number;
+}
 
-      text(pre, sx + 20 * k, sy + 26 * k + size * 0.36, size, 800, tone(st));
-      text(b.m.name, sx + 20 * k + pw, sy + 26 * k + size * 0.36, size, 700, C.soft, sw - 40 * k - pw);
+interface HeadbandInput {
+  alpha: number;
+  color: string;
+  cx: number;
+  cy: number;
+  cw: number;
+  c: UmlCard;
+}
+
+interface RingInput {
+  cx: number;
+  cy: number;
+  cw: number;
+  ch: number;
+  r: number;
+}
+
+class UmlPainter {
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly S: (x: number, y: number) => Point;
+  private readonly k: number;
+  private readonly C: Record<string, string>;
+  private readonly tone: (s?: string) => string;
+  private readonly off: (x: number, y: number, w: number, h: number) => boolean;
+  private readonly text: Write;
+  private readonly wide: Wide;
+  private readonly rect: (x: number, y: number, w: number, h: number, r: number) => void;
+  private readonly pill: Pill;
+  private readonly plan: UmlPlan;
+  private readonly shown: Set<string>;
+  private readonly chosen: Chosen;
+  private readonly hits: Hit[];
+  private readonly f: Focus | undefined;
+  private readonly tiny: boolean;
+
+  constructor(o: UmlScene) {
+    this.ctx = o.ctx;
+    this.S = o.S;
+    this.k = o.k;
+    this.C = o.C;
+    this.tone = o.tone;
+    this.off = o.off;
+    this.text = o.text;
+    this.wide = o.wide;
+    this.rect = o.rect;
+    this.pill = o.pill;
+    this.plan = o.plan;
+    this.shown = o.shown;
+    this.chosen = o.chosen;
+    this.hits = o.hits;
+    this.f = o.f;
+    this.tiny = this.k < 0.17;
+  }
+
+  run(): void {
+    this.drawBoxes();
+    this.drawLinks();
+    this.drawCards();
+    this.drawLabels();
+    this.ctx.globalAlpha = 1;
+  }
+
+  private drawBoxes(): void {
+    for (const b of this.plan.boxes) {
+      const [sx, sy] = this.S(b.x, b.y);
+      const [sw, sh] = [b.w * this.k, b.h * this.k];
+
+      b.s = [sx, sy, sw, sh];
+      b.on = (!this.f || this.f.mods.has(b.m.id)) && b.cards.some((c) => this.seen(c.c.status));
+      if (this.off(sx, sy, sw, sh)) continue;
+      const st = b.m.status;
+
+      this.ctx.globalAlpha = b.on ? 1 : 0.2;
+      this.rect(sx, sy, sw, sh, Math.min(16, 16 * this.k + 3));
+      this.ctx.fillStyle = this.C.bg;
+      this.ctx.fill();
+      this.ctx.globalAlpha *= 0.45;
+      this.ctx.fillStyle = this.C.panel;
+      this.ctx.fill();
+      this.ctx.globalAlpha = b.on ? 1 : 0.2;
+      this.ctx.strokeStyle = b.m.id === this.chosen ? this.C.ink : this.C.road;
+      this.ctx.lineWidth = b.m.id === this.chosen ? 3 : 1.5;
+      this.ctx.stroke();
+
+      if (!this.tiny) {
+        this.boxTitle({ st, sx, sy, b, sw });
+      }
     }
   }
 
-  // Traits : les relations de la classe choisie ressortent, les autres s'estompent.
-  const one = typeof chosen === 'string' && plan.cards.has(chosen) ? chosen : undefined;
+  private boxTitle({ st, sx, sy, b, sw }: BoxTitleInput): void {
+    const size = Math.max(20 * this.k, 11);
+    const pre = st && st !== 'modifié' ? `${SIGN[st]} ` : '';
+    const pw = this.wide(pre, 800) * size;
 
-  for (const q of plan.links) {
-    const r = q.l;
-    const mine = !one || r.from === one || r.to === one;
-    const lit = !f || !f.ids.size || (f.ids.has(r.from) && f.ids.has(r.to));
+    this.text(pre, sx + 20 * this.k, sy + 26 * this.k + size * 0.36, size, 800, this.tone(st));
 
-    q.alpha = !seen(r.status) ? 0.1 : mine && lit ? (q.far && !one && !f ? 0.35 : r.status ? 1 : 0.75) : 0.18;
-    ctx.globalAlpha = q.alpha;
-    const p = q.pts.map((v) => S(...v));
+    this.text(
+      b.m.name,
+      sx + 20 * this.k + pw,
+      sy + 26 * this.k + size * 0.36,
+      size,
+      700,
+      this.C.soft,
+      sw - 40 * this.k - pw,
+    );
+  }
 
-    if (
-      off(
-        Math.min(...p.map((v) => v[0])),
-        Math.min(...p.map((v) => v[1])),
-        Math.max(...p.map((v) => v[0])) - Math.min(...p.map((v) => v[0])) + 1,
-        Math.max(...p.map((v) => v[1])) - Math.min(...p.map((v) => v[1])) + 1,
+  private drawLinks(): void {
+    // Traits : les relations de la classe choisie ressortent, les autres s'estompent.
+    const one = typeof this.chosen === 'string' && this.plan.cards.has(this.chosen) ? this.chosen : undefined;
+
+    for (const q of this.plan.links) {
+      const r = q.l;
+      const mine = !one || r.from === one || r.to === one;
+      const lit = !this.f || !this.f.ids.size || (this.f.ids.has(r.from) && this.f.ids.has(r.to));
+
+      q.alpha = !this.seen(r.status)
+        ? 0.1
+        : mine && lit
+          ? q.far && !one && !this.f
+            ? 0.35
+            : r.status
+              ? 1
+              : 0.75
+          : 0.18;
+
+      this.ctx.globalAlpha = q.alpha;
+      const p = q.pts.map((v) => this.S(...v));
+
+      if (
+        this.off(
+          Math.min(...p.map((v) => v[0])),
+          Math.min(...p.map((v) => v[1])),
+          Math.max(...p.map((v) => v[0])) - Math.min(...p.map((v) => v[0])) + 1,
+          Math.max(...p.map((v) => v[1])) - Math.min(...p.map((v) => v[1])) + 1,
+        )
       )
-    )
-      continue;
-    const [z, y] = [p.at(-1)!, p.at(-2)!];
-    const an = Math.atan2(z[1] - y[1], z[0] - y[0]);
-    const tip = Math.max(7, 15 * Math.min(1, k));
-    const up = r.kind === 'extends' || r.kind === 'implements';
-    const back: Point = up ? [z[0] - Math.cos(an) * tip, z[1] - Math.sin(an) * tip] : z;
+        continue;
+      const [z, y] = [p.at(-1)!, p.at(-2)!];
+      const an = Math.atan2(z[1] - y[1], z[0] - y[0]);
+      const tip = Math.max(7, 15 * Math.min(1, this.k));
+      const up = r.kind === 'extends' || r.kind === 'implements';
+      const back: Point = up ? [z[0] - Math.cos(an) * tip, z[1] - Math.sin(an) * tip] : z;
 
-    ctx.strokeStyle = r.status ? tone(r.status) : C.soft;
-    ctx.lineWidth = (r.status ? 2.6 : 1.5) + (r === chosen ? 2 : 0);
-    ctx.setLineDash(r.kind === 'extends' || r.kind === 'holds' ? [] : [6, 5]);
-    ctx.beginPath();
-    ctx.moveTo(...p[0]);
+      this.ctx.strokeStyle = r.status ? this.tone(r.status) : this.C.soft;
+      this.ctx.lineWidth = (r.status ? 2.6 : 1.5) + (r === this.chosen ? 2 : 0);
+      this.ctx.setLineDash(r.kind === 'extends' || r.kind === 'holds' ? [] : [6, 5]);
+      this.trace(p, back);
+      this.ctx.setLineDash([]);
 
-    for (let i = 1; i < p.length - 1; i++) {
-      const m: Point = i === p.length - 2 ? back : [(p[i][0] + p[i + 1][0]) / 2, (p[i][1] + p[i + 1][1]) / 2];
-
-      ctx.quadraticCurveTo(...p[i], ...m);
+      this.arrowHead(z, an, tip, up);
     }
+  }
 
-    if (p.length === 2) ctx.lineTo(...back);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
+  private arrowHead(z: Point, an: number, tip: number, up: boolean): void {
     const wing = (s: number): Point => [
       z[0] - Math.cos(an + s * 0.48) * tip * 1.1,
       z[1] - Math.sin(an + s * 0.48) * tip * 1.1,
     ];
 
-    ctx.beginPath();
-    ctx.moveTo(...wing(-1));
-    ctx.lineTo(...z);
-    ctx.lineTo(...wing(1));
+    this.ctx.beginPath();
+    this.ctx.moveTo(...wing(-1));
+    this.ctx.lineTo(...z);
+    this.ctx.lineTo(...wing(1));
 
     if (up) {
-      ctx.closePath();
-      ctx.fillStyle = C.bg;
-      ctx.fill();
+      this.ctx.closePath();
+      this.ctx.fillStyle = this.C.bg;
+      this.ctx.fill();
     }
 
-    ctx.stroke();
+    this.ctx.stroke();
   }
 
-  for (const b of plan.boxes)
-    for (const c of b.cards) {
-      const [cx, cy] = S(c.x, c.y);
-      const [cw, ch] = [c.w * k, c.h * k];
+  private trace(p: Point[], back: Point): void {
+    this.ctx.beginPath();
+    this.ctx.moveTo(...p[0]);
 
-      if (off(cx, cy, cw, ch)) continue;
-      const st = c.c.status;
-      const color = st ? tone(st) : C.soft;
+    for (let i = 1; i < p.length - 1; i++) {
+      const m: Point = i === p.length - 2 ? back : [(p[i][0] + p[i + 1][0]) / 2, (p[i][1] + p[i + 1][1]) / 2];
 
-      ctx.globalAlpha = !seen(st) ? 0.1 : !f || f.ids.has(c.id) || (f.all && b.on) ? 1 : 0.22;
-      const alpha = ctx.globalAlpha;
-      const r = Math.min(7, 7 * k + 1);
+      this.ctx.quadraticCurveTo(...p[i], ...m);
+    }
 
-      rect(cx, cy, cw, ch, r);
-      ctx.fillStyle = tiny && st ? color : C.panel;
-      ctx.fill();
+    if (p.length === 2) this.ctx.lineTo(...back);
+    this.ctx.stroke();
+  }
 
-      if (!tiny) {
-        if (st) {
-          ctx.save();
-          ctx.clip();
-          ctx.globalAlpha = alpha * 0.24;
-          ctx.fillStyle = color;
-          ctx.fillRect(cx, cy, cw, c.head * k);
-          ctx.restore();
-          ctx.globalAlpha = alpha;
+  private drawCards(): void {
+    for (const b of this.plan.boxes)
+      for (const c of b.cards) {
+        const [cx, cy] = this.S(c.x, c.y);
+        const [cw, ch] = [c.w * this.k, c.h * this.k];
+
+        if (this.off(cx, cy, cw, ch)) continue;
+        const st = c.c.status;
+        const color = st ? this.tone(st) : this.C.soft;
+
+        this.ctx.globalAlpha = !this.seen(st)
+          ? 0.1
+          : !this.f || this.f.ids.has(c.id) || (this.f.all && b.on)
+            ? 1
+            : 0.22;
+
+        const alpha = this.ctx.globalAlpha;
+        const r = Math.min(7, 7 * this.k + 1);
+
+        this.rect(cx, cy, cw, ch, r);
+        this.ctx.fillStyle = this.tiny && st ? color : this.C.panel;
+        this.ctx.fill();
+
+        if (!this.tiny) {
+          this.cardBody({ st, alpha, color, cx, cy, cw, c, ch, r });
         }
 
-        rect(cx, cy, cw, ch, r);
-        ctx.strokeStyle = color;
-        ctx.lineWidth = st ? 2.4 : 1.4;
-        if (!st) ctx.setLineDash([5, 4]);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        const fine = 14 * k >= 7.5;
-        const size = Math.max(17 * k, 10.5);
-        const st2 = STEREO(c.c);
-        const s = st ? `${SIGN[st]} ` : '';
-        const pw = wide(s, 800) * size;
-        const room = cw - 14 * k - (alarmed.has(c.id) && fine ? 26 * k : 0);
-        const nw = Math.min(room, pw + wide(c.c.name, 700) * size);
-        const x = cx + (cw - nw) / 2;
-        const base = fine ? cy + (st2 ? 42 : 27) * k : cy + Math.min(ch / 2, 40 * k) + size * 0.36;
-
-        if (fine && st2) text(st2, cx + (cw - wide(st2, 400) * 13 * k) / 2, cy + 21 * k, 13 * k, 400, C.soft);
-        text(s, x, base, size, 800, color);
-        text(c.c.name, x + pw, base, size, 700, st ? C.ink : C.soft, nw - pw + 1);
-
-        if (fine) {
-          let y = cy + c.head * k;
-
-          for (const rows of c.sections) {
-            ctx.beginPath();
-            ctx.moveTo(cx, y);
-            ctx.lineTo(cx + cw, y);
-            ctx.strokeStyle = C.line;
-            ctx.lineWidth = 1;
-            ctx.stroke();
-
-            rows.forEach((row, i) => {
-              const by = y + (7 + i * 20) * k;
-
-              if (row.status) {
-                ctx.globalAlpha = alpha * 0.15;
-                ctx.fillStyle = tone(row.status);
-                ctx.fillRect(cx + 2, by, cw - 4, 20 * k);
-                ctx.globalAlpha = alpha;
-                text(SIGN[row.status], cx + 10 * k, by + 15 * k, 15 * k, 800, tone(row.status));
-              }
-
-              text(
-                row.text,
-                cx + (row.soft ? 12 : 26) * k,
-                by + 15 * k,
-                (row.soft ? 13 : 14) * k,
-                400,
-                row.soft ? C.soft : C.ink,
-                cw - (row.soft ? 20 : 34) * k,
-              );
-
-              if (row.status === 'retiré') {
-                ctx.fillStyle = tone('retiré');
-
-                ctx.fillRect(
-                  cx + 26 * k,
-                  by + 10.5 * k,
-                  Math.min(cw - 34 * k, wide(row.text, 400) * 14 * k),
-                  Math.max(1, 1.2 * k),
-                );
-              }
-            });
-
-            y += (rows.length * 20 + 14) * k;
-          }
+        if (c.id === this.chosen) {
+          this.ring({ cx, cy, cw, ch, r });
         }
+
+        if (alarmed.has(c.id) && this.k > 0.4) {
+          this.alarm(cx, cw, cy);
+        }
+
+        if (alpha > 0.15) this.hits.push({ box: [cx, cy, cw, ch], t: c.t, small: cw < 30 || ch < 12 });
       }
+  }
 
-      if (c.id === chosen) {
-        rect(cx - 4, cy - 4, cw + 8, ch + 8, r + 3);
-        ctx.strokeStyle = C.ink;
-        ctx.lineWidth = 3;
-        ctx.stroke();
-      }
-
-      if (alarmed.has(c.id) && k > 0.4) {
-        const q = Math.max(7, 10 * k);
-        const [ox, oy] = [cx + cw - q - 4 * k, cy + q + 4 * k];
-
-        ctx.beginPath();
-        ctx.arc(ox, oy, q, 0, 7);
-        ctx.fillStyle = C.ink;
-        ctx.fill();
-        ctx.textAlign = 'center';
-        text('!', ox, oy + q * 0.55, q * 1.5, 800, C.bg);
-        ctx.textAlign = 'left';
-      }
-
-      if (alpha > 0.15) hits.push({ box: [cx, cy, cw, ch], t: c.t, small: cw < 30 || ch < 12 });
+  private cardBody({ st, alpha, color, cx, cy, cw, c, ch, r }: CardBodyInput): void {
+    if (st) {
+      this.headband({ alpha, color, cx, cy, cw, c });
     }
 
-  if (tiny)
-    for (const b of plan.boxes.length < 2
-      ? []
-      : [...plan.boxes].sort((a, c) => Number(c.on) - Number(a.on) || c.cards.length - a.cards.length)) {
-      const [sx, sy, sw, sh] = b.s!;
+    this.rect(cx, cy, cw, ch, r);
+    this.ctx.strokeStyle = color;
+    this.ctx.lineWidth = st ? 2.4 : 1.4;
+    if (!st) this.ctx.setLineDash([5, 4]);
+    this.ctx.stroke();
+    this.ctx.setLineDash([]);
+    const fine = 14 * this.k >= 7.5;
+    const size = Math.max(17 * this.k, 10.5);
+    const st2 = STEREO(c.c);
+    const s = st ? `${SIGN[st]} ` : '';
+    const pw = this.wide(s, 800) * size;
+    const room = cw - 14 * this.k - (alarmed.has(c.id) && fine ? 26 * this.k : 0);
+    const nw = Math.min(room, pw + this.wide(c.c.name, 700) * size);
+    const x = cx + (cw - nw) / 2;
+    const base = fine ? cy + (st2 ? 42 : 27) * this.k : cy + Math.min(ch / 2, 40 * this.k) + size * 0.36;
 
-      ctx.globalAlpha = b.on ? 1 : 0.3;
-      const cx = sx + sw / 2;
+    if (fine && st2)
+      this.text(
+        st2,
+        cx + (cw - this.wide(st2, 400) * 13 * this.k) / 2,
+        cy + 21 * this.k,
+        13 * this.k,
+        400,
+        this.C.soft,
+      );
+    this.text(s, x, base, size, 800, color);
+    this.text(c.c.name, x + pw, base, size, 700, st ? this.C.ink : this.C.soft, nw - pw + 1);
 
-      pill(
-        b.m.name.length > 24 ? `${b.m.name.slice(0, 23)}…` : b.m.name,
-        [
-          [cx, sy + sh / 2],
-          [cx, sy],
-          [cx, sy + sh],
-        ],
-        C.panel,
-        C.ink,
-        b.m.status ? tone(b.m.status) : C.road,
+    if (fine) {
+      this.sections({ cy, c, cx, cw, alpha });
+    }
+  }
+
+  private sections({ cy, c, cx, cw, alpha }: SectionsInput): void {
+    let y = cy + c.head * this.k;
+
+    for (const rows of c.sections) {
+      this.ctx.beginPath();
+      this.ctx.moveTo(cx, y);
+      this.ctx.lineTo(cx + cw, y);
+      this.ctx.strokeStyle = this.C.line;
+      this.ctx.lineWidth = 1;
+      this.ctx.stroke();
+
+      rows.forEach((row, i) => {
+        this.memberRow({ y, i, row, alpha, cx, cw });
+      });
+
+      y += (rows.length * 20 + 14) * this.k;
+    }
+  }
+
+  private memberRow({ y, i, row, alpha, cx, cw }: MemberRowInput): void {
+    const by = y + (7 + i * 20) * this.k;
+
+    if (row.status) {
+      this.ctx.globalAlpha = alpha * 0.15;
+      this.ctx.fillStyle = this.tone(row.status);
+      this.ctx.fillRect(cx + 2, by, cw - 4, 20 * this.k);
+      this.ctx.globalAlpha = alpha;
+
+      this.text(
+        SIGN[row.status],
+        cx + 10 * this.k,
+        by + 15 * this.k,
+        15 * this.k,
+        800,
+        this.tone(row.status),
       );
     }
-  else
-    for (const q of plan.links) {
-      if (!q.at || q.alpha < 0.5) continue;
-      const p = S(...q.at);
 
-      ctx.globalAlpha = 1;
+    this.text(
+      row.text,
+      cx + (row.soft ? 12 : 26) * this.k,
+      by + 15 * this.k,
+      (row.soft ? 13 : 14) * this.k,
+      400,
+      row.soft ? this.C.soft : this.C.ink,
+      cw - (row.soft ? 20 : 34) * this.k,
+    );
 
-      const box = pill(
-        k > 0.5 ? relationText(q.l) : SIGN[q.l.status!],
-        k < 0.32 ? [] : [p, ...[0.4, 0.6, 0.25].map((t) => S(...q.on(t)))],
-        tone(q.l.status),
-        C.bg,
+    if (row.status === 'retiré') {
+      this.ctx.fillStyle = this.tone('retiré');
+
+      this.ctx.fillRect(
+        cx + 26 * this.k,
+        by + 10.5 * this.k,
+        Math.min(cw - 34 * this.k, this.wide(row.text, 400) * 14 * this.k),
+        Math.max(1, 1.2 * this.k),
       );
-
-      if (box) hits.push({ box, l: q.l });
     }
+  }
 
-  ctx.globalAlpha = 1;
+  private alarm(cx: number, cw: number, cy: number): void {
+    const q = Math.max(7, 10 * this.k);
+    const [ox, oy] = [cx + cw - q - 4 * this.k, cy + q + 4 * this.k];
+
+    this.ctx.beginPath();
+    this.ctx.arc(ox, oy, q, 0, 7);
+    this.ctx.fillStyle = this.C.ink;
+    this.ctx.fill();
+    this.ctx.textAlign = 'center';
+    this.text('!', ox, oy + q * 0.55, q * 1.5, 800, this.C.bg);
+    this.ctx.textAlign = 'left';
+  }
+
+  private headband({ alpha, color, cx, cy, cw, c }: HeadbandInput): void {
+    this.ctx.save();
+    this.ctx.clip();
+    this.ctx.globalAlpha = alpha * 0.24;
+    this.ctx.fillStyle = color;
+    this.ctx.fillRect(cx, cy, cw, c.head * this.k);
+    this.ctx.restore();
+    this.ctx.globalAlpha = alpha;
+  }
+
+  private ring({ cx, cy, cw, ch, r }: RingInput): void {
+    this.rect(cx - 4, cy - 4, cw + 8, ch + 8, r + 3);
+    this.ctx.strokeStyle = this.C.ink;
+    this.ctx.lineWidth = 3;
+    this.ctx.stroke();
+  }
+
+  private drawLabels(): void {
+    if (this.tiny)
+      for (const b of this.plan.boxes.length < 2
+        ? []
+        : [...this.plan.boxes].sort(
+            (a, c) => Number(c.on) - Number(a.on) || c.cards.length - a.cards.length,
+          )) {
+        const [sx, sy, sw, sh] = b.s!;
+
+        this.ctx.globalAlpha = b.on ? 1 : 0.3;
+        const cx = sx + sw / 2;
+
+        this.pill(
+          b.m.name.length > 24 ? `${b.m.name.slice(0, 23)}…` : b.m.name,
+          [
+            [cx, sy + sh / 2],
+            [cx, sy],
+            [cx, sy + sh],
+          ],
+          this.C.panel,
+          this.C.ink,
+          b.m.status ? this.tone(b.m.status) : this.C.road,
+        );
+      }
+    else
+      for (const q of this.plan.links) {
+        if (!q.at || q.alpha < 0.5) continue;
+        const p = this.S(...q.at);
+
+        this.ctx.globalAlpha = 1;
+
+        const box = this.pill(
+          this.k > 0.5 ? relationText(q.l) : SIGN[q.l.status!],
+          this.k < 0.32 ? [] : [p, ...[0.4, 0.6, 0.25].map((t) => this.S(...q.on(t)))],
+          this.tone(q.l.status),
+          this.C.bg,
+        );
+
+        if (box) this.hits.push({ box, l: q.l });
+      }
+  }
+
+  private seen(s?: string): boolean {
+    return !s || this.shown.has(s);
+  }
 }

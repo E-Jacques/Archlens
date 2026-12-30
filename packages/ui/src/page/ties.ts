@@ -11,11 +11,11 @@ export interface Tie {
   alert?: string;
   isNew?: boolean;
 }
-/** `from` s'appuie sur `to` : par son code, ses routes ou ses messages. */
-export const ties: Tie[] = (() => {
+
+/** Les références de code entre modules. */
+function referenceTies(): Tie[] {
   const out: Tie[] = [];
-  const signs = marks;
-  const bad = new Map(signs.filter((m) => m.kind === 'ref').map((m) => [`${m.from}>${m.to}`, m.f]));
+  const bad = new Map(marks.filter((m) => m.kind === 'ref').map((m) => [`${m.from}>${m.to}`, m.f]));
 
   for (const r of V.refs)
     if (r.status !== 'structurelle' && r.from !== r.to) {
@@ -31,6 +31,13 @@ export const ties: Tie[] = (() => {
       });
     }
 
+  return out;
+}
+
+/** Les routes appelées et les messages écoutés. */
+function flowTies(): Tie[] {
+  const out: Tie[] = [];
+
   for (const x of flows)
     for (const to of x.to)
       out.push(
@@ -39,7 +46,14 @@ export const ties: Tie[] = (() => {
           : { from: x.from, to, text: `appelle ${x.text}` },
       );
 
-  for (const m of signs)
+  return out;
+}
+
+/** Ce qui est encore appelé alors que la branche l'a retiré. */
+function brokenTies(): Tie[] {
+  const out: Tie[] = [];
+
+  for (const m of marks)
     if (m.kind === 'broken') {
       const gone = R!.interfaces.filter(
         (i) => i.status === 'supprimée' && i.breaking && [m.from, m.to].includes(i.projectId),
@@ -59,7 +73,10 @@ export const ties: Tie[] = (() => {
     }
 
   return out;
-})();
+}
+
+/** `from` s'appuie sur `to` : par son code, ses routes ou ses messages. */
+export const ties: Tie[] = [...referenceTies(), ...flowTies(), ...brokenTies()];
 
 const top = (id: string) => {
   const ts = [...typesOf(id)]

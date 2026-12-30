@@ -240,6 +240,21 @@ interface MapScreenProps {
   at?: Stage;
 }
 
+/** Ce que les commandes, la fiche et le panneau recouvrent de la carte : haut, droite, bas, gauche. */
+function coveredBy(b: number): ReturnType<Pad> {
+  const covered = () => Math.max(ui.panel?.cover() ?? 0, ui.sheet?.cover() ?? 0);
+
+  const wide = () =>
+    ui.trail.length ? (document.querySelector<HTMLElement>('.fiche')?.offsetWidth ?? 0) : 0;
+
+  return [
+    PHONE.matches ? Math.max(b + 26, 156) : b + 30,
+    PHONE.matches ? 14 : 70 + wide(),
+    covered() + 14,
+    14,
+  ];
+}
+
 /** La carte partout, un panneau à côté ou en bas. `id` : la surface n'est redessinée que s'il change. `top` : commandes posées en haut. */
 export function MapScreen({ id, draw, top, panel, panelClass = '', label, at = 'aperçu' }: MapScreenProps) {
   const zone = useRef<HTMLDivElement>(null);
@@ -253,21 +268,7 @@ export function MapScreen({ id, draw, top, panel, panelClass = '', label, at = '
     { onchange: () => ui.map?.shift?.() },
   );
 
-  const covered = () => Math.max(ui.panel?.cover() ?? 0, ui.sheet?.cover() ?? 0);
-
-  const wide = () =>
-    ui.trail.length ? (document.querySelector<HTMLElement>('.fiche')?.offsetWidth ?? 0) : 0;
-
-  const pad: Pad = () => {
-    const b = bar.current?.offsetHeight ?? 0;
-
-    return [
-      PHONE.matches ? Math.max(b + 26, 156) : b + 30,
-      PHONE.matches ? 14 : 70 + wide(),
-      covered() + 14,
-      14,
-    ];
-  };
+  const pad = () => coveredBy(bar.current?.offsetHeight ?? 0);
 
   useLayoutEffect(() => {
     ui.panel?.settle();

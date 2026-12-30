@@ -118,6 +118,16 @@ export function focusOf(): string | undefined {
 export const address = (id: string, focus?: string): string =>
   `#${id}${focus ? `/${encodeURIComponent(focus)}` : ''}`;
 
+/** Change l'adresse sur place, sans revenir en haut ni ajouter à l'historique. */
+export function replaceAddress(id: string, focus: string): void {
+  history.replaceState(null, '', address(id, focus));
+  closeSheet(false);
+  repaint();
+}
+
+/** La liste et le détail sont l'un sous l'autre, sans que ce soit un téléphone. */
+export const stacked = (): boolean => innerWidth < 1000 && !PHONE.matches;
+
 export function go(id: string, focus?: string, spot?: string): void {
   closeSheet(false);
   if (address(id, focus) !== location.hash) history.pushState(null, '', address(id, focus));

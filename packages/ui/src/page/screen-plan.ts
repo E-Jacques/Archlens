@@ -1,6 +1,7 @@
 // Où placer les blocs : la carte de tous les écrans d'une application, puis la carte d'un écran.
-import type { ScreenNodeView, ScreenView } from '@archlens/core/review/screens.ts';
-import type { Dagre } from '../lib/dagre.ts';
+import type { Status } from './data.ts';
+import type { ScreenEdgeView, ScreenNodeView, ScreenView } from '@archlens/core/review/screens.ts';
+import type { Dagre, DGraph } from '../lib/dagre.ts';
 import { uniq } from '../lib/text.ts';
 import { NOTE, wide, type Arrow, type Block, type Lit, type Plan, type Point, type Zone } from './board.ts';
 import { arrange } from './delta.ts';
@@ -45,80 +46,187 @@ function grouper(screens: ScreenView[]): (s: ScreenView) => string {
 
 export const linkId = (from: string, to: string): string => `${from}>${to}`;
 
+/** Marges d'un cadre, place de son titre, écart entre deux écrans. */
+const PAD = 18;
+const HEAD = 42;
+const GAP = 16;
+
+/** Un dessin de quelques écrans reliés, avant d'être posé sur la carte. */
+interface AppPart {
+  at: Map<string, Point>;
+  zones: Zone[];
+  arrows: Arrow[];
+  x0: number;
+  y0: number;
+  w: number;
+  h: number;
+  x: number;
+  y: number;
+}
+
 export function appPlan(screens: ScreenView[], aspect: number): Plan {
-  const [PAD, HEAD, GAP] = [18, 42, 16];
-  const near = everywhere(screens);
-  const own = new Set(screens.map((s) => s.key));
+  return new AppPlanner(screens, aspect).run();
+}
 
-  const size = new Map(
-    screens.map((s) => [
-      s.key,
-      {
-        w: Math.max(
-          130,
-          Math.min(270, Math.max(wide(s.title, 15) + (s.status ? 16 : 0), wide(s.path, 12.5)) + 30),
-        ),
-        h: 50,
-      },
-    ]),
-  );
+interface PlaceGroupsInput {
+  groups: Map<string, ScreenView[]>;
+  boxed: boolean;
+  g: DGraph;
+  tied: Set<string>;
+  grids: { id: string; at: [string, number, number][]; w: number; h: number }[];
+}
 
-  const links = screens.flatMap((s) =>
-    s.opens
-      .filter((o) => o.to !== s.key && own.has(o.to) && !near.has(o.to))
-      .map((o) => ({ from: s.key, to: o.to, status: o.status })),
-  );
-
-  const group = grouper(screens);
-  const home = new Map(screens.map((s) => [s.key, group(s) || `seul ${s.key}`]));
+class AppPlanner {
+  private readonly aspect: number;
+  private readonly screens: ScreenView[];
+  private readonly near: Set<string>;
+  private readonly own: Set<string>;
+  private readonly size: Map<string, { w: number; h: number }>;
+  private readonly links: { from: string; to: string; status: Status | undefined }[];
+  private readonly group: (s: ScreenView) => string;
+  private readonly home: Map<string, string>;
   // Les groupes reliés entre eux forment un même dessin.
-  const lead = new Map([...home.values()].map((g) => [g, g]));
+  private readonly lead: Map<string, string>;
 
-  const root = (g: string): string => {
-    while (lead.get(g) !== g) g = lead.get(g)!;
+  constructor(screens: ScreenView[], aspect: number) {
+    this.aspect = aspect;
+    this.screens = screens;
+    this.near = everywhere(this.screens);
+    this.own = new Set(this.screens.map((s) => s.key));
+
+    this.size = new Map(
+      this.screens.map((s) => [
+        s.key,
+        {
+          w: Math.max(
+            130,
+            Math.min(270, Math.max(wide(s.title, 15) + (s.status ? 16 : 0), wide(s.path, 12.5)) + 30),
+          ),
+          h: 50,
+        },
+      ]),
+    );
+
+    this.links = this.screens.flatMap((s) =>
+      s.opens
+        .filter((o) => o.to !== s.key && this.own.has(o.to) && !this.near.has(o.to))
+        .map((o) => ({ from: s.key, to: o.to, status: o.status })),
+    );
+
+    this.group = grouper(this.screens);
+    this.home = new Map(this.screens.map((s) => [s.key, this.group(s) || `seul ${s.key}`]));
+    this.lead = new Map([...this.home.values()].map((g) => [g, g]));
+  }
+
+  run(): Plan {
+    for (const l of this.links)
+      this.lead.set(this.root(this.home.get(l.from)!), this.root(this.home.get(l.to)!));
+
+    const parts = [...Map.groupBy(this.screens, (s) => this.root(this.home.get(s.key)!)).values()].map(
+      this.best,
+    );
+
+    arrange(parts, this.aspect, 34);
+
+    return this.assemble(parts);
+  }
+
+  private assemble(parts: AppPart[]): Plan {
+    const plan: Plan = { blocks: [], arrows: [], zones: [], titles: [] };
+
+    const by = new Map(this.screens.map((s) => [s.key, s]));
+
+    for (const p of parts) {
+      const [dx, dy] = [p.x - p.x0, p.y - p.y0];
+
+      for (const z of p.zones) plan.zones.push({ ...z, x: z.x + dx, y: z.y + dy });
+      for (const a of p.arrows)
+        plan.arrows.push({ ...a, pts: a.pts.map(([x, y]): Point => [x + dx, y + dy]) });
+
+      for (const [k, [x, y]] of p.at) {
+        const s = by.get(k)!;
+
+        plan.blocks.push({
+          id: k,
+          name: s.title,
+          sub: s.path,
+          x: x + dx,
+          y: y + dy,
+          ...this.size.get(k)!,
+          status: s.status,
+        });
+      }
+    }
+
+    return plan;
+  }
+
+  private readonly best = (list: ScreenView[]): AppPart => {
+    // dagre refuse de rares dessins groupés : on se passe alors des cadres.
+    for (const boxed of [true, false]) {
+      const tries = ['TB', 'LR'].flatMap((d) => {
+        try {
+          return [this.draw(list, d, boxed)];
+        } catch {
+          return [];
+        }
+      });
+
+      if (tries.length) return tries.sort((a, b) => this.fits(b) - this.fits(a))[0];
+    }
+
+    throw new Error('Dessin impossible');
+  };
+
+  private root(g: string): string {
+    while (this.lead.get(g) !== g) g = this.lead.get(g)!;
 
     return g;
-  };
+  }
 
-  for (const l of links) lead.set(root(home.get(l.from)!), root(home.get(l.to)!));
-
-  type Part = {
-    at: Map<string, Point>;
-    zones: Zone[];
-    arrows: Arrow[];
-    x0: number;
-    y0: number;
-    w: number;
-    h: number;
-    x: number;
-    y: number;
-  };
-
-  const draw = (list: ScreenView[], dir: string, boxed: boolean): Part => {
-    const mine = links.filter((l) => list.some((s) => s.key === l.from));
+  private draw(list: ScreenView[], dir: string, boxed: boolean): AppPart {
+    const mine = this.links.filter((l) => list.some((s) => s.key === l.from));
     const tied = new Set(mine.flatMap((l) => [l.from, l.to]));
     const g = new dagre.graphlib.Graph({ compound: true });
 
     g.setGraph({ rankdir: dir, nodesep: 26, ranksep: 70, edgesep: 16 });
     g.setDefaultEdgeLabel(() => ({}));
     const grids: { id: string; at: [string, number, number][]; w: number; h: number }[] = [];
-    const groups = Map.groupBy(list, (s) => home.get(s.key)!);
+    const groups = Map.groupBy(list, (s) => this.home.get(s.key)!);
 
+    this.placeGroups({ groups, boxed, g, tied, grids });
+
+    for (const l of mine) g.setEdge(l.from, l.to);
+    dagre.layout(g);
+    const at = this.positions(list, tied, g, grids);
+
+    const zones = this.frames(groups, boxed, at);
+
+    const arrows = mine.map((l): Arrow => ({
+      id: linkId(l.from, l.to),
+      pts: g.edge(l.from, l.to).points.map((p): Point => [p.x, p.y]),
+      status: l.status,
+    }));
+
+    return this.bounded(zones, at, arrows);
+  }
+
+  private placeGroups({ groups, boxed, g, tied, grids }: PlaceGroupsInput): void {
     for (const [name, ss] of groups) {
       if (boxed) g.setNode(`z:${name}`, {});
       const free = ss.filter((s) => !tied.has(s.key));
 
       for (const s of ss)
         if (tied.has(s.key)) {
-          const z = size.get(s.key)!;
+          const z = this.size.get(s.key)!;
 
           g.setNode(s.key, { width: z.w, height: z.h });
           if (boxed) g.setParent(s.key, `z:${name}`);
         }
 
       if (!free.length) continue;
-      const cw = Math.max(...free.map((s) => size.get(s.key)!.w));
-      const cols = Math.max(1, Math.round(Math.sqrt((free.length * 66 * aspect) / (cw + GAP))));
+      const cw = Math.max(...free.map((s) => this.size.get(s.key)!.w));
+      const cols = Math.max(1, Math.round(Math.sqrt((free.length * 66 * this.aspect) / (cw + GAP))));
 
       const box = {
         id: `g:${name}`,
@@ -135,47 +243,9 @@ export function appPlan(screens: ScreenView[], aspect: number): Plan {
       g.setNode(box.id, { width: box.w, height: box.h });
       if (boxed) g.setParent(box.id, `z:${name}`);
     }
+  }
 
-    for (const l of mine) g.setEdge(l.from, l.to);
-    dagre.layout(g);
-    const at = new Map<string, Point>();
-
-    for (const s of list)
-      if (tied.has(s.key)) {
-        const q = g.node(s.key);
-        const z = size.get(s.key)!;
-
-        at.set(s.key, [q.x - z.w / 2, q.y - z.h / 2]);
-      }
-
-    for (const b of grids) {
-      const q = g.node(b.id);
-
-      for (const [k, x, y] of b.at) at.set(k, [q.x - b.w / 2 + x, q.y - b.h / 2 + y]);
-    }
-
-    const zones = [...groups]
-      .filter(([name]) => boxed && !name.startsWith('seul '))
-      .map(([name, ss]): Zone => {
-        const xs = ss.map((s) => at.get(s.key)![0]);
-        const ys = ss.map((s) => at.get(s.key)![1]);
-        const [x, y] = [Math.min(...xs) - PAD, Math.min(...ys) - HEAD];
-
-        return {
-          name,
-          x,
-          y,
-          w: Math.max(...ss.map((s, i) => xs[i] + size.get(s.key)!.w)) + PAD - x,
-          h: Math.max(...ys) + 50 + PAD - y,
-        };
-      });
-
-    const arrows = mine.map((l): Arrow => ({
-      id: linkId(l.from, l.to),
-      pts: g.edge(l.from, l.to).points.map((p): Point => [p.x, p.y]),
-      status: l.status,
-    }));
-
+  private bounded(zones: Zone[], at: Map<string, Point>, arrows: Arrow[]): AppPart {
     const all = [
       ...zones.flatMap((z) => [
         [z.x, z.y],
@@ -183,7 +253,7 @@ export function appPlan(screens: ScreenView[], aspect: number): Plan {
       ]),
       ...[...at].flatMap(([k, [x, y]]) => [
         [x, y],
-        [x + size.get(k)!.w, y + 50],
+        [x + this.size.get(k)!.w, y + 50],
       ]),
       ...arrows.flatMap((a) => a.pts),
     ];
@@ -201,53 +271,56 @@ export function appPlan(screens: ScreenView[], aspect: number): Plan {
       x: 0,
       y: 0,
     };
-  };
-
-  const fits = (p: Part) => Math.min(aspect / p.w, 1 / p.h);
-
-  const parts = [...Map.groupBy(screens, (s) => root(home.get(s.key)!)).values()].map((list) => {
-    // dagre refuse de rares dessins groupés : on se passe alors des cadres.
-    for (const boxed of [true, false]) {
-      const tries = ['TB', 'LR'].flatMap((d) => {
-        try {
-          return [draw(list, d, boxed)];
-        } catch {
-          return [];
-        }
-      });
-
-      if (tries.length) return tries.sort((a, b) => fits(b) - fits(a))[0];
-    }
-
-    throw new Error('Dessin impossible');
-  });
-
-  arrange(parts, aspect, 34);
-  const plan: Plan = { blocks: [], arrows: [], zones: [], titles: [] };
-  const by = new Map(screens.map((s) => [s.key, s]));
-
-  for (const p of parts) {
-    const [dx, dy] = [p.x - p.x0, p.y - p.y0];
-
-    for (const z of p.zones) plan.zones.push({ ...z, x: z.x + dx, y: z.y + dy });
-    for (const a of p.arrows) plan.arrows.push({ ...a, pts: a.pts.map(([x, y]): Point => [x + dx, y + dy]) });
-
-    for (const [k, [x, y]] of p.at) {
-      const s = by.get(k)!;
-
-      plan.blocks.push({
-        id: k,
-        name: s.title,
-        sub: s.path,
-        x: x + dx,
-        y: y + dy,
-        ...size.get(k)!,
-        status: s.status,
-      });
-    }
   }
 
-  return plan;
+  private frames(groups: Map<string, ScreenView[]>, boxed: boolean, at: Map<string, Point>): Zone[] {
+    const zones = [...groups]
+      .filter(([name]) => boxed && !name.startsWith('seul '))
+      .map(([name, ss]): Zone => {
+        const xs = ss.map((s) => at.get(s.key)![0]);
+        const ys = ss.map((s) => at.get(s.key)![1]);
+        const [x, y] = [Math.min(...xs) - PAD, Math.min(...ys) - HEAD];
+
+        return {
+          name,
+          x,
+          y,
+          w: Math.max(...ss.map((s, i) => xs[i] + this.size.get(s.key)!.w)) + PAD - x,
+          h: Math.max(...ys) + 50 + PAD - y,
+        };
+      });
+
+    return zones;
+  }
+
+  private positions(
+    list: ScreenView[],
+    tied: Set<string>,
+    g: DGraph,
+    grids: { id: string; at: [string, number, number][]; w: number; h: number }[],
+  ): Map<string, Point> {
+    const at = new Map<string, Point>();
+
+    for (const s of list)
+      if (tied.has(s.key)) {
+        const q = g.node(s.key);
+        const z = this.size.get(s.key)!;
+
+        at.set(s.key, [q.x - z.w / 2, q.y - z.h / 2]);
+      }
+
+    for (const b of grids) {
+      const q = g.node(b.id);
+
+      for (const [k, x, y] of b.at) at.set(k, [q.x - b.w / 2 + x, q.y - b.h / 2 + y]);
+    }
+
+    return at;
+  }
+
+  private fits(p: AppPart): number {
+    return Math.min(this.aspect / p.w, 1 / p.h);
+  }
 }
 
 // ---------------------------------------------------------------- Un écran
@@ -353,97 +426,233 @@ export function tellers(s: ScreenView, id: string): ScreenView['uses'] {
   return [...found].sort((a, b) => Number(!!b.status) - Number(!!a.status));
 }
 
+/** Marge autour d'un groupe de blocs, et place de son titre. */
+const BOX = 16;
+const TOP = 38;
+
+/** Un bloc, ou la place gardée par une flèche qui traverse la colonne. `l` et `r` : ce qui lui est relié de chaque côté. */
+interface Cell {
+  id: string;
+  n?: ScreenNodeView;
+  h: number;
+  y: number;
+  part: number;
+  l: Cell[];
+  r: Cell[];
+}
+
+/** Un lien lu depuis l'utilisateur : de `a` vers `b`. */
+interface Outward {
+  e: ScreenView['edges'][number];
+  a: string;
+  b: string;
+}
+
+/** Le trajet d'une flèche, colonne par colonne. `flip` : elle va vers la gauche. */
+interface Way {
+  e: ScreenView['edges'][number];
+  chain: Cell[];
+  same: boolean;
+  flip: boolean;
+}
+
 /** Il agit et il voit à gauche, l'écran au milieu, puis ce que l'application partage, puis l'extérieur. */
 export function screenPlan(s: ScreenView, only?: Lit): Plan {
-  const nodes = s.nodes.filter((n) => !only || only.nodes.has(n.id));
-  const by = new Map(nodes.map((n) => [n.id, n]));
+  return new ScreenPlanner(s, only).run();
+}
 
-  const edges = s.edges.filter(
-    (e) => by.has(e.from) && by.has(e.to) && e.from !== e.to && (!only || only.edges.has(e.id)),
-  );
-
+class ScreenPlanner {
+  private readonly s: ScreenView;
+  private x!: number[];
+  private readonly nodes: ScreenNodeView[];
+  private readonly by: Map<string, ScreenNodeView>;
+  private readonly edges: ScreenEdgeView[];
   // Une action s'éloigne de l'utilisateur, une donnée s'en rapproche : lues depuis lui, toutes vont vers la droite.
-  const outward = edges.map((e) => ({
-    e,
-    a: e.kind === 'action' ? e.from : e.to,
-    b: e.kind === 'action' ? e.to : e.from,
-  }));
+  private readonly outward: { e: ScreenEdgeView; a: string; b: string }[];
+  private readonly next: Map<string, { e: ScreenEdgeView; a: string; b: string }[]>;
+  private readonly depth = new Map<string, number>();
+  private readonly state = new Map<string, number>();
+  private readonly order: string[] = [];
+  private readonly back = new Set<object>();
+  private rows!: number;
+  private cols!: Cell[][];
+  private readonly cell = new Map<string, Cell>();
+  private ways!: Way[];
+  private last!: number;
+  private w!: number[];
+  private colAt!: Map<Cell, number>;
+  // Les flèches d'un même côté d'un bloc se répartissent sur sa hauteur.
+  private readonly port = new Map<string, number>();
 
-  const next = Map.groupBy(outward, (o) => o.a);
-  const depth = new Map<string, number>();
-  const state = new Map<string, number>();
-  const order: string[] = [];
-  const back = new Set<object>();
+  constructor(s: ScreenView, only?: Lit) {
+    this.s = s;
+    this.nodes = this.s.nodes.filter((n) => !only || only.nodes.has(n.id));
+    this.by = new Map(this.nodes.map((n) => [n.id, n]));
 
-  const visit = (id: string): void => {
-    state.set(id, 1);
+    this.edges = this.s.edges.filter(
+      (e) => this.by.has(e.from) && this.by.has(e.to) && e.from !== e.to && (!only || only.edges.has(e.id)),
+    );
 
-    for (const o of next.get(id) ?? []) {
-      if (state.get(o.b) === 1) back.add(o);
-      else if (!state.has(o.b)) visit(o.b);
-    }
+    this.outward = this.edges.map((e) => ({
+      e,
+      a: e.kind === 'action' ? e.from : e.to,
+      b: e.kind === 'action' ? e.to : e.from,
+    }));
 
-    state.set(id, 2);
-    order.unshift(id);
+    this.next = Map.groupBy(this.outward, (o) => o.a);
+  }
+
+  run(): Plan {
+    this.rank();
+
+    this.rows = Math.max(
+      1,
+      ...this.nodes.filter((n) => n.side === 'dedans').map((n) => Math.min(4, this.depth.get(n.id) ?? 1)),
+    );
+
+    this.cols = Array.from({ length: this.rows + 3 }, () => []);
+
+    this.fillColumns();
+    this.ways = this.outward.map(this.thread);
+
+    this.settleFirst();
+    this.last = this.cols.length - 1;
+
+    this.settleRows();
+
+    this.w = this.cols.map((col, i) => this.widthOf(col, i));
+
+    this.measure();
+    const flat = this.cols.flat();
+
+    const [hi, lo] = this.limits(flat);
+
+    this.colAt = new Map(this.cols.flatMap((col, i) => col.map((c) => [c, i] as const)));
+
+    this.spreadPorts();
+    const arrows = this.ways.map(this.arrowOf);
+
+    const blocks = flat.filter((c) => c.n).map(this.blockOf);
+
+    return { blocks, arrows, zones: this.zones(hi, lo), titles: [] };
+  }
+
+  /** Largeur d'une colonne : son plus long texte, dans des bornes. */
+  private widthOf(col: Cell[], i: number): number {
+    return Math.min(
+      i === 0 || i === this.last ? 380 : 320,
+      Math.max(
+        i === 0 ? 190 : 150,
+        ...col
+          .filter((c) => c.n)
+          .map(
+            (c) =>
+              Math.max(
+                wide(this.label(c.n!), 15) + (c.n!.status ? 16 : 0),
+                wide(under(c.n!) ?? '', 12.5),
+                ...(notesOf(c.n!) ?? []).map((q) => wide(q.text, 13) + 22),
+              ) + 30,
+          ),
+      ),
+    );
+  }
+
+  /** Haut et bas du cadre de l'écran, autour de ses blocs. */
+  private limits(flat: Cell[]): [number, number] {
+    const top = Math.min(...flat.map((c) => c.y - c.h / 2));
+    const low = Math.max(...flat.map((c) => c.y + c.h / 2));
+    const inner = this.cols.slice(1, this.rows + 1).flat();
+
+    const mid = inner.length
+      ? [Math.min(...inner.map((c) => c.y - c.h / 2)), Math.max(...inner.map((c) => c.y + c.h / 2))]
+      : [top, low];
+
+    const hi = Math.min(mid[0] - 56, (mid[0] + mid[1]) / 2 - 130);
+    const lo = Math.max(mid[1] + 34, (mid[0] + mid[1]) / 2 + 130);
+
+    return [hi, lo];
+  }
+
+  private zones(hi: number, lo: number): Zone[] {
+    // Un cadre par groupe ; celui de l'écran est l'hexagone.
+    const groups = (
+      [
+        [0, 0, 'Il agit'],
+        [0, 1, 'Il voit'],
+        [this.rows + 1, 0, 'Global'],
+        [this.last, 0, 'Navigation'],
+        [this.last, 1, 'Externe'],
+      ] as const
+    ).flatMap(([c, part, name]) => this.groupZone(c, part, name));
+
+    return [
+      ...groups,
+      {
+        name: this.s.title,
+        hex: true,
+        x: this.x[1] - 72,
+        y: hi,
+        w: this.x[this.rows] + this.w[this.rows] + 72 - (this.x[1] - 72),
+        h: lo - hi,
+      },
+    ];
+  }
+
+  private readonly blockOf = (c: Cell): Block => {
+    const i = this.colAt.get(c)!;
+    const n = c.n!;
+
+    return {
+      id: n.id,
+      name: this.label(n),
+      sub: under(n),
+      title: titleOf(n),
+      x: this.x[i],
+      y: c.y - c.h / 2,
+      w: this.w[i],
+      h: c.h,
+      round: n.side === 'agit',
+      outside: n.side === 'externe' || n.side === 'écran',
+      status: n.status,
+      notes: notesOf(n),
+    };
   };
 
-  for (const n of nodes) if (!state.has(n.id) && (n.side === 'agit' || n.side === 'voit')) visit(n.id);
-  for (const n of nodes) if (!state.has(n.id)) visit(n.id);
-  for (const id of order)
-    for (const o of next.get(id) ?? [])
-      if (!back.has(o) && by.get(o.b)!.side === 'dedans')
-        depth.set(
-          o.b,
-          Math.max(depth.get(o.b) ?? 1, by.get(id)!.side === 'dedans' ? (depth.get(id) ?? 1) + 1 : 1),
-        );
+  private readonly arrowOf = ({ e, chain, same, flip }: Way): Arrow => {
+    const [ya, yb] = [this.port.get(`${e.id}|0`)!, this.port.get(`${e.id}|1`)!];
+    const ca = this.colAt.get(chain[0])!;
+    let pts: Point[];
 
-  const rows = Math.max(
-    1,
-    ...nodes.filter((n) => n.side === 'dedans').map((n) => Math.min(4, depth.get(n.id) ?? 1)),
-  );
+    if (same) {
+      const rx = this.x[ca] + this.w[ca];
 
-  const colOf = (n: ScreenNodeView) =>
-    n.side === 'agit' || n.side === 'voit'
-      ? 0
-      : n.side === 'dedans'
-        ? Math.min(4, depth.get(n.id) ?? 1)
-        : n.side === 'global'
-          ? rows + 1
-          : rows + 2;
+      pts = [
+        [rx, ya],
+        [rx, yb],
+      ];
+    } else
+      pts = [
+        [this.x[ca] + this.w[ca], ya],
+        ...chain.slice(1, -1).flatMap((c): Point[] => {
+          const i = this.colAt.get(c)!;
 
-  interface Cell {
-    id: string;
-    n?: ScreenNodeView;
-    h: number;
-    y: number;
-    part: number;
-    l: Cell[];
-    r: Cell[];
-  }
-  const cols: Cell[][] = Array.from({ length: rows + 3 }, () => []);
-  const cell = new Map<string, Cell>();
-  const [BOX, TOP] = [16, 38];
-  const partOf = (n: ScreenNodeView) => (n.side === 'voit' || n.side === 'externe' ? 1 : 0);
+          return [
+            [this.x[i], c.y],
+            [this.x[i] + this.w[i], c.y],
+          ];
+        }),
+        [this.x[this.colAt.get(chain.at(-1)!)!], yb],
+      ];
+    // `flip` et le sens de lecture : la pointe va toujours du côté de `to`.
+    if ((e.kind === 'donnée') !== flip) pts.reverse();
 
-  for (const n of nodes) {
-    const c: Cell = {
-      id: n.id,
-      n,
-      h: (n.side === 'écran' ? 40 : 48) + (notesOf(n)?.length ?? 0) * NOTE,
-      y: 0,
-      part: partOf(n),
-      l: [],
-      r: [],
-    };
-
-    cell.set(n.id, c);
-    cols[colOf(n)].push(c);
-  }
+    return { id: e.id, pts, dashed: e.kind === 'donnée', flat: true, status: e.status };
+  };
 
   // Une flèche qui saute une colonne y garde une place, pour ne passer derrière aucun bloc.
-  const ways = outward.map(({ e, a, b }) => {
-    let [p, q] = [cell.get(a)!, cell.get(b)!];
-    const [ca, cb] = [colOf(by.get(a)!), colOf(by.get(b)!)];
+  private readonly thread = ({ e, a, b }: Outward): Way => {
+    let [p, q] = [this.cell.get(a)!, this.cell.get(b)!];
+    const [ca, cb] = [this.colOf(this.by.get(a)!), this.colOf(this.by.get(b)!)];
     const flip = ca > cb;
 
     if (flip) [p, q] = [q, p];
@@ -454,12 +663,17 @@ export function screenPlan(s: ScreenView, only?: Lit): Plan {
         id: `${e.id}@${c}`,
         h: 6,
         y: 0,
-        part: c === rows + 1 ? (by.get(a)!.side === 'écran' || by.get(b)!.side === 'écran' ? -1 : 1) : 0,
+        part:
+          c === this.rows + 1
+            ? this.by.get(a)!.side === 'écran' || this.by.get(b)!.side === 'écran'
+              ? -1
+              : 1
+            : 0,
         l: [],
         r: [],
       };
 
-      cols[c].push(d);
+      this.cols[c].push(d);
       chain.push(d);
     }
 
@@ -471,203 +685,187 @@ export function screenPlan(s: ScreenView, only?: Lit): Plan {
       });
 
     return { e, chain, same: ca === cb, flip };
-  });
+  };
 
-  const mean = (cs: Cell[], c: Cell) => (cs.length ? cs.reduce((t, x) => t + x.y, 0) / cs.length : c.y);
+  private rank(): void {
+    for (const n of this.nodes)
+      if (!this.state.has(n.id) && (n.side === 'agit' || n.side === 'voit')) this.visit(n.id);
 
-  const gaps = (col: Cell[]) =>
-    col.map((c, i) =>
+    for (const n of this.nodes) if (!this.state.has(n.id)) this.visit(n.id);
+
+    for (const id of this.order)
+      for (const o of this.next.get(id) ?? [])
+        if (!this.back.has(o) && this.by.get(o.b)!.side === 'dedans')
+          this.depth.set(
+            o.b,
+            Math.max(
+              this.depth.get(o.b) ?? 1,
+              this.by.get(id)!.side === 'dedans' ? (this.depth.get(id) ?? 1) + 1 : 1,
+            ),
+          );
+  }
+
+  private fillColumns(): void {
+    for (const n of this.nodes) {
+      const c: Cell = {
+        id: n.id,
+        n,
+        h: (n.side === 'écran' ? 40 : 48) + (notesOf(n)?.length ?? 0) * NOTE,
+        y: 0,
+        part: this.partOf(n),
+        l: [],
+        r: [],
+      };
+
+      this.cell.set(n.id, c);
+      this.cols[this.colOf(n)].push(c);
+    }
+  }
+
+  private settleFirst(): void {
+    this.cols[0].sort((a, b) => a.part - b.part);
+
+    let y0 = 0;
+
+    this.cols[0].forEach((c, i) => {
+      y0 += i ? this.gaps(this.cols[0])[i] : 0;
+      c.y = y0;
+    });
+  }
+
+  private settleRows(): void {
+    for (let turn = 0; turn < 8; turn++) {
+      const right = turn % 2 === 0;
+
+      for (let i = 1; i <= this.last; i++) {
+        const col = this.cols[right ? i : this.last - i + 1];
+
+        if (!col.length) continue;
+        const want = new Map(col.map((c) => [c, this.mean(right || !c.r.length ? c.l : c.r, c)]));
+
+        if (turn < 6) {
+          col.sort(
+            (a, b) =>
+              (col === this.cols[this.last] || col === this.cols[this.rows + 1] ? a.part - b.part : 0) ||
+              want.get(a)! - want.get(b)!,
+          );
+
+          this.put(
+            col,
+            col.map((c) => want.get(c)!),
+          );
+        } else
+          this.put(
+            col,
+            col.map((c) => this.mean([...c.l, ...c.r], c)),
+          );
+      }
+    }
+  }
+
+  private measure(): void {
+    this.x = [];
+
+    this.cols.forEach((_, i) =>
+      this.x.push(
+        i
+          ? this.x[i - 1] +
+              this.w[i - 1] +
+              (i === 1 || i === this.rows + 1 ? 150 : i === this.last ? 110 : 84)
+          : 0,
+      ),
+    );
+  }
+
+  private spreadPorts(): void {
+    const ends = this.ways.flatMap((q) =>
+      q.same
+        ? [
+            { c: q.chain[0], side: 'r', to: q.chain[1], q, i: 0 },
+            { c: q.chain[1], side: 'r', to: q.chain[0], q, i: 1 },
+          ]
+        : [
+            { c: q.chain[0], side: 'r', to: q.chain[1], q, i: 0 },
+            { c: q.chain.at(-1)!, side: 'l', to: q.chain.at(-2)!, q, i: 1 },
+          ],
+    );
+
+    for (const group of Map.groupBy(ends, (p) => `${p.side}${p.c.id}`).values()) {
+      group.sort((a, b) => a.to.y - b.to.y);
+      const step = Math.min(9, (group[0].c.h - 14) / group.length);
+
+      group.forEach((p, i) =>
+        this.port.set(`${p.q.e.id}|${p.i}`, p.c.y + (i - (group.length - 1) / 2) * step),
+      );
+    }
+  }
+
+  private visit(id: string): void {
+    this.state.set(id, 1);
+
+    for (const o of this.next.get(id) ?? []) {
+      if (this.state.get(o.b) === 1) this.back.add(o);
+      else if (!this.state.has(o.b)) this.visit(o.b);
+    }
+
+    this.state.set(id, 2);
+    this.order.unshift(id);
+  }
+
+  private colOf(n: ScreenNodeView): number {
+    return n.side === 'agit' || n.side === 'voit'
+      ? 0
+      : n.side === 'dedans'
+        ? Math.min(4, this.depth.get(n.id) ?? 1)
+        : n.side === 'global'
+          ? this.rows + 1
+          : this.rows + 2;
+  }
+
+  private partOf(n: ScreenNodeView): 1 | 0 {
+    return n.side === 'voit' || n.side === 'externe' ? 1 : 0;
+  }
+
+  private mean(cs: Cell[], c: Cell): number {
+    return cs.length ? cs.reduce((t, x) => t + x.y, 0) / cs.length : c.y;
+  }
+
+  private gaps(col: Cell[]): number[] {
+    return col.map((c, i) =>
       i
         ? (col[i - 1].h + c.h) / 2 +
           (col[i - 1].n && c.n ? 16 : 10) +
           (col[i - 1].part !== c.part ? BOX * 2 + TOP + 10 : 0)
         : 0,
     );
+  }
 
-  const put = (col: Cell[], want: number[]) =>
-    settle(want, gaps(col)).forEach((y, i) => {
+  private put(col: Cell[], want: number[]): void {
+    settle(want, this.gaps(col)).forEach((y, i) => {
       col[i].y = y;
     });
-
-  cols[0].sort((a, b) => a.part - b.part);
-  let y0 = 0;
-
-  cols[0].forEach((c, i) => {
-    y0 += i ? gaps(cols[0])[i] : 0;
-    c.y = y0;
-  });
-
-  const last = cols.length - 1;
-
-  for (let turn = 0; turn < 8; turn++) {
-    const right = turn % 2 === 0;
-
-    for (let i = 1; i <= last; i++) {
-      const col = cols[right ? i : last - i + 1];
-
-      if (!col.length) continue;
-      const want = new Map(col.map((c) => [c, mean(right || !c.r.length ? c.l : c.r, c)]));
-
-      if (turn < 6) {
-        col.sort(
-          (a, b) =>
-            (col === cols[last] || col === cols[rows + 1] ? a.part - b.part : 0) ||
-            want.get(a)! - want.get(b)!,
-        );
-
-        put(
-          col,
-          col.map((c) => want.get(c)!),
-        );
-      } else
-        put(
-          col,
-          col.map((c) => mean([...c.l, ...c.r], c)),
-        );
-    }
   }
 
-  const label = (n: ScreenNodeView) => route(n)?.[0] ?? n.name;
-
-  const w = cols.map((col, i) =>
-    Math.min(
-      i === 0 || i === last ? 380 : 320,
-      Math.max(
-        i === 0 ? 190 : 150,
-        ...col
-          .filter((c) => c.n)
-          .map(
-            (c) =>
-              Math.max(
-                wide(label(c.n!), 15) + (c.n!.status ? 16 : 0),
-                wide(under(c.n!) ?? '', 12.5),
-                ...(notesOf(c.n!) ?? []).map((q) => wide(q.text, 13) + 22),
-              ) + 30,
-          ),
-      ),
-    ),
-  );
-
-  const x: number[] = [];
-
-  cols.forEach((_, i) =>
-    x.push(i ? x[i - 1] + w[i - 1] + (i === 1 || i === rows + 1 ? 150 : i === last ? 110 : 84) : 0),
-  );
-
-  const flat = cols.flat();
-  const top = Math.min(...flat.map((c) => c.y - c.h / 2));
-  const low = Math.max(...flat.map((c) => c.y + c.h / 2));
-  const inner = cols.slice(1, rows + 1).flat();
-
-  const mid = inner.length
-    ? [Math.min(...inner.map((c) => c.y - c.h / 2)), Math.max(...inner.map((c) => c.y + c.h / 2))]
-    : [top, low];
-
-  const hi = Math.min(mid[0] - 56, (mid[0] + mid[1]) / 2 - 130);
-  const lo = Math.max(mid[1] + 34, (mid[0] + mid[1]) / 2 + 130);
-  const colAt = new Map(cols.flatMap((col, i) => col.map((c) => [c, i] as const)));
-
-  // Les flèches d'un même côté d'un bloc se répartissent sur sa hauteur.
-  const port = new Map<string, number>();
-
-  const ends = ways.flatMap((q) =>
-    q.same
-      ? [
-          { c: q.chain[0], side: 'r', to: q.chain[1], q, i: 0 },
-          { c: q.chain[1], side: 'r', to: q.chain[0], q, i: 1 },
-        ]
-      : [
-          { c: q.chain[0], side: 'r', to: q.chain[1], q, i: 0 },
-          { c: q.chain.at(-1)!, side: 'l', to: q.chain.at(-2)!, q, i: 1 },
-        ],
-  );
-
-  for (const group of Map.groupBy(ends, (p) => `${p.side}${p.c.id}`).values()) {
-    group.sort((a, b) => a.to.y - b.to.y);
-    const step = Math.min(9, (group[0].c.h - 14) / group.length);
-
-    group.forEach((p, i) => port.set(`${p.q.e.id}|${p.i}`, p.c.y + (i - (group.length - 1) / 2) * step));
+  private label(n: ScreenNodeView): string {
+    return route(n)?.[0] ?? n.name;
   }
 
-  const arrows = ways.map(({ e, chain, same, flip }): Arrow => {
-    const [ya, yb] = [port.get(`${e.id}|0`)!, port.get(`${e.id}|1`)!];
-    const ca = colAt.get(chain[0])!;
-    let pts: Point[];
-
-    if (same) {
-      const rx = x[ca] + w[ca];
-
-      pts = [
-        [rx, ya],
-        [rx, yb],
-      ];
-    } else
-      pts = [
-        [x[ca] + w[ca], ya],
-        ...chain.slice(1, -1).flatMap((c): Point[] => {
-          const i = colAt.get(c)!;
-
-          return [
-            [x[i], c.y],
-            [x[i] + w[i], c.y],
-          ];
-        }),
-        [x[colAt.get(chain.at(-1)!)!], yb],
-      ];
-    // `flip` et le sens de lecture : la pointe va toujours du côté de `to`.
-    if ((e.kind === 'donnée') !== flip) pts.reverse();
-
-    return { id: e.id, pts, dashed: e.kind === 'donnée', flat: true, status: e.status };
-  });
-
-  const blocks = flat
-    .filter((c) => c.n)
-    .map((c): Block => {
-      const i = colAt.get(c)!;
-      const n = c.n!;
-
-      return {
-        id: n.id,
-        name: label(n),
-        sub: under(n),
-        title: titleOf(n),
-        x: x[i],
-        y: c.y - c.h / 2,
-        w: w[i],
-        h: c.h,
-        round: n.side === 'agit',
-        outside: n.side === 'externe' || n.side === 'écran',
-        status: n.status,
-        notes: notesOf(n),
-      };
-    });
-
-  // Un cadre par groupe ; celui de l'écran est l'hexagone.
-  const groups = (
-    [
-      [0, 0, 'Il agit'],
-      [0, 1, 'Il voit'],
-      [rows + 1, 0, 'Global'],
-      [last, 0, 'Navigation'],
-      [last, 1, 'Externe'],
-    ] as const
-  ).flatMap(([c, part, name]): Zone[] => {
-    const own = cols[c].filter((q) => q.n && q.part === part);
+  private groupZone(c: number, part: number, name: string): Zone[] {
+    const own = this.cols[c].filter((q) => q.n && q.part === part);
 
     if (!own.length) return [];
     const y = Math.min(...own.map((q) => q.y - q.h / 2)) - TOP;
 
     return [
-      { name, x: x[c] - BOX, y, w: w[c] + BOX * 2, h: Math.max(...own.map((q) => q.y + q.h / 2)) + BOX - y },
+      {
+        name,
+        x: this.x[c] - BOX,
+        y,
+        w: this.w[c] + BOX * 2,
+        h: Math.max(...own.map((q) => q.y + q.h / 2)) + BOX - y,
+      },
     ];
-  });
-
-  const zones: Zone[] = [
-    ...groups,
-    { name: s.title, hex: true, x: x[1] - 72, y: hi, w: x[rows] + w[rows] + 72 - (x[1] - 72), h: lo - hi },
-  ];
-
-  return { blocks, arrows, zones, titles: [] };
+  }
 }
 
 // ---------------------------------------------------------------- Ce qui s'allume

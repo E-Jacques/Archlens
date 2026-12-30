@@ -227,6 +227,30 @@ const matches = (b: FolderBranch, text: string) => {
 
 const bare = (s: string) => s.trim().replace(REF_PREFIX, '').replace(ORIGIN_PREFIX, '');
 
+/** Les choix proposés pour ce qui est tapé : valeur, libellé et précision. */
+function branchRows(
+  branches: FolderBranch[],
+  text: string | undefined,
+  copy?: string,
+): [string, string, string][] {
+  const sorted = [...branches].sort((a, b) => b.at.localeCompare(a.at));
+
+  const hits = sorted
+    .filter((b) => !text || matches(b, text))
+    .sort((a, b) => Number(bare(b.name) === bare(text ?? '')) - Number(bare(a.name) === bare(text ?? '')));
+
+  return [
+    ...(copy && (!text || plain(copy).includes(plain(text)))
+      ? [[COPY, copy, 'vos fichiers, tels qu’ils sont'] as [string, string, string]]
+      : []),
+    ...hits.map((b): [string, string, string] => [
+      b.name,
+      `${b.name}${b.current ? ' (en cours)' : ''}`,
+      `${ago(b.at)}${b.subject ? `, ${b.subject}` : ''}`,
+    ]),
+  ];
+}
+
 interface BranchPickerProps {
   id: string;
   title: string;
@@ -240,11 +264,6 @@ interface BranchPickerProps {
 function BranchPicker({ id, title, branches, value, onPick, copy }: BranchPickerProps) {
   const [text, setText] = useState<string>();
   const input = useRef<HTMLInputElement>(null);
-  const sorted = [...branches].sort((a, b) => b.at.localeCompare(a.at));
-
-  const hits = sorted
-    .filter((b) => !text || matches(b, text))
-    .sort((a, b) => Number(bare(b.name) === bare(text ?? '')) - Number(bare(a.name) === bare(text ?? '')));
 
   const choose = (v: string) => {
     onPick(v);
@@ -261,16 +280,7 @@ function BranchPicker({ id, title, branches, value, onPick, copy }: BranchPicker
 
   const open = text !== undefined;
 
-  const rows: [string, string, string][] = [
-    ...(copy && (!text || plain(copy).includes(plain(text)))
-      ? [[COPY, copy, 'vos fichiers, tels qu’ils sont'] as [string, string, string]]
-      : []),
-    ...hits.map((b): [string, string, string] => [
-      b.name,
-      `${b.name}${b.current ? ' (en cours)' : ''}`,
-      `${ago(b.at)}${b.subject ? `, ${b.subject}` : ''}`,
-    ]),
-  ];
+  const rows = branchRows(branches, text, copy);
 
   return (
     <div
@@ -361,7 +371,8 @@ function BranchChoices({ open, id, rows, value, choose }: BranchChoicesProps) {
   ) : null;
 }
 
-function FolderHome() {
+/** Le dossier ouvert, et les deux branches choisies pour les comparer. */
+function useFolder() {
   const [f, setF] = useState<Folder | Trouble>();
   const [base, setBase] = useState('');
   const [head, setHead] = useState(COPY);
@@ -393,6 +404,12 @@ function FolderHome() {
     return () => document.removeEventListener('visibilitychange', again);
   }, []);
 
+  return { f, base, setBase, head, setHead, retry: () => setAttempt(attempt + 1) };
+}
+
+function FolderHome() {
+  const { f, base, setBase, head, setHead, retry } = useFolder();
+
   if (!f)
     return (
       <Frame>
@@ -404,7 +421,7 @@ function FolderHome() {
   if (f instanceof Error)
     return (
       <Frame>
-        <Problem e={f} retry={() => setAttempt(attempt + 1)} />
+        <Problem e={f} retry={retry} />
       </Frame>
     );
   const same = head === base;
@@ -807,14 +824,9 @@ interface RunProps {
   back: [string, string];
 }
 
-function Run({ q, title, lead, back }: RunProps) {
-  const far = q.kind === 'distant';
-
-  const steps = far
-    ? [q.number ? 'Lire la pull request' : 'Lire le dépôt', 'Télécharger le code', 'Analyser l’architecture']
-    : ['Analyser l’architecture'];
-
-  const [at, setAt] = useState<Step>({ step: far ? 0 : 2 });
+/** Lance l'analyse demandée et suit son avancement ; la page s'ouvre quand elle est prête. */
+function useOpening(q: Request, title: string) {
+  const [at, setAt] = useState<Step>({ step: q.kind === 'distant' ? 0 : 2 });
   const [name, setName] = useState(title);
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState<{ e: Trouble; kept?: { at: number; url: string } }>();
@@ -845,6 +857,18 @@ function Run({ q, title, lead, back }: RunProps) {
     },
     [attempt],
   );
+
+  return { at, name, failed, attempt, setAttempt };
+}
+
+function Run({ q, title, lead, back }: RunProps) {
+  const far = q.kind === 'distant';
+
+  const steps = far
+    ? [q.number ? 'Lire la pull request' : 'Lire le dépôt', 'Télécharger le code', 'Analyser l’architecture']
+    : ['Analyser l’architecture'];
+
+  const { at, name, failed, attempt, setAttempt } = useOpening(q, title);
 
   const detail = at.bytes
     ? `${(at.bytes / 1e6).toFixed(1).replace('.', ',')} Mo`
@@ -904,8 +928,9 @@ function Progress({ failed, setAttempt, attempt, steps, here, detail }: Progress
   );
 }
 
-function Screen() {
-  const parts = location.hash
+/** Les morceaux de l'adresse ; un morceau mal écrit compte pour vide. */
+function hashParts(): string[] {
+  return location.hash
     .slice(1)
     .split('/')
     .map((x) => {
@@ -915,10 +940,39 @@ function Screen() {
         return '';
       }
     });
+}
 
-  const [name, a, b, c] = parts;
-  const repo = `${a}/${b}`;
+/** L'écran demandé quand un dossier est ouvert sur cette machine. */
+function folderScreen(name: string, a: string, b: string) {
   const home: [string, string] = ['', 'Accueil'];
+
+  if (name === 'github') return <Repos />;
+  if (name === 'comparer' && a)
+    return (
+      <Run
+        q={b ? { kind: 'branche', base: a, head: b } : { kind: 'branche', base: a }}
+        title={b || 'Copie de travail'}
+        lead={a === 'HEAD' ? 'comparée au dernier commit' : `par rapport à ${a}`}
+        back={home}
+      />
+    );
+  if (name === 'dossier')
+    return (
+      <Run
+        q={a ? { kind: 'depot', ref: a } : { kind: 'depot' }}
+        title="Architecture du dépôt"
+        lead={a || 'Copie de travail'}
+        back={home}
+      />
+    );
+
+  return <FolderHome />;
+}
+
+function Screen() {
+  const [name, a, b, c] = hashParts();
+
+  const repo = `${a}/${b}`;
 
   if (name === 'connexion') return <Connect />;
   if (name === 'depot' && b) return <Pulls key={repo} repo={repo} />;
@@ -934,29 +988,7 @@ function Screen() {
   if (name === 'lire' && b)
     return <Run q={{ kind: 'distant', repo }} title={b} lead={repo} back={[`depot/${a}/${b}`, b]} />;
 
-  if (host.folder) {
-    if (name === 'github') return <Repos />;
-    if (name === 'comparer' && a)
-      return (
-        <Run
-          q={b ? { kind: 'branche', base: a, head: b } : { kind: 'branche', base: a }}
-          title={b || 'Copie de travail'}
-          lead={a === 'HEAD' ? 'comparée au dernier commit' : `par rapport à ${a}`}
-          back={home}
-        />
-      );
-    if (name === 'dossier')
-      return (
-        <Run
-          q={a ? { kind: 'depot', ref: a } : { kind: 'depot' }}
-          title="Architecture du dépôt"
-          lead={a || 'Copie de travail'}
-          back={home}
-        />
-      );
-
-    return <FolderHome />;
-  }
+  if (host.folder) return folderScreen(name, a, b);
 
   return <Repos />;
 }

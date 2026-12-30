@@ -59,9 +59,8 @@ const openPalette = () => {
   }
 };
 
-/** Ce qui ne tient pas dans la barre du bas. */
-function More() {
-  const Line = ({ icon, run, children }: { icon: IconName; run: () => void; children: string }) => (
+function Line({ icon, run, children }: { icon: IconName; run: () => void; children: string }) {
+  return (
     <button
       class="lien"
       onClick={() => {
@@ -73,7 +72,10 @@ function More() {
       <b>{children}</b>
     </button>
   );
+}
 
+/** Ce qui ne tient pas dans la barre du bas. */
+function More() {
   return (
     <>
       <h2>Plus</h2>
@@ -305,6 +307,29 @@ document.addEventListener('click', (e) => {
 
 addEventListener('scroll', closePop, { passive: true, capture: true });
 
+function onEscape(e: KeyboardEvent, open: boolean): void {
+  if (isPicking()) {
+    if (!justShut()) comment(false);
+
+    return;
+  }
+
+  const big = fullDiagram();
+
+  if (big) big.shrink();
+  else if (open) {
+    e.preventDefault();
+    closeSheet();
+  } else if (screen() === 'revue') go('synthese');
+}
+
+/** Pendant la visite : les avis, et le passage d'un point à l'autre. */
+function onVisitKey(k: string): void {
+  if (VERDICT_KEY.test(k)) judge(Object.keys(VERDICT)[Number(k) - 1] as Verdict);
+  else if (k === 'ArrowRight') step(visitAt() + 1);
+  else if (k === 'ArrowLeft') step(visitAt() - 1);
+}
+
 addEventListener('keydown', (e) => {
   const k = e.key;
 
@@ -318,23 +343,7 @@ addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]')) return;
   const open = ui.trail.length > 0;
 
-  if (k === 'Escape' && isPicking()) {
-    if (!justShut()) comment(false);
-
-    return;
-  }
-
-  if (k === 'Escape') {
-    const big = fullDiagram();
-
-    if (big) big.shrink();
-    else if (open) {
-      e.preventDefault();
-      closeSheet();
-    } else if (screen() === 'revue') go('synthese');
-
-    return;
-  }
+  if (k === 'Escape') return onEscape(e, open);
 
   const t = e.target as HTMLInputElement;
 
@@ -355,11 +364,8 @@ addEventListener('keydown', (e) => {
   else if (k.toLowerCase() === 'v' && document.querySelector('.carte-zone .map'))
     setView(ui.view === 'relief' ? 'plan' : 'relief');
   else if (open) return;
-  else if (screen() === 'revue') {
-    if (VERDICT_KEY.test(k)) judge(Object.keys(VERDICT)[Number(k) - 1] as Verdict);
-    else if (k === 'ArrowRight') step(visitAt() + 1);
-    else if (k === 'ArrowLeft') step(visitAt() - 1);
-  } else if (TAB_KEY.test(k)) go(TABS[Number(k) - 1].id);
+  else if (screen() === 'revue') onVisitKey(k);
+  else if (TAB_KEY.test(k)) go(TABS[Number(k) - 1].id);
   else if (VISIT_KEY.test(k) && points.length) openVisit();
 });
 
@@ -384,7 +390,7 @@ Object.assign(globalThis, {
 
     if (ui.trail.length > 1) backSheet();
     else if (ui.trail.length) closeSheet();
-    else if (ui.panel && PHONE.matches && ui.panel.stage === 'plein') ui.panel.to('aperçu');
+    else if (ui.panel && PHONE.matches && ui.panel.stage() === 'plein') ui.panel.to('aperçu');
     else return false;
 
     return true;

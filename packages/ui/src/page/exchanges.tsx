@@ -8,7 +8,7 @@ import { V } from './data.ts';
 import { exchanges, KINDS, type Exchange } from './exchanges-model.ts';
 import { pname } from './map.ts';
 import { Chip, Chooser, Link, Page, Segmented, Where } from './parts.tsx';
-import { address, closeSheet, go, repaint, ui } from './state.ts';
+import { replaceAddress, closeSheet, go, repaint, ui, stacked } from './state.ts';
 
 const PAYLOAD_KEY = /^(requête|réponse)\./;
 
@@ -16,69 +16,94 @@ const names = (xs: string[], none: string) => (xs.length ? xs.map(pname).join(',
 const missing = (x: Exchange) => (x.kind === 'message' ? 'émetteur non trouvé' : 'fournisseur non trouvé');
 let filter = '';
 
-export function Exchanges({ focus }: { focus?: string }) {
-  const [text, setText] = useState('');
-  const box = useRef<HTMLDivElement>(null);
-  const all = exchanges();
-
-  const lead = (
+function ExchangesLead() {
+  return (
     <>
       {'Ce que les modules se disent : qui fournit, qui consomme, et si le '}
       <Term of="contrat" />
       {' tient toujours.'}
     </>
   );
+}
 
-  if (!all.length)
-    return (
-      <Page title="Échanges" lead={lead}>
-        <section class="pan rien">
-          <h2>Aucun échange dans ce dépôt</h2>
-          <p class="soft">
-            Ni route HTTP, ni message, ni appel gRPC : les modules ne se parlent que par leur code.
-          </p>
-        </section>
-      </Page>
-    );
-  const wanted = all.find((x) => x.key === focus || (focus && x.name === focus));
+function NoExchange() {
+  return (
+    <section class="pan rien">
+      <h2>Aucun échange dans ce dépôt</h2>
+      <p class="soft">
+        Ni route HTTP, ni message, ni appel gRPC : les modules ne se parlent que par leur code.
+      </p>
+    </section>
+  );
+}
+
+/** Les filtres proposés : clé, libellé et nombre d'échanges. */
+function filtersOf(all: Exchange[]): [string, string, number][] {
   const kinds = Object.entries(KINDS).filter(([k]) => all.some((x) => x.kind === k));
   const bad = all.filter((x) => x.bad).length;
 
-  const filters: [string, string, number][] = [
+  return [
     ['', 'Tous', all.length],
     ...kinds.map(([k, l]): [string, string, number] => [k, l[0], all.filter((x) => x.kind === k).length]),
     ...(bad ? [['bad', 'À examiner', bad] as [string, string, number]] : []),
   ];
+}
 
+/** Les échanges qui passent le filtre choisi et contiennent le texte tapé. */
+function matching(all: Exchange[], text: string): Exchange[] {
   const s = plain(text);
 
-  const list = all.filter(
+  return all.filter(
     (x) =>
       (!filter || (filter === 'bad' ? x.bad : x.kind === filter)) &&
       plain(`${x.name} ${names([...x.from, ...x.to], '')} ${x.tech}`).includes(s),
   );
+}
 
-  const cur = wanted && list.includes(wanted) ? wanted : list[0];
+interface ExchangeListProps {
+  list: Exchange[];
+  cur: Exchange;
+  pick: (x: Exchange) => void;
+}
 
-  const pick = (x: Exchange) => {
-    history.replaceState(null, '', address('echanges', x.key));
-    closeSheet(false);
-    repaint();
-    if (innerWidth < 1000 && !PHONE.matches)
-      requestAnimationFrame(() => box.current?.querySelector('.echange')?.scrollIntoView({ block: 'start' }));
-  };
-
-  const rows = () => (
+function ExchangeList({ list, cur, pick }: ExchangeListProps) {
+  return (
     <section class="pan liste" aria-label="Liste des échanges">
       {list.map((x) => (
         <ExchangeRow key={x.key} x={x} cur={cur} pick={pick} />
       ))}
     </section>
   );
+}
+
+export function Exchanges({ focus }: { focus?: string }) {
+  const [text, setText] = useState('');
+  const box = useRef<HTMLDivElement>(null);
+  const all = exchanges();
+
+  const lead = <ExchangesLead />;
+
+  if (!all.length)
+    return (
+      <Page title="Échanges" lead={lead}>
+        <NoExchange />
+      </Page>
+    );
+  const wanted = all.find((x) => x.key === focus || (focus && x.name === focus));
+  const list = matching(all, text);
+  const cur = wanted && list.includes(wanted) ? wanted : list[0];
+
+  const pick = (x: Exchange) => {
+    replaceAddress('echanges', x.key);
+    if (stacked())
+      requestAnimationFrame(() => box.current?.querySelector('.echange')?.scrollIntoView({ block: 'start' }));
+  };
+
+  const rows = () => <ExchangeList list={list} cur={cur} pick={pick} />;
 
   return (
     <Page title="Échanges" lead={lead}>
-      <ExchangeTools filters={filters} />
+      <ExchangeTools filters={filtersOf(all)} />
       <ExchangeFilter all={all} text={text} setText={setText} />
       <div ref={box}>
         {cur ? (
@@ -195,42 +220,46 @@ const Arch = ({ cut }: { cut: boolean }) => (
   </svg>
 );
 
+function UnknownContract({ x }: { x: Exchange }) {
+  return (
+    <div>
+      <h3>Le contrat</h3>
+      <p class="soft">
+        {x.from.length
+          ? 'archlens n’a pas pu lire la forme des données.'
+          : 'Inconnu : sans fournisseur, la forme des données ne peut pas être lue.'}
+      </p>
+    </div>
+  );
+}
+
+/** Les champs envoyés, ou ceux reçus. */
+function Payload({ shape, prefix, title }: { shape: [string, string][]; prefix: string; title: string }) {
+  const xs = shape.filter(([k]) => k.startsWith(prefix));
+
+  return xs.length ? (
+    <>
+      <p class="soft">{title}</p>
+      {xs.map(([k, v]) => (
+        <p class="ligne-contrat">
+          {k.slice(prefix.length)}
+          <span class="soft">{` : ${v}`}</span>
+        </p>
+      ))}
+    </>
+  ) : null;
+}
+
 function Contract({ x }: { x: Exchange }) {
   const shape = Object.entries(x.shape);
 
-  if (!shape.length)
-    return x.cut ? null : (
-      <div>
-        <h3>Le contrat</h3>
-        <p class="soft">
-          {x.from.length
-            ? 'archlens n’a pas pu lire la forme des données.'
-            : 'Inconnu : sans fournisseur, la forme des données ne peut pas être lue.'}
-        </p>
-      </div>
-    );
-
-  const group = (p: string, title: string) => {
-    const xs = shape.filter(([k]) => k.startsWith(p));
-
-    return xs.length ? (
-      <>
-        <p class="soft">{title}</p>
-        {xs.map(([k, v]) => (
-          <p class="ligne-contrat">
-            {k.slice(p.length)}
-            <span class="soft">{` : ${v}`}</span>
-          </p>
-        ))}
-      </>
-    ) : null;
-  };
+  if (!shape.length) return x.cut ? null : <UnknownContract x={x} />;
 
   return (
     <div>
       <h3>{x.expected ? 'Ce que l’appelant attend encore' : 'Le contrat'}</h3>
-      {group('requête.', x.kind === 'message' ? 'Contenu' : 'Envoyé')}
-      {group('réponse.', 'Reçu')}
+      <Payload shape={shape} prefix="requête." title={x.kind === 'message' ? 'Contenu' : 'Envoyé'} />
+      <Payload shape={shape} prefix="réponse." title="Reçu" />
       {shape
         .filter(([k]) => !PAYLOAD_KEY.test(k))
         .map(([k, v]) => (

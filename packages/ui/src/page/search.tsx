@@ -24,100 +24,121 @@ type Hit = Entry & { right: string; hay: string; name: string; caps: string };
 let cache: Hit[] | undefined;
 const kinds = KIND;
 
-const index = (): Hit[] =>
-  (cache ??= (
-    [
-      ...TABS.map((t) => ({ kind: 'Vue', label: t.label, run: () => go(t.id) })),
-      ...(points.length ? [{ kind: 'Vue', label: 'Revue guidée', run: openVisit }] : []),
-      { kind: 'Action', label: 'Changer de thème', run: toggleTheme },
-      {
-        kind: 'Action',
-        label: 'Aide et raccourcis',
-        run: () => {
-          ui.help = true;
-          repaint();
-        },
-      },
-      ...(R
-        ? [
-            {
-              kind: 'Action',
-              label: 'Copier le compte rendu',
-              run: () => void copy(reviewComment(), 'Compte rendu copié'),
-            },
-          ]
-        : []),
-      ...V.systems.map((s) => ({ kind: 'Système', label: s.name, run: () => showSystem(s.id) })),
-      ...code.map((p) => ({
-        kind: 'Module',
-        label: p.name,
-        sub: systems.get(systemOf.get(p.id)!)?.name,
-        run: () => showProject(p.id),
-      })),
-      ...V.projects
-        .filter((p) => !p.files && !systems.has(p.id) && p.id !== '.')
-        .map((p) => ({ kind: 'Groupe', label: p.name, run: () => showSystem(p.id) })),
-      ...points.map(({ f }, i) => ({
-        kind: 'Point à examiner',
-        label: f.title,
-        run: () => go('revue', String(i + 1)),
-      })),
-      ...V.patterns.map((p) => ({
-        kind: 'Pattern',
-        label: p.pattern,
-        sub: p.subject,
-        run: () => go('patterns', p.key),
-      })),
-      ...exchanges().map((x) => ({
-        kind: KINDS[x.kind]?.[1] ?? x.kind,
-        label: x.name,
-        run: () => go('echanges', x.key),
-      })),
-      ...V.screens.flatMap((s) => [
+/** Les vues et les actions. */
+const viewEntries = (): Entry[] => [
+  ...TABS.map((t) => ({ kind: 'Vue', label: t.label, run: () => go(t.id) })),
+  ...(points.length ? [{ kind: 'Vue', label: 'Revue guidée', run: openVisit }] : []),
+  { kind: 'Action', label: 'Changer de thème', run: toggleTheme },
+  {
+    kind: 'Action',
+    label: 'Aide et raccourcis',
+    run: () => {
+      ui.help = true;
+      repaint();
+    },
+  },
+  ...(R
+    ? [
         {
-          kind: 'Écran',
-          label: s.title,
-          sub: `${s.path}, ${pname(s.app)}`,
-          run: () => go('sequences', `scr:${s.key}`),
+          kind: 'Action',
+          label: 'Copier le compte rendu',
+          run: () => void copy(reviewComment(), 'Compte rendu copié'),
         },
-        ...s.uses
-          .map((u) => s.nodes.find((n) => n.id === u.node)!)
-          .filter((n) => n.side === 'agit' && n.note !== 'ouverture')
-          .map((n) => ({
-            kind: 'Action',
-            label: n.name,
-            sub: s.title,
-            run: () => go('sequences', `scr:${s.key}::${n.id}`),
-          })),
-      ]),
-      ...V.sequences.map((q) => ({
-        kind: 'Séquence',
-        label: q.label,
-        sub: pname(q.project),
-        run: () => go('sequences', q.key),
+      ]
+    : []),
+];
+
+/** Les systèmes, les modules et leurs groupes. */
+const moduleEntries = (): Entry[] => [
+  ...V.systems.map((s) => ({ kind: 'Système', label: s.name, run: () => showSystem(s.id) })),
+  ...code.map((p) => ({
+    kind: 'Module',
+    label: p.name,
+    sub: systems.get(systemOf.get(p.id)!)?.name,
+    run: () => showProject(p.id),
+  })),
+  ...V.projects
+    .filter((p) => !p.files && !systems.has(p.id) && p.id !== '.')
+    .map((p) => ({ kind: 'Groupe', label: p.name, run: () => showSystem(p.id) })),
+];
+
+/** Les points, les patterns et les échanges. */
+const findingEntries = (): Entry[] => [
+  ...points.map(({ f }, i) => ({
+    kind: 'Point à examiner',
+    label: f.title,
+    run: () => go('revue', String(i + 1)),
+  })),
+  ...V.patterns.map((p) => ({
+    kind: 'Pattern',
+    label: p.pattern,
+    sub: p.subject,
+    run: () => go('patterns', p.key),
+  })),
+  ...exchanges().map((x) => ({
+    kind: KINDS[x.kind]?.[1] ?? x.kind,
+    label: x.name,
+    run: () => go('echanges', x.key),
+  })),
+];
+
+/** Les écrans, leurs actions et les séquences. */
+const caseEntries = (): Entry[] => [
+  ...V.screens.flatMap((s) => [
+    {
+      kind: 'Écran',
+      label: s.title,
+      sub: `${s.path}, ${pname(s.app)}`,
+      run: () => go('sequences', `scr:${s.key}`),
+    },
+    ...s.uses
+      .map((u) => s.nodes.find((n) => n.id === u.node)!)
+      .filter((n) => n.side === 'agit' && n.note !== 'ouverture')
+      .map((n) => ({
+        kind: 'Action',
+        label: n.name,
+        sub: s.title,
+        run: () => go('sequences', `scr:${s.key}::${n.id}`),
       })),
-      ...V.packages
-        .filter((m) => m.types)
-        .map((m) => ({
-          kind: 'Package',
-          label: m.name,
-          sub: pname(m.project),
-          run: () => go('modules', `p:${m.id}`),
-        })),
-      ...V.types.map((t) => ({
-        kind: t.role ?? capital(kinds[t.kind] ?? t.kind),
-        label: t.name,
-        sub: pname(t.project),
-        run: () => showType(t.id),
-      })),
-    ] as Entry[]
-  ).map((x) => ({
-    ...x,
-    right: x.sub ? `${x.kind}, ${x.sub}` : x.kind,
-    hay: plain(`${x.label} ${x.sub ?? ''} ${x.kind}`),
-    name: plain(x.label),
-    caps: x.label.replace(NON_CAPITALS, '').toLowerCase(),
-  })));
+  ]),
+  ...V.sequences.map((q) => ({
+    kind: 'Séquence',
+    label: q.label,
+    sub: pname(q.project),
+    run: () => go('sequences', q.key),
+  })),
+];
+
+/** Les packages et les classes. */
+const classEntries = (): Entry[] => [
+  ...V.packages
+    .filter((m) => m.types)
+    .map((m) => ({
+      kind: 'Package',
+      label: m.name,
+      sub: pname(m.project),
+      run: () => go('modules', `p:${m.id}`),
+    })),
+  ...V.types.map((t) => ({
+    kind: t.role ?? capital(kinds[t.kind] ?? t.kind),
+    label: t.name,
+    sub: pname(t.project),
+    run: () => showType(t.id),
+  })),
+];
+
+const toHit = (x: Entry): Hit => ({
+  ...x,
+  right: x.sub ? `${x.kind}, ${x.sub}` : x.kind,
+  hay: plain(`${x.label} ${x.sub ?? ''} ${x.kind}`),
+  name: plain(x.label),
+  caps: x.label.replace(NON_CAPITALS, '').toLowerCase(),
+});
+
+const index = (): Hit[] =>
+  (cache ??= [viewEntries, moduleEntries, findingEntries, caseEntries, classEntries]
+    .flatMap((entries) => entries())
+    .map(toHit));
 
 function find(text: string): Hit[] {
   const s = plain(text.trim());
@@ -144,22 +165,30 @@ function find(text: string): Hit[] {
     .map((h) => h.x);
 }
 
+function NoHit({ text }: { text: string }) {
+  return (
+    <div class="rien">
+      <h2>{`Rien ne correspond à « ${text} »`}</h2>
+      <p class="soft">{`Essayez un nom de module, comme ${code[0]?.name ?? 'orders'}, ou une partie du mot.`}</p>
+    </div>
+  );
+}
+
+function close(): void {
+  ui.palette = false;
+  repaint();
+}
+
 export function Palette() {
   const [text, setText] = useState('');
   const [at, setAt] = useState(0);
   const list = useRef<HTMLUListElement>(null);
   const hits = find(text);
 
-  const close = () => {
-    ui.palette = false;
-    repaint();
-  };
-
   const run = (x?: Hit) => {
-    if (x) {
-      close();
-      x.run();
-    }
+    if (!x) return;
+    close();
+    x.run();
   };
 
   useLayoutEffect(() => {
@@ -178,27 +207,14 @@ export function Palette() {
 
   return (
     <Modal class="palette" label="Recherche" onClose={close}>
-      <SearchField
-        hits={hits}
-        at={at}
-        text={text}
-        setText={setText}
-        setAt={setAt}
-        onKeyDown={onKeyDown}
-        close={close}
-      />
+      <SearchField hits={hits} at={at} text={text} setText={setText} setAt={setAt} onKeyDown={onKeyDown} />
       {text.trim() ? null : <p class="soft debut">Aller à une vue</p>}
       <ul role="listbox" id="hits" ref={list}>
         {hits.map((x, i) => (
           <HitRow key={i} i={i} at={at} run={run} x={x} setAt={setAt} />
         ))}
       </ul>
-      {hits.length ? null : (
-        <div class="rien">
-          <h2>{`Rien ne correspond à « ${text} »`}</h2>
-          <p class="soft">{`Essayez un nom de module, comme ${code[0]?.name ?? 'orders'}, ou une partie du mot.`}</p>
-        </div>
-      )}
+      {hits.length ? null : <NoHit text={text} />}
       <p class="soft court debut">↑ ↓ pour choisir, Entrée pour ouvrir, Échap pour fermer</p>
     </Modal>
   );
@@ -211,10 +227,9 @@ interface SearchFieldProps {
   setText: (value: string) => void;
   setAt: (value: number) => void;
   onKeyDown: (e: KeyboardEvent) => void;
-  close: () => void;
 }
 
-function SearchField({ hits, at, text, setText, setAt, onKeyDown, close }: SearchFieldProps) {
+function SearchField({ hits, at, text, setText, setAt, onKeyDown }: SearchFieldProps) {
   return (
     <div class="rech">
       <input

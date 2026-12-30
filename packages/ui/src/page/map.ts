@@ -45,6 +45,43 @@ export type Mark = { f: number; text: string } & (
   | { kind: 'pill' | 'ask' | 'ring'; at: string; from?: undefined; to?: undefined }
   | { kind: 'broken' | 'ref' | 'net'; from: string; to: string; at?: undefined }
 );
+/** Une interface retirée alors que des modules s'en servent : un lien coupé par module. */
+function brokenMarks(i: number, ms: string[]): Mark[] {
+  const gone = R!.interfaces.filter(
+    (x) => x.status === 'supprimée' && x.breaking && ms.includes(x.projectId),
+  );
+
+  const to = gone[0]?.projectId;
+  const msg = gone[0]?.kind === 'message';
+  const froms = ms.filter((m) => m !== to && gone.some((x) => x.consumers.includes(pname(m))));
+
+  return froms.map((from, j) => ({
+    f: i,
+    kind: 'broken',
+    from: msg ? to! : from,
+    to: msg ? from : to!,
+    text: j
+      ? ''
+      : `${gone.length} ${msg ? 'message' : 'route'}${gone.length > 1 ? 's' : ''} ${msg ? 'perdu' : 'coupée'}${gone.length > 1 ? 's' : ''}`,
+  }));
+}
+
+/** Une référence en faute : un lien par couple de modules. */
+function refMarksOf(i: number, ms: string[], label: string): Mark[] {
+  const refs = V.refs.filter(
+    (r) =>
+      r.uses + r.declared.length && r.status !== 'structurelle' && ms.includes(r.from) && ms.includes(r.to),
+  );
+
+  return refs.map((r, j) => ({
+    f: i,
+    kind: 'ref',
+    from: r.from,
+    to: r.to,
+    text: j ? '' : label,
+  }));
+}
+
 /** Traduit chaque constat en signes posés sur la carte. */
 export const marks = V.findings.flatMap((f, i): Mark[] => {
   const ms = f.modules.filter((m) => systemOf.has(m));
@@ -53,40 +90,15 @@ export const marks = V.findings.flatMap((f, i): Mark[] => {
   const pill = (text: string): Mark[] => [{ f: i, kind: 'pill', at: ms[0], text }];
 
   if (f.rule === 'INTERFACE-SUPPRIMEE') {
-    const gone = R!.interfaces.filter(
-      (x) => x.status === 'supprimée' && x.breaking && ms.includes(x.projectId),
-    );
+    const cuts = brokenMarks(i, ms);
 
-    const to = gone[0]?.projectId;
-    const msg = gone[0]?.kind === 'message';
-    const froms = ms.filter((m) => m !== to && gone.some((x) => x.consumers.includes(pname(m))));
-
-    if (froms.length)
-      return froms.map((from, j) => ({
-        f: i,
-        kind: 'broken',
-        from: msg ? to! : from,
-        to: msg ? from : to!,
-        text: j
-          ? ''
-          : `${gone.length} ${msg ? 'message' : 'route'}${gone.length > 1 ? 's' : ''} ${msg ? 'perdu' : 'coupée'}${gone.length > 1 ? 's' : ''}`,
-      }));
+    if (cuts.length) return cuts;
   }
 
   if (REF_RULES[f.rule]) {
-    const refs = V.refs.filter(
-      (r) =>
-        r.uses + r.declared.length && r.status !== 'structurelle' && ms.includes(r.from) && ms.includes(r.to),
-    );
+    const refs = refMarksOf(i, ms, REF_RULES[f.rule]);
 
-    if (refs.length)
-      return refs.map((r, j) => ({
-        f: i,
-        kind: 'ref',
-        from: r.from,
-        to: r.to,
-        text: j ? '' : REF_RULES[f.rule],
-      }));
+    if (refs.length) return refs;
   }
 
   if (f.rule === 'CANAL-SANS-EMETTEUR' || f.rule === 'CANAL-SANS-ABONNE')
@@ -111,8 +123,21 @@ export const marks = V.findings.flatMap((f, i): Mark[] => {
 
   return pill(f.label);
 });
+/** Texte d'un échange : sa route, ses verbes sur une même route, ou leur nombre. */
+function flowText(kind: string, labels: string[]): string {
+  if (labels.length === 1) return labels[0];
+  const paths = uniq(labels.map((l) => l.split(' ').slice(1).join(' ')));
+
+  if (kind === 'http' && paths.length === 1)
+    return `${labels.map((l) => l.split(' ')[0]).join(', ')} ${paths[0]}`;
+
+  return `${labels.length} ${kind === 'grpc' ? 'appels gRPC' : 'routes'}`;
+}
+
 /** Échanges réseau regroupés : une étiquette par route ou canal, plusieurs arrivées possibles. */
-export const flows = (() => {
+export const flows = groupFlows();
+
+function groupFlows() {
   const m = new Map<
     string,
     { from: string; kind: string; to: Set<string>; labels: Set<string>; key: string }
@@ -138,19 +163,11 @@ export const flows = (() => {
   }
 
   return [...m.values()].map((x) => {
-    const ls = [...x.labels];
-    const paths = uniq(ls.map((l) => l.split(' ').slice(1).join(' ')));
-
-    const text =
-      ls.length === 1
-        ? ls[0]
-        : x.kind === 'http' && paths.length === 1
-          ? `${ls.map((l) => l.split(' ')[0]).join(', ')} ${paths[0]}`
-          : `${ls.length} ${x.kind === 'grpc' ? 'appels gRPC' : 'routes'}`;
+    const text = flowText(x.kind, [...x.labels]);
 
     return { ...x, to: [...x.to], text: text.length > 30 ? `${text.slice(0, 29)}…` : text };
   });
-})();
+}
 export const roads = V.refs.filter((r) => r.uses && systemOf.has(r.from) && systemOf.has(r.to));
 export const neighbours = (id: string): Set<string> =>
   new Set([
@@ -181,7 +198,13 @@ interface Tray {
   top: number;
 }
 type Placed = Tray & { u: number; v: number };
-export const plan = (() => {
+/** Où va chaque module, et chaque plateau. */
+interface GroundPlan {
+  at: Map<string, { u: number; v: number }>;
+  plates: Placed[];
+}
+
+function groundPlan(): GroundPlan {
   const weight = new Map<string, number>();
 
   const tie = (a: string, b: string, w: number) => {
@@ -371,7 +394,9 @@ export const plan = (() => {
   best?.done.forEach((b) => swap(b.ids));
 
   return { at, plates: best?.done ?? [] };
-})();
+}
+
+export const plan = groundPlan();
 
 // ---------------------------------------------------------------- Rues : chemins à angles droits qui contournent les blocs
 export interface Rect {
@@ -756,16 +781,16 @@ interface Plate {
  * Dessine la carte. `relief` : maquette ou vue du dessus. `quiet` : sans les changements ni les constats de la branche.
  * `el.light(cible)` met en avant un constat ou un module ; `el.frame(cible)` cadre dessus.
  */
-export function repoMap({
-  relief,
-  quiet,
-  frame,
-  pad,
-  onmodule,
-  onsystem,
-  onflow,
-  onfinding,
-}: RepoMapOptions): RepoMap {
+export function repoMap(o: RepoMapOptions): RepoMap {
+  const relief = o.relief;
+  const quiet = o.quiet;
+  const frame = o.frame;
+  const pad = o.pad;
+  const onmodule = o.onmodule;
+  const onsystem = o.onsystem;
+  const onflow = o.onflow;
+  const onfinding = o.onfinding;
+
   const items: Item[] = [];
 
   const svg = g('svg.map', {

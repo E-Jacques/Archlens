@@ -39,37 +39,56 @@ const TERM: Record<string, string> = {
 
 const verdicts = Object.entries(VERDICT) as [Verdict, [string, Verdict]][];
 
-export function Visit() {
-  if (!points.length)
-    return (
-      <Page title="Rien à examiner" lead="Aucun point ne demande votre avis.">
-        <button class="cta" onClick={() => go('synthese')}>
-          Retour à la vue d’ensemble
-        </button>
-      </Page>
-    );
-  const at = visitAt();
+function NothingToSee() {
+  return (
+    <Page title="Rien à examiner" lead="Aucun point ne demande votre avis.">
+      <button class="cta" onClick={() => go('synthese')}>
+        Retour à la vue d’ensemble
+      </button>
+    </Page>
+  );
+}
 
-  if (at >= points.length) return <Report />;
-  const { f, i } = points[at];
+interface OpinionProps {
+  f: FindingRow;
+  v: Verdict | undefined;
+  at: number;
+  many: boolean;
+}
+
+function Opinion({ f, v, at, many }: OpinionProps) {
+  return (
+    <div class="avis">
+      <h2>{f.ask ?? 'Qu’en pensez-vous ?'}</h2>
+      <div class="avis-choix">
+        {verdicts.map(([k, [label, icon]], q) => (
+          <VerdictChoice key={k} v={v} k={k} icon={icon} label={label} q={q} />
+        ))}
+      </div>
+      {f.decision ? (
+        <Link onClick={() => go('decisions', f.decision!.question)}>Comparer les options</Link>
+      ) : null}
+      <div class="entre">
+        <button class="fant" onClick={() => step(at - 1)} disabled={!at}>
+          Précédent
+        </button>
+        <span class="soft court">
+          {many ? `Point ${at + 1} sur ${points.length}` : 'Touches 1, 2, 3, ← et →'}
+        </span>
+        <button class="fant" onClick={() => step(at + 1)}>
+          Passer
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PointPanel({ f, at, known }: { f: FindingRow; at: number; known: string[] }) {
   const many = points.length > 9;
   const def = GLOSSARY[TERM[f.rule]];
-  const known = f.modules.filter((m) => systemOf.has(m));
   const v = verdictOf(f);
-  const area = D && scope(f);
 
-  const draw = area
-    ? (pad: Pad) =>
-        drawDelta({
-          pad,
-          frame: area,
-          onpick: (t) => showTouch(t.id),
-          onmodule: (id) => showChanges(id),
-          onlink: showLink as DeltaOptions['onlink'],
-        })
-    : repoSurface({ frame: known.length ? { finding: i } : undefined });
-
-  const panel = (
+  return (
     <>
       <div class="apercu" data-apercu="1">
         <Steps at={at} many={many} />
@@ -79,30 +98,31 @@ export function Visit() {
         <h1 tabIndex={-1}>{f.title}</h1>
       </div>
       <PointBody f={f} def={def} known={known} />
-      <div class="avis">
-        <h2>{f.ask ?? 'Qu’en pensez-vous ?'}</h2>
-        <div class="avis-choix">
-          {verdicts.map(([k, [label, icon]], q) => (
-            <VerdictChoice key={k} v={v} k={k} icon={icon} label={label} q={q} />
-          ))}
-        </div>
-        {f.decision ? (
-          <Link onClick={() => go('decisions', f.decision!.question)}>Comparer les options</Link>
-        ) : null}
-        <div class="entre">
-          <button class="fant" onClick={() => step(at - 1)} disabled={!at}>
-            Précédent
-          </button>
-          <span class="soft court">
-            {many ? `Point ${at + 1} sur ${points.length}` : 'Touches 1, 2, 3, ← et →'}
-          </span>
-          <button class="fant" onClick={() => step(at + 1)}>
-            Passer
-          </button>
-        </div>
-      </div>
+      <Opinion f={f} v={v} at={at} many={many} />
     </>
   );
+}
+
+/** Le point sur la carte des changements, cadré sur ce qu'il touche. */
+const pointSurface = (area: DeltaOptions['frame']) => (pad: Pad) =>
+  drawDelta({
+    pad,
+    frame: area,
+    onpick: (t) => showTouch(t.id),
+    onmodule: (id) => showChanges(id),
+    onlink: showLink as DeltaOptions['onlink'],
+  });
+
+export function Visit() {
+  if (!points.length) return <NothingToSee />;
+  const at = visitAt();
+
+  if (at >= points.length) return <Report />;
+  const { f, i } = points[at];
+  const known = f.modules.filter((m) => systemOf.has(m));
+  const area = D && scope(f);
+
+  const draw = area ? pointSurface(area) : repoSurface({ frame: known.length ? { finding: i } : undefined });
 
   // Un panneau par point : il s'ouvre toujours à mi-hauteur, en haut de son texte.
   return (
@@ -112,7 +132,7 @@ export function Visit() {
       draw={draw}
       at="moitié"
       panelClass=" panneau"
-      panel={panel}
+      panel={<PointPanel f={f} at={at} known={known} />}
       top={
         <>
           <button class="btn" onClick={() => go('synthese')}>

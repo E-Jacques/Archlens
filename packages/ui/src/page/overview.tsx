@@ -394,7 +394,8 @@ function Card({ onClick, target, children }: { onClick: () => void; target?: unk
   );
 }
 
-function Cards({ branch }: { branch: boolean }) {
+/** Un point à examiner par carte ; au-delà de cinq, la suite est repliée. */
+function pointCards(branch: boolean): Kids[] {
   const cards: Kids[] = (branch || !R ? points : []).map(({ f, i }, at) => {
     const v = verdictOf(f);
 
@@ -423,33 +424,42 @@ function Cards({ branch }: { branch: boolean }) {
     );
   }
 
-  if (!branch) {
+  return cards;
+}
+
+/** Ce qu'il y a à découvrir dans le dépôt : ses systèmes, ses échanges et ses patterns. */
+function depotCards(): Kids[] {
+  const cards: Kids[] = [
+    ...V.systems.slice(0, 12).map((s) => (
+      <Card key={s.id} target={{ system: s.id }} onClick={() => showSystem(s.id)}>
+        <b>{s.name}</b>
+        <span class="soft">{`${n(s.modules.length, 'module')}, ${n(s.modules.flatMap(typesOf).length, 'classe')} en ${stackOf(s.modules)}`}</span>
+      </Card>
+    )),
+  ];
+
+  if (V.interfaces.length)
     cards.push(
-      ...V.systems.slice(0, 12).map((s) => (
-        <Card key={s.id} target={{ system: s.id }} onClick={() => showSystem(s.id)}>
-          <b>{s.name}</b>
-          <span class="soft">{`${n(s.modules.length, 'module')}, ${n(s.modules.flatMap(typesOf).length, 'classe')} en ${stackOf(s.modules)}`}</span>
-        </Card>
-      )),
+      <Card onClick={() => go('echanges')}>
+        <b>Échanges</b>
+        <span class="soft">{`${n(exchanges().length, 'route ou message', 'routes et messages')} entre modules ou vers l’extérieur`}</span>
+      </Card>,
+    );
+  const known = V.patterns.filter((p) => !p.missing).length;
+
+  if (known)
+    cards.push(
+      <Card onClick={() => go('patterns')}>
+        <b>Patterns</b>
+        <span class="soft">{`${n(known, 'façon de faire reconnue', 'façons de faire reconnues')} dans le code`}</span>
+      </Card>,
     );
 
-    if (V.interfaces.length)
-      cards.push(
-        <Card onClick={() => go('echanges')}>
-          <b>Échanges</b>
-          <span class="soft">{`${n(exchanges().length, 'route ou message', 'routes et messages')} entre modules ou vers l’extérieur`}</span>
-        </Card>,
-      );
-    const known = V.patterns.filter((p) => !p.missing).length;
+  return cards;
+}
 
-    if (known)
-      cards.push(
-        <Card onClick={() => go('patterns')}>
-          <b>Patterns</b>
-          <span class="soft">{`${n(known, 'façon de faire reconnue', 'façons de faire reconnues')} dans le code`}</span>
-        </Card>,
-      );
-  }
+function Cards({ branch }: { branch: boolean }) {
+  const cards = [...pointCards(branch), ...(branch ? [] : depotCards())];
 
   return cards.length ? (
     <section
@@ -521,67 +531,68 @@ function Refresh() {
   );
 }
 
-export function Overview() {
-  const branch = !!R && !ui.repoOnly;
-  const uml = inClasses();
+const changesSurface = (uml: boolean) => (pad: Pad) =>
+  drawDelta({
+    pad,
+    uml,
+    only: ui.umlOf,
+    keep: uml ? ui.umlAt : ui.mapAt,
+    onpick: pickOnly,
+    onmodule: (id) => showChanges(id),
+    onlink: (l) => (uml ? showRelation(l as Relation) : showLink(l as DeltaLink)),
+  });
+
+/** Le texte du bouton qui mène à la visite, selon ce qui est déjà jugé. */
+function visitLabel(): string {
   const done = judged();
-  const empty = branch && (!D!.modules.length || (uml && !umlClasses(ui.umlOf).length));
 
-  const draw = !branch
-    ? repoSurface({ quiet: !!R })
-    : empty
-      ? noChange
-      : (pad: Pad) =>
-          drawDelta({
-            pad,
-            uml,
-            only: ui.umlOf,
-            keep: uml ? ui.umlAt : ui.mapAt,
-            onpick: pickOnly,
-            onmodule: (id) => showChanges(id),
-            onlink: (l) => (uml ? showRelation(l as Relation) : showLink(l as DeltaLink)),
-          });
-
-  const top = <OverviewTools uml={uml} branch={branch} />;
-
-  const quiet = branch ? D!.quiet : [];
-
-  const visit = !done
+  return !done
     ? `Visiter ${points.length > 1 ? `les ${points.length} points` : 'le point à voir'}`
     : done === points.length
       ? 'Voir le bilan'
       : `Reprendre la visite (${done} sur ${points.length})`;
+}
 
-  const panel = (
+function MainAction({ branch }: { branch: boolean }) {
+  return !branch ? (
+    <button class="cta" onClick={() => go('modules')}>
+      Explorer les modules
+      <Ico name="next" />
+    </button>
+  ) : points.length ? (
+    <button class="cta" onClick={openVisit}>
+      {visitLabel()}
+      <Ico name="next" />
+    </button>
+  ) : (
+    <p>Aucun contrat rompu, aucune règle enfreinte.</p>
+  );
+}
+
+function WhatToSee({ branch, uml }: { branch: boolean; uml: boolean }) {
+  return branch ? (
+    <>
+      <TouchList />
+      {uml ? <UmlKey /> : null}
+    </>
+  ) : (
+    <p class="soft">
+      Touchez un bloc pour savoir à quoi il sert et voir ses classes, ou un plateau pour le système entier.
+    </p>
+  );
+}
+
+function OverviewPanel({ branch, uml }: { branch: boolean; uml: boolean }) {
+  const quiet = branch ? D!.quiet : [];
+
+  return (
     <>
       <OverviewHead branch={branch} />
-      {!branch ? (
-        <button class="cta" onClick={() => go('modules')}>
-          Explorer les modules
-          <Ico name="next" />
-        </button>
-      ) : points.length ? (
-        <button class="cta" onClick={openVisit}>
-          {visit}
-          <Ico name="next" />
-        </button>
-      ) : (
-        <p>Aucun contrat rompu, aucune règle enfreinte.</p>
-      )}
+      <MainAction branch={branch} />
       {!branch && !R && points.length ? (
         <button class="btn" onClick={openVisit}>{`Visiter les ${points.length} points à examiner`}</button>
       ) : null}
-      {branch ? (
-        <>
-          <TouchList />
-          {uml ? <UmlKey /> : null}
-        </>
-      ) : (
-        <p class="soft">
-          Touchez un bloc pour savoir à quoi il sert et voir ses classes, ou un plateau pour le système
-          entier.
-        </p>
-      )}
+      <WhatToSee branch={branch} uml={uml} />
       <Cards branch={branch} />
       {branch && toRead.length ? (
         <Fold title={`Fichiers à lire, dans l’ordre (${toRead.length})`}>
@@ -604,13 +615,23 @@ export function Overview() {
       <ReadingLimits />
     </>
   );
+}
+
+export function Overview() {
+  const branch = !!R && !ui.repoOnly;
+  const uml = inClasses();
+  const empty = branch && (!D!.modules.length || (uml && !umlClasses(ui.umlOf).length));
+
+  const draw = !branch ? repoSurface({ quiet: !!R }) : empty ? noChange : changesSurface(uml);
+
+  const top = <OverviewTools uml={uml} branch={branch} />;
 
   return (
     <MapScreen
       id={branch ? `${ui.look}|${ui.umlOf ?? ''}` : `depot|${ui.view}`}
       draw={draw}
       top={top}
-      panel={panel}
+      panel={<OverviewPanel branch={branch} uml={uml} />}
       label={branch ? 'Résumé des changements' : 'Résumé du dépôt'}
     />
   );
