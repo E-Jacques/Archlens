@@ -18,6 +18,7 @@ export interface Tie {
 /** Les références de code entre modules. */
 function referenceTies(): Tie[] {
   const out: Tie[] = [];
+
   const bad = new Map(
     marks.filter((mark) => mark.kind === 'ref').map((mark) => [`${mark.from}>${mark.to}`, mark.finding]),
   );
@@ -73,12 +74,12 @@ function brokenTies(): Tie[] {
           [mark.from, mark.to].includes(interfaceChange.projectId),
       );
 
-      const message = gone[0]?.kind === 'message';
+      const isMessage = gone[0]?.kind === 'message';
 
       out.push({
-        from: message ? mark.to : mark.from,
-        to: message ? mark.from : mark.to,
-        text: `${message ? 'écoute' : 'appelle'} encore ${gone
+        from: isMessage ? mark.to : mark.from,
+        to: isMessage ? mark.from : mark.to,
+        text: `${isMessage ? 'écoute' : 'appelle'} encore ${gone
           .slice(0, 2)
           .map((interfaceChange) => interfaceChange.channel ?? interfaceChange.label)
           .join(', ')}`,

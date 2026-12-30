@@ -125,7 +125,7 @@ class SequenceComparer {
     if (!review) return this.pick(this.head).map((sequence) => this.plain(sequence));
 
     this.types = new Map(
-      review.types.filter((lengths) => lengths.old).map((lengths) => [lengths.old!.id, lengths.type.id]),
+      review.types.filter((change) => change.old).map((change) => [change.old!.id, change.type.id]),
     );
 
     this.files = new Map(
@@ -270,6 +270,7 @@ class SequenceComparer {
           const fresh = otherNode.parts
             .filter((part) => !partner(part, node.parts))
             .flatMap((part) => part.body.flatMap(reach));
+
           const lost = node.parts
             .filter((part) => !partner(part, otherNode.parts))
             .flatMap((part) => part.body.flatMap(reach));
@@ -330,7 +331,7 @@ class SequenceComparer {
           id: this.id++,
           frame: frame.frame,
           status,
-          parts: parts.map(({ part: part, taken }) => ({
+          parts: parts.map(({ part, taken }) => ({
             id: this.id++,
             label: part.label,
             status,
@@ -437,7 +438,7 @@ class SequenceComparer {
 
   private present(snapshot: Snapshot, to: (id: string) => string): Set<string> {
     return new Set([
-      ...snapshot.types.map((lengths) => to(`t:${lengths.id}`)),
+      ...snapshot.types.map((type) => to(`t:${type.id}`)),
       ...snapshot.files.map((file) => to(`f:${file.path}`)),
     ]);
   }
@@ -445,15 +446,13 @@ class SequenceComparer {
   /** Empreintes de chaque méthode, pour savoir si un appel nouveau vise une méthode nouvelle. */
   private codes(snapshot: Snapshot, base: boolean): Map<string, Set<string | undefined>> {
     const statuses = new Map<string, Set<string | undefined>>();
+
     const put = (key: string, part?: string) =>
       (statuses.get(key) ?? statuses.set(key, new Set()).get(key)!).add(part);
 
-    for (const lengths of snapshot.types)
-      for (const callable of lengths.methods)
-        put(
-          `${base ? (this.types.get(lengths.id) ?? lengths.id) : lengths.id}|${callable.name}`,
-          callable.code,
-        );
+    for (const type of snapshot.types)
+      for (const callable of type.methods)
+        put(`${base ? (this.types.get(type.id) ?? type.id) : type.id}|${callable.name}`, callable.code);
     for (const file of snapshot.files)
       for (const callable of file.functions)
         put(`${base ? (this.files.get(file.path) ?? file.path) : file.path}|${callable.name}`, callable.code);

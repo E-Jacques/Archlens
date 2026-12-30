@@ -302,6 +302,7 @@ class Cli {
     this.arity(2);
     if (!this.argumentList[0]) throw new UserError('explain attend un nom de type.');
     const snapshot = await this.snapshot(this.argumentList[1]);
+
     const hits = snapshot.types.filter(
       (type) => type.id === this.argumentList[0] || type.name === this.argumentList[0],
     );
@@ -352,7 +353,7 @@ class Cli {
 
     this.write(
       this.formatOf('md') === 'json'
-        ? JSON.stringify({ ...decision, evaluation: evaluation }, null, 2)
+        ? JSON.stringify({ ...decision, evaluation }, null, 2)
         : adr(decision, evaluation, new Date().toISOString().slice(0, ISO_DAY_LENGTH)),
     );
 
@@ -481,7 +482,7 @@ class Cli {
     this.log(`${otherFindings.length} fiche(s) de décision dans ${folder}`);
   }
 
-  private emit({ snapshot: snapshot, findings, review: review, view }: Inspection, fallback: Format): 0 | 1 {
+  private emit({ snapshot, findings, review, view }: Inspection, fallback: Format): 0 | 1 {
     const format = this.formatOf(fallback);
 
     this.write(
@@ -490,7 +491,7 @@ class Cli {
           ? reviewMarkdown(review)
           : analyzeMarkdown(snapshot, findings)
         : format === 'mermaid'
-          ? modulesMap(snapshot, review ? { review: review } : { external: true })
+          ? modulesMap(snapshot, review ? { review } : { external: true })
           : format === 'json'
             ? JSON.stringify(view, null, 2)
             : html(view),
@@ -590,6 +591,7 @@ main(process.argv.slice(2)).then(
     process.stderr.write(
       error instanceof UserError ? `Erreur : ${error.message}\n` : `${(error as Error).stack}\n`,
     );
+
     process.exitCode = 2;
   },
 );

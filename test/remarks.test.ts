@@ -20,7 +20,7 @@ const otherRemark = (nom: string, ligne?: number, classe = 'Loans'): Target => (
   fin: ligne && ligne + 4,
 });
 
-const classId: Target = { nature: 'classe', nom: 'Loans', fichier: 'src/loans.ts', ligne: 3 };
+const classTarget: Target = { nature: 'classe', nom: 'Loans', fichier: 'src/loans.ts', ligne: 3 };
 const module: Target = { nature: 'module', nom: 'web', fichier: 'web/package.json' };
 const PATCH = '@@ -8,3 +8,4 @@ class\n a\n-b\n+c\n+d\n e\n@@ -40 +41,2 @@\n x\n+y';
 
@@ -51,21 +51,23 @@ test('remarques : chaque portée a sa place, et un repli', () => {
     'ligne src/loans.ts:41',
   ]);
 
-  assert.deepEqual(go(classId), ['fichier src/loans.ts']);
+  assert.deepEqual(go(classTarget), ['fichier src/loans.ts']);
   assert.deepEqual(go(module), ['fichier web/package.json']);
-  assert.deepEqual(go(classId, module), ['général']);
+  assert.deepEqual(go(classTarget, module), ['général']);
   assert.deepEqual(go(otherRemark('add', 9), otherRemark('x', 10, 'Other')), ['général']);
-  assert.deepEqual(go(classId, { ...classId, nom: 'B' }), ['général']);
+  assert.deepEqual(go(classTarget, { ...classTarget, nom: 'B' }), ['général']);
+
   assert.deepEqual(
     go(otherRemark('corps', 5)),
     ['ligne src/loans.ts:8'],
     'la première ligne modifiée de la méthode',
   );
+
   assert.deepEqual(go(otherRemark('loin', 20)), ['fichier src/loans.ts'], 'ligne hors du diff');
   assert.deepEqual(go(otherRemark('parti')), ['fichier src/loans.ts'], 'membre retiré');
 
   assert.deepEqual(
-    go({ ...classId, fichier: 'src/ailleurs.ts' }),
+    go({ ...classTarget, fichier: 'src/ailleurs.ts' }),
     ['général'],
     'fichier hors de la pull request',
   );
@@ -113,7 +115,7 @@ test('remarques : publication, avec repli quand GitHub refuse la ligne', async (
     },
     'moi/shop',
     7,
-    [remark('a', otherRemark('add', 9), otherRemark('late', 41)), remark('b', classId, module)],
+    [remark('a', otherRemark('add', 9), otherRemark('late', 41)), remark('b', classTarget, module)],
   );
 
   assert.deepEqual(sent, [
@@ -133,7 +135,7 @@ test('remarques : publication, avec repli quand GitHub refuse la ligne', async (
 
 test('remarques : un jeton sans droit d’écriture se dit clairement', async () => {
   await assert.rejects(
-    publish(reader, async () => reply(403, {}), 'moi/shop', 7, [remark('a', classId)]),
+    publish(reader, async () => reply(403, {}), 'moi/shop', 7, [remark('a', classTarget)]),
     /écriture/,
   );
 });

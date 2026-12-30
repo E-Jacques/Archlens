@@ -10,13 +10,13 @@ const style = async (files: Files, name: string) => {
 
   assert.ok(pattern, `trouvé : ${analysis.patterns.map((pattern) => pattern.pattern).join(', ') || 'rien'}`);
 
-  return { s: analysis, p: pattern };
+  return { analysis, pattern };
 };
 
 test('atomic design : niveaux reconnus, atome qui utilise un organisme signalé', async () => {
   const component = (name: string, imported = '') => `${imported}\nexport const ${name} = () => null;`;
 
-  const { s: analysis, p: pattern } = await style(
+  const { analysis, pattern } = await style(
     {
       'src/components/atoms/Button.tsx': component('Button'),
       'src/components/atoms/Input.tsx': component('Input', `import { Header } from '../organisms/Header';`),
@@ -45,7 +45,7 @@ test('hexagonale : saine sans écart, domaine qui importe un adaptateur signalé
     'src/adapters/pg/pg-order-store.ts': `import { OrderStore } from '../../domain/ports/order-store';\nimport { Order } from '../../domain/order';\nexport class PgOrderStore implements OrderStore { save(o: Order) {} }`,
   };
 
-  assert.equal((await style(files, 'Architecture hexagonale')).p.violations?.length ?? 0, 0);
+  assert.equal((await style(files, 'Architecture hexagonale')).pattern.violations?.length ?? 0, 0);
 
   const bad = await style(
     {
@@ -55,7 +55,7 @@ test('hexagonale : saine sans écart, domaine qui importe un adaptateur signalé
     'Architecture hexagonale',
   );
 
-  assert.ok(bad.p.violations!.length > 0);
+  assert.ok(bad.pattern.violations!.length > 0);
 });
 
 test('couches Java : contrôleur → service → dépôt', async () => {

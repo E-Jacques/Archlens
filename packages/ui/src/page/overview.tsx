@@ -41,7 +41,7 @@ import {
   SIGNS,
   Tag,
   TONES,
-  type Kids,
+  type Children,
   type Pad,
 } from './parts.tsx';
 import {
@@ -95,7 +95,7 @@ export const repoSurface =
       onsystem: showSystem,
       onflow: (key: string) => go('echanges', key),
       onfinding: (index: number) => {
-        const at = points.findIndex((entry) => entry.i === index);
+        const at = points.findIndex((entry) => entry.index === index);
 
         if (at >= 0) go('revue', String(at + 1));
       },
@@ -188,7 +188,7 @@ function LegendFilter() {
   );
 }
 
-export const TouchRow = ({ touch: touch }: { touch: Touch }) => (
+export const TouchRow = ({ touch }: { touch: Touch }) => (
   <button class={`touche-ligne ${TONES[touch.status]}`} onClick={() => pick(touch)}>
     <b class="signe" aria-label={touch.status}>
       {SIGNS[touch.status]}
@@ -208,6 +208,7 @@ export const TouchRow = ({ touch: touch }: { touch: Touch }) => (
 /** La carte en toutes lettres : même contenu, lisible au clavier et au lecteur d'écran. */
 function TouchList() {
   const uml = inClasses();
+
   const listed = (id: string): Touch[] =>
     touchesOf(id).filter((touch: Touch) => !uml || classOf.has(touch.id));
 
@@ -253,9 +254,9 @@ function OthersNote({ others }: { others: number }) {
 }
 
 function ModuleTouches({
-  modules: modules,
-  module: module,
-  touches: touches,
+  modules,
+  module,
+  touches,
 }: {
   modules: TouchedModule[];
   module: TouchedModule;
@@ -321,10 +322,10 @@ function Facts() {
 
   const of = (text: string) =>
     review.interfaces
-      .filter((interfaceName) => interfaceName.status === text)
+      .filter((interfaceChange) => interfaceChange.status === text)
       .map(
-        (interfaceName) =>
-          `${interfaceName.project} ${ROLE[interfaceName.role]} ${interfaceName.channel ?? interfaceName.label}`,
+        (interfaceChange) =>
+          `${interfaceChange.project} ${ROLE[interfaceChange.role]} ${interfaceChange.channel ?? interfaceChange.label}`,
       );
 
   const rows: [string, string[]][] = (
@@ -363,14 +364,14 @@ function Facts() {
   );
 }
 
-const Fold = ({ title, children }: { title: string; children: Kids }) => (
+const Fold = ({ title, children }: { title: string; children: Children }) => (
   <details class="pan">
     <summary>{title}</summary>
     {children}
   </details>
 );
 
-const Minor = ({ finding: finding }: { finding: FindingRow }) => (
+const Minor = ({ finding }: { finding: FindingRow }) => (
   <div class="mineur">
     <b>{finding.title}</b>
     <p>
@@ -405,7 +406,7 @@ function noChange(): Surface {
   return Object.assign(element, { zoom() {}, fit() {}, light() {}, show() {} });
 }
 
-function Card({ onClick, target, children }: { onClick: () => void; target?: unknown; children: Kids }) {
+function Card({ onClick, target, children }: { onClick: () => void; target?: unknown; children: Children }) {
   const on = () => ui.map?.light(target);
   const off = () => ui.map?.light();
 
@@ -421,8 +422,8 @@ function Card({ onClick, target, children }: { onClick: () => void; target?: unk
 }
 
 /** Un point à examiner par carte ; au-delà de cinq, la suite est repliée. */
-function pointCards(branch: boolean): Kids[] {
-  const cards: Kids[] = (branch || !REVIEW ? points : []).map(({ f: finding, i: index }, at) => {
+function pointCards(branch: boolean): Children[] {
+  const cards: Children[] = (branch || !REVIEW ? points : []).map(({ finding, index }, at) => {
     const verdict = verdictOf(finding);
 
     return (
@@ -458,8 +459,8 @@ function pointCards(branch: boolean): Kids[] {
 }
 
 /** Ce qu'il y a à découvrir dans le dépôt : ses systèmes, ses échanges et ses patterns. */
-function depotCards(): Kids[] {
-  const cards: Kids[] = [
+function depotCards(): Children[] {
+  const cards: Children[] = [
     ...VIEW.systems.slice(0, MOST.systems).map((system) => (
       <Card key={system.id} target={{ system: system.id }} onClick={() => showSystem(system.id)}>
         <b>{system.name}</b>

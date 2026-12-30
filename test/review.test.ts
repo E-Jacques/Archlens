@@ -71,6 +71,7 @@ test('la page est autonome et neutralise le contenu du code', () => {
 
   assert.ok(page.startsWith('<!DOCTYPE html>'));
   assert.doesNotMatch(page.slice(0, 4000), /(src|href)="https?:/);
+
   const otherFolder = folder({
     'a.ts': 'export class A { x: "</script><img src=x onerror=alert(1)>" = null!; }',
   });

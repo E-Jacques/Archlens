@@ -4,7 +4,7 @@ import { typo, VERBATIM } from './text.ts';
 type Props = Record<string, unknown>;
 /** Ce que `h` accepte après le sélecteur : des enfants, ou un objet d'attributs. */
 export type Child = Node | string | number | false | null | undefined | Props | Child[];
-export type SvgKid = Node | string | false | null | undefined | SvgKid[];
+export type SvgChild = Node | string | false | null | undefined | SvgChild[];
 /** `div.panel` donne la balise `div`. */
 type TagOf<Selector extends string> = Selector extends `${infer T}.${string}` ? T : Selector;
 type HtmlOf<Selector extends string> =
@@ -14,10 +14,10 @@ type SvgOf<Selector extends string> =
 
 /** h('div.panel', {onclick}, ...enfants) : tout texte passe par textContent, jamais par innerHTML. */
 export function html<Selector extends string>(selector: Selector, ...rest: Child[]): HtmlOf<Selector> {
-  const [tag, ...classId] = selector.split('.');
+  const [tag, ...classes] = selector.split('.');
   const element = document.createElement(tag || 'div');
 
-  if (classId.length) element.className = classId.join(' ');
+  if (classes.length) element.className = classes.join(' ');
 
   for (const child of (rest as unknown[]).flat(Infinity) as Exclude<Child, Child[]>[]) {
     if (child === null || child === undefined || child === false || child === '') continue;
@@ -39,18 +39,18 @@ export function html<Selector extends string>(selector: Selector, ...rest: Child
 export function svg<Selector extends string>(
   selector: Selector,
   attributes: Props = {},
-  ...children: SvgKid[]
+  ...children: SvgChild[]
 ): SvgOf<Selector> {
-  const [tag, ...classId] = selector.split('.');
+  const [tag, ...classes] = selector.split('.');
   const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
 
-  if (classId.length) element.setAttribute('class', classId.join(' '));
+  if (classes.length) element.setAttribute('class', classes.join(' '));
   for (const [key, error] of Object.entries(attributes))
     if (typeof error === 'function') (element as unknown as Props)[key] = error;
     else if (error !== undefined && error !== null) element.setAttribute(key, error as string);
 
   element.append(
-    ...((children as unknown[]).flat(Infinity) as Exclude<SvgKid, SvgKid[]>[]).filter(
+    ...((children as unknown[]).flat(Infinity) as Exclude<SvgChild, SvgChild[]>[]).filter(
       (child) => child !== null && child !== undefined && child !== false,
     ),
   );

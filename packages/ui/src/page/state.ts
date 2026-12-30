@@ -100,8 +100,8 @@ export const VERDICT: Record<Verdict, [string, Verdict]> = {
   ok: ['C’est voulu', 'ok'],
 };
 export const count = (verdict: Verdict): number =>
-  points.filter(({ f: finding }) => verdictOf(finding) === verdict).length;
-export const judged = (): number => points.filter(({ f: finding }) => verdictOf(finding)).length;
+  points.filter(({ finding }) => verdictOf(finding) === verdict).length;
+export const judged = (): number => points.filter(({ finding }) => verdictOf(finding)).length;
 export const toRead = REVIEW
   ? REVIEW.files.filter(
       (file) => file.impact === 'structure' || (file.impact === 'build' && file.reasons.length),
@@ -198,7 +198,7 @@ export const step = (to: number): void =>
   go('revue', to >= points.length ? 'bilan' : String(Math.max(0, to) + 1));
 
 export function openVisit(): void {
-  const first = points.findIndex(({ f: finding }) => !verdictOf(finding));
+  const first = points.findIndex(({ finding }) => !verdictOf(finding));
 
   go('revue', first < 0 ? 'bilan' : String(first + 1));
 }
@@ -208,7 +208,7 @@ export function judge(verdict: Verdict): void {
   const entry = points[at];
 
   if (!entry) return;
-  saved.verdicts[findingKey(entry.f)] = verdict;
+  saved.verdicts[findingKey(entry.finding)] = verdict;
   persist();
   step(at + 1);
 }
@@ -243,7 +243,7 @@ export function reviewComment(): string {
       `## Revue d’architecture : ${VIEW.head ?? VIEW.label}${VIEW.base ? ` → ${VIEW.base}` : ''}`,
       head,
       '',
-      ...points.map(({ f: finding }) => {
+      ...points.map(({ finding }) => {
         const verdict = verdictOf(finding);
         const location = finding.locs[0];
 

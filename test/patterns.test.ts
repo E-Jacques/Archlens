@@ -161,6 +161,7 @@ for (const [pattern, file, source] of CASES)
       foundPattern,
       `trouvé : ${analysis.patterns.map((pattern) => `${pattern.pattern}:${pattern.subject}`).join(', ') || 'rien'}`,
     );
+
     assert.ok(
       foundPattern.roles.length && foundPattern.evidence.length && foundPattern.usage.length,
       'fiche complète',

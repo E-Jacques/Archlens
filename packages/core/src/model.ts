@@ -192,7 +192,7 @@ export interface Import {
   local: string;
 }
 
-export interface RustImpl {
+export interface RustImplementation {
   type: string;
   trait?: string;
   typeParameters: Record<string, string>;
@@ -217,7 +217,7 @@ export interface FileFacts {
   routes?: Record<string, Argument>;
   /** Objets et tables écrits au premier niveau (TypeScript), avec le type annoncé. */
   objects?: Record<string, { type: string; value: Argument; line: number }>;
-  implementations: RustImpl[];
+  implementations: RustImplementation[];
   lines: number;
   /** Empreinte du code hors types, fonctions, constantes et imports. */
   code?: string;

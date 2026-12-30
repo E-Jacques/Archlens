@@ -82,15 +82,17 @@ const tone = (text?: string) => (text ? `.${TONE[text]}` : '');
 const TIP = 10;
 const HEXAGON_SLOPE = 60;
 
-function road({ points: points, flat }: Arrow): { line: string; tip: string } {
+function road({ points, flat }: Arrow): { line: string; tip: string } {
   const point = points.at(-1)!;
   const beforeLast = points.at(-2)!;
   const bow = flat && points.length === 2 && beforeLast[0] === point[0];
+
   const angle = flat
     ? point[0] > beforeLast[0]
       ? 0
       : Math.PI
     : Math.atan2(point[1] - beforeLast[1], point[0] - beforeLast[0]);
+
   const back: Point = [point[0] - Math.cos(angle) * TIP, point[1] - Math.sin(angle) * TIP];
 
   const side = (side: number) =>
@@ -125,7 +127,7 @@ function road({ points: points, flat }: Arrow): { line: string; tip: string } {
 }
 
 /** Les sommets d'une zone à six côtés. */
-function hexagon({ x, y, width: width, height: height }: Zone): string {
+function hexagon({ x, y, width, height }: Zone): string {
   const sum = HEXAGON_SLOPE;
 
   return [

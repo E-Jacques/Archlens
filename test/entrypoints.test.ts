@@ -4,7 +4,7 @@ import { audit } from '@archlens/core/review/audit.ts';
 import { sequenceViews, type StepNode } from '@archlens/core/review/sequences.ts';
 import { snapshot } from './helpers.ts';
 
-const packageName = (name: string, more: object = {}) => JSON.stringify({ name, ...more });
+const packageJson = (name: string, more: object = {}) => JSON.stringify({ name, ...more });
 
 const calls = (node: StepNode): string[] =>
   'frame' in node
@@ -13,9 +13,9 @@ const calls = (node: StepNode): string[] =>
 
 test('un serveur Node écrit à la main : ses routes, et ce que fait chacune', async () => {
   const analysis = await snapshot({
-    'package.json': packageName('root', { workspaces: ['web', 'server'] }),
-    'server/package.json': packageName('server'),
-    'web/package.json': packageName('web'),
+    'package.json': packageJson('root', { workspaces: ['web', 'server'] }),
+    'server/package.json': packageJson('server'),
+    'web/package.json': packageJson('web'),
     'server/src/store.ts':
       'export function load() { return 1; }\nexport function save(x: string) { return x; }',
     'server/src/main.ts': `import { createServer } from 'node:http';
@@ -75,9 +75,9 @@ export function serve() {
 
 test('une page et le serveur qui la livre ne forment pas un cycle', async () => {
   const analysis = await snapshot({
-    'package.json': packageName('root', { workspaces: ['web', 'server'] }),
-    'server/package.json': packageName('server', { dependencies: { web: '*' } }),
-    'web/package.json': packageName('web'),
+    'package.json': packageJson('root', { workspaces: ['web', 'server'] }),
+    'server/package.json': packageJson('server', { dependencies: { web: '*' } }),
+    'web/package.json': packageJson('web'),
     'server/src/main.ts': `import { createServer } from 'node:http';\nimport { page } from 'web/src/page.ts';\ncreateServer((q, r) => { if (q.method === 'GET' && q.url === '/api/folder') r.end(page()); });`,
     'web/src/page.ts': `export const page = () => 'x';\nexport const load = () => fetch('/api/folder');`,
   });
@@ -88,10 +88,10 @@ test('une page et le serveur qui la livre ne forment pas un cycle', async () => 
 
 test('les commandes d’un terminal et de VS Code sont des points d’entrée', async () => {
   const analysis = await snapshot({
-    'package.json': packageName('root', { workspaces: ['cli', 'ext', 'tool'] }),
-    'cli/package.json': packageName('@a/cli', { bin: { lens: 'x.js' } }),
-    'tool/package.json': packageName('tool'),
-    'ext/package.json': packageName('ext', {
+    'package.json': packageJson('root', { workspaces: ['cli', 'ext', 'tool'] }),
+    'cli/package.json': packageJson('@a/cli', { bin: { lens: 'x.js' } }),
+    'tool/package.json': packageJson('tool'),
+    'ext/package.json': packageJson('ext', {
       contributes: { commands: [{ command: 'lens.read', title: 'Lire' }] },
     }),
     'cli/src/work.ts': 'export function build() { return 1; }\nexport function open() { return 2; }',
@@ -122,6 +122,7 @@ export function activate() { for (const [name, run] of Object.entries(table)) vs
   ]);
 
   assert.deepEqual(calls(sequences.find((sequence) => sequence.label === 'lens')!.call), ['lens', 'open()']);
+
   assert.deepEqual(calls(sequences.find((sequence) => sequence.label === 'lens build')!.call), [
     'lens build',
     'build()',
@@ -130,7 +131,7 @@ export function activate() { for (const [name, run] of Object.entries(table)) vs
 
 test('src et src/lib : deux dossiers, et pas de cycle dû au seul fichier d’entrée', async () => {
   const analysis = await snapshot({
-    'package.json': packageName('ui'),
+    'package.json': packageJson('ui'),
     'src/main.ts': "import { page } from './page/page.ts';\npage();",
     'src/model.ts': 'export interface Row { id: string }',
     'src/page/page.ts':
@@ -149,7 +150,7 @@ test('les lignes d’une classe ne sont comptées qu’une fois', async () => {
   ).join('\n');
 
   const analysis = await snapshot({
-    'package.json': packageName('a'),
+    'package.json': packageJson('a'),
     'src/big.ts': `export class Big {\n  readonly seen = new Map<string, number>();\n${body}\n}`,
   });
 

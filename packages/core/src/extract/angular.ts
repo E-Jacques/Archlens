@@ -393,6 +393,7 @@ class SignalStoreReader {
       for (const innerNode of children(bare(otherNode))) {
         const nestedNode =
           innerNode.type === 'method_definition' ? innerNode : bare(field(innerNode, 'value'));
+
         const key = (field(innerNode, 'key') ?? field(innerNode, 'name'))?.text;
 
         if (key && isFunction(nestedNode))

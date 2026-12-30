@@ -209,11 +209,11 @@ export function umlCard(classNode: ClassNode, wide: Wide): UmlCard {
   );
 
   return {
-    classNode: classNode,
+    classNode,
     id: classNode.id,
     sections,
     head,
-    width: width,
+    width,
     height: head + sections.reduce((length, rows) => length + rows.length * ROW.height + ROW.sectionPad, 0),
   } as UmlCard;
 }
@@ -243,13 +243,17 @@ class UmlPlanner {
     this.wide = wide;
     this.aspect = aspect;
     this.own = new Set(umlClasses(only).map((classNode) => classNode.id));
+
     this.relations = CLASS_GRAPH.relations.filter(
       (relation) => this.own.has(relation.from) || this.own.has(relation.to),
     );
+
     this.used = new Set([...this.own, ...this.relations.flatMap((relation) => [relation.from, relation.to])]);
+
     this.cards = CLASS_GRAPH.nodes
       .filter((classNode) => this.used.has(classNode.id))
       .map((classNode) => umlCard(classNode, this.wide));
+
     this.byCard = byId(this.cards);
     this.lead = new Map(this.cards.map((card) => [card.classNode.project, card.classNode.project]));
   }
@@ -361,14 +365,17 @@ class UmlPlanner {
   ): void {
     for (const [otherModuleName, cards] of Object.entries(modules)) {
       graph.setNode(`m:${otherModuleName}`, {});
+
       const free = cards
         .filter((card) => !tied.has(card.id))
         .sort((first, second) => second.height - first.height);
+
       // Le nom du module réserve sa place : sa plus large classe compte pour lui.
       const need =
         this.wide(moduleName(otherModuleName), WEIGHT.heavy) * MODULE_NAME.size +
         MODULE_NAME.margins -
         2 * PAD;
+
       const big = cards
         .filter((card) => tied.has(card.id))
         .sort((first, second) => second.width - first.width)[0];
@@ -379,6 +386,7 @@ class UmlPlanner {
             width: card === big ? Math.max(card.width, need) : card.width,
             height: card.height,
           });
+
           graph.setParent(card.id, `m:${otherModuleName}`);
         }
 
@@ -393,8 +401,10 @@ class UmlPlanner {
       let left = Math.min(...cards.map((card) => place.get(card.id)![0])) - PAD;
       const top = Math.min(...cards.map((card) => place.get(card.id)![1])) - HEAD;
       const width = Math.max(...cards.map((card) => place.get(card.id)![0] + card.width)) + PAD - left;
+
       const more =
         this.wide(moduleName(otherModuleName), WEIGHT.heavy) * MODULE_NAME.size + MODULE_NAME.margins - width;
+
       const tight = left;
 
       if (more > 0) left -= more / 2;
@@ -404,7 +414,7 @@ class UmlPlanner {
           id: otherModuleName,
           name: projectName(otherModuleName),
         },
-        cards: cards,
+        cards,
         x: left,
         y: top,
         least: width + tight - left,
@@ -437,7 +447,7 @@ class UmlPlanner {
     graph: LayoutGraph,
   ): void {
     const cardWidth = Math.max(...free.map((card) => card.width));
-    const tall = free.reduce((still, card) => still + card.height + GAP, 0);
+    const tall = free.reduce((sum, card) => sum + card.height + GAP, 0);
 
     const columns = Math.max(
       1,
@@ -474,6 +484,7 @@ class UmlPlanner {
         string,
       ]),
     );
+
     const points = route.points.map((position): Point => [position.x, position.y]);
 
     if (this.up(relation)) points.reverse();
@@ -494,7 +505,7 @@ class UmlPlanner {
 
     return {
       link: relation,
-      points: points,
+      points,
       at: relation.status ? [route.x, route.y] : undefined,
     } as UmlLink;
   }
@@ -511,7 +522,7 @@ class UmlPlanner {
           string,
         ]),
         {
-          width: width,
+          width,
           height: width ? LINK_LABEL.height : 0,
           labelpos: 'c',
         },
@@ -628,9 +639,11 @@ function landLinks(drawing: Drawing, deltaX: number, deltaY: number, links: UmlL
   for (const link of drawing.links) {
     link.points = link.points.map(([x, y]): Point => [x + deltaX, y + deltaY]);
     if (link.at) link.at = [link.at[0] + deltaX, link.at[1] + deltaY];
+
     const length = link.points
       .slice(1)
       .map((point, index) => Math.hypot(point[0] - link.points[index][0], point[1] - link.points[index][1]));
+
     const sum = length.reduce((total, length) => total + length, 0);
 
     link.on = (ratio: number) => {
@@ -654,12 +667,12 @@ function shifted(
   boxes: UmlBox[],
   links: UmlLink[],
 ): void {
-  for (const still of subtypes) {
-    const [deltaX, deltaY] = [still.x - still.originX, still.y - still.originY];
+  for (const drawing of subtypes) {
+    const [deltaX, deltaY] = [drawing.x - drawing.originX, drawing.y - drawing.originY];
 
-    for (const [id, [x, y]] of still.place) place.set(id, [x + deltaX, y + deltaY]);
-    for (const box of still.boxes) boxes.push(Object.assign(box, { x: box.x + deltaX, y: box.y + deltaY }));
-    for (const link of still.links)
+    for (const [id, [x, y]] of drawing.place) place.set(id, [x + deltaX, y + deltaY]);
+    for (const box of drawing.boxes) boxes.push(Object.assign(box, { x: box.x + deltaX, y: box.y + deltaY }));
+    for (const link of drawing.links)
       links.push({
         ...link,
         points: link.points.map(([x, y]): Point => [x + deltaX, y + deltaY]),
@@ -738,7 +751,7 @@ export interface UmlScene {
   toScreen: (x: number, y: number) => Point;
   scale: number;
   colors: Record<string, string>;
-  tone: (still?: string) => string;
+  tone: (status?: string) => string;
   off: (x: number, y: number, width: number, height: number) => boolean;
   text: Write;
   wide: Wide;
@@ -815,7 +828,7 @@ class UmlPainter {
   private readonly toScreen: (x: number, y: number) => Point;
   private readonly scale: number;
   private readonly colors: Record<string, string>;
-  private readonly tone: (still?: string) => string;
+  private readonly tone: (status?: string) => string;
   private readonly off: (x: number, y: number, width: number, height: number) => boolean;
   private readonly text: Write;
   private readonly wide: Wide;
@@ -870,6 +883,7 @@ class UmlPainter {
       const status = box.module.status;
 
       this.pen.globalAlpha = box.on ? 1 : ALPHA.unlitBox;
+
       this.rect(
         boxX,
         boxY,
@@ -877,6 +891,7 @@ class UmlPainter {
         boxHeight,
         Math.min(BOX.radius, BOX.radius * this.scale + BOX.leastRadius),
       );
+
       this.pen.fillStyle = this.colors.bg;
       this.pen.fill();
       this.pen.globalAlpha *= ALPHA.boxTint;
@@ -888,18 +903,12 @@ class UmlPainter {
       this.pen.stroke();
 
       if (!this.tiny) {
-        this.boxTitle({ status: status, boxX: boxX, boxY: boxY, box: box, boxWidth: boxWidth });
+        this.boxTitle({ status, boxX, boxY, box, boxWidth });
       }
     }
   }
 
-  private boxTitle({
-    status: status,
-    boxX: boxX,
-    boxY: boxY,
-    box: box,
-    boxWidth: boxWidth,
-  }: BoxTitleInput): void {
+  private boxTitle({ status, boxX, boxY, box, boxWidth }: BoxTitleInput): void {
     const size = Math.max(TITLE.size * this.scale, TITLE.least);
     const prefix = status && status !== 'modifié' ? `${SIGN[status]} ` : '';
     const prefixWidth = this.wide(prefix, WEIGHT.heavy) * size;
@@ -976,9 +985,9 @@ class UmlPainter {
   }
 
   private arrowHead(point: Point, angle: number, tip: number, up: boolean): void {
-    const wing = (still: number): Point => [
-      point[0] - Math.cos(angle + still * ARROW.angle) * tip * ARROW.wing,
-      point[1] - Math.sin(angle + still * ARROW.angle) * tip * ARROW.wing,
+    const wing = (sum: number): Point => [
+      point[0] - Math.cos(angle + sum * ARROW.angle) * tip * ARROW.wing,
+      point[1] - Math.sin(angle + sum * ARROW.angle) * tip * ARROW.wing,
     ];
 
     this.pen.beginPath();
@@ -1037,24 +1046,24 @@ class UmlPainter {
 
         if (!this.tiny) {
           this.cardBody({
-            status: status,
+            status,
             alpha,
             color,
-            cardX: cardX,
-            cardY: cardY,
-            cardWidth: cardWidth,
-            card: card,
-            cardHeight: cardHeight,
+            cardX,
+            cardY,
+            cardWidth,
+            card,
+            cardHeight,
             radius: rank,
           });
         }
 
         if (card.id === this.chosen) {
           this.ring({
-            cardX: cardX,
-            cardY: cardY,
-            cardWidth: cardWidth,
-            cardHeight: cardHeight,
+            cardX,
+            cardY,
+            cardWidth,
+            cardHeight,
             radius: rank,
           });
         }
@@ -1073,18 +1082,18 @@ class UmlPainter {
   }
 
   private cardBody({
-    status: status,
+    status,
     alpha,
     color,
-    cardX: cardX,
-    cardY: cardY,
-    cardWidth: cardWidth,
-    card: card,
-    cardHeight: cardHeight,
+    cardX,
+    cardY,
+    cardWidth,
+    card,
+    cardHeight,
     radius: rank,
   }: CardBodyInput): void {
     if (status) {
-      this.headband({ alpha, color, cardX: cardX, cardY: cardY, cardWidth: cardWidth, card: card });
+      this.headband({ alpha, color, cardX, cardY, cardWidth, card });
     }
 
     this.rect(cardX, cardY, cardWidth, cardHeight, rank);
@@ -1096,8 +1105,8 @@ class UmlPainter {
     const fine = MEMBER.text * this.scale >= LEAST_READABLE;
     const size = Math.max(CARD.name * this.scale, CARD.leastName);
     const secondStereotype = STEREO(card.classNode);
-    const still = status ? `${SIGN[status]} ` : '';
-    const prefixWidth = this.wide(still, WEIGHT.heavy) * size;
+    const sign = status ? `${SIGN[status]} ` : '';
+    const prefixWidth = this.wide(sign, WEIGHT.heavy) * size;
 
     const room =
       cardWidth -
@@ -1120,7 +1129,7 @@ class UmlPainter {
         WEIGHT.regular,
         this.colors.soft,
       );
-    this.text(still, x, base, size, WEIGHT.heavy, color);
+    this.text(sign, x, base, size, WEIGHT.heavy, color);
 
     this.text(
       card.classNode.name,
@@ -1133,17 +1142,11 @@ class UmlPainter {
     );
 
     if (fine) {
-      this.sections({ cardY: cardY, card: card, cardX: cardX, cardWidth: cardWidth, alpha });
+      this.sections({ cardY, card, cardX, cardWidth, alpha });
     }
   }
 
-  private sections({
-    cardY: cardY,
-    card: card,
-    cardX: cardX,
-    cardWidth: cardWidth,
-    alpha,
-  }: SectionsInput): void {
+  private sections({ cardY, card, cardX, cardWidth, alpha }: SectionsInput): void {
     let y = cardY + card.head * this.scale;
 
     for (const rows of card.sections) {
@@ -1155,21 +1158,14 @@ class UmlPainter {
       this.pen.stroke();
 
       rows.forEach((row, index) => {
-        this.memberRow({ y, index: index, row, alpha, cardX: cardX, cardWidth: cardWidth });
+        this.memberRow({ y, index, row, alpha, cardX, cardWidth });
       });
 
       y += (rows.length * ROW.height + ROW.sectionPad) * this.scale;
     }
   }
 
-  private memberRow({
-    y,
-    index: index,
-    row,
-    alpha,
-    cardX: cardX,
-    cardWidth: cardWidth,
-  }: MemberRowInput): void {
+  private memberRow({ y, index, row, alpha, cardX, cardWidth }: MemberRowInput): void {
     const by = y + (ROW.top + index * ROW.height) * this.scale;
 
     if (row.status) {
@@ -1215,6 +1211,7 @@ class UmlPainter {
 
   private alarm(centerX: number, cardWidth: number, centerY: number): void {
     const radius = Math.max(ALARM.leastRadius, ALARM.radius * this.scale);
+
     const [alarmX, alarmY] = [
       centerX + cardWidth - radius - ALARM.gap * this.scale,
       centerY + radius + ALARM.gap * this.scale,
@@ -1225,6 +1222,7 @@ class UmlPainter {
     this.pen.fillStyle = this.colors.ink;
     this.pen.fill();
     this.pen.textAlign = 'center';
+
     this.text(
       '!',
       alarmX,
@@ -1233,17 +1231,11 @@ class UmlPainter {
       WEIGHT.heavy,
       this.colors.bg,
     );
+
     this.pen.textAlign = 'left';
   }
 
-  private headband({
-    alpha,
-    color,
-    cardX: cardX,
-    cardY: cardY,
-    cardWidth: cardWidth,
-    card: card,
-  }: HeadbandInput): void {
+  private headband({ alpha, color, cardX, cardY, cardWidth, card }: HeadbandInput): void {
     this.pen.save();
     this.pen.clip();
     this.pen.globalAlpha = alpha * CARD.tint;
@@ -1253,13 +1245,7 @@ class UmlPainter {
     this.pen.globalAlpha = alpha;
   }
 
-  private ring({
-    cardX: cardX,
-    cardY: cardY,
-    cardWidth: cardWidth,
-    cardHeight: cardHeight,
-    radius: rank,
-  }: RingInput): void {
+  private ring({ cardX, cardY, cardWidth, cardHeight, radius: rank }: RingInput): void {
     this.rect(
       cardX - RING.gap,
       cardY - RING.gap,
@@ -1267,6 +1253,7 @@ class UmlPainter {
       cardHeight + 2 * RING.gap,
       rank + RING.radius,
     );
+
     this.pen.strokeStyle = this.colors.ink;
     this.pen.lineWidth = 3;
     this.pen.stroke();
@@ -1319,7 +1306,7 @@ class UmlPainter {
       }
   }
 
-  private seen(still?: string): boolean {
-    return !still || this.shown.has(still);
+  private seen(status?: string): boolean {
+    return !status || this.shown.has(status);
   }
 }

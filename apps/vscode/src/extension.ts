@@ -154,9 +154,9 @@ async function send(request: Request, remarks: Remark[], sha?: string) {
     throw new Error('Cette analyse ne vient pas d’une pull request.');
   const { accessToken } = await vscode.authentication.getSession('github', ['repo'], { createIfNone: true });
 
-  const call = (path: string, initial: RequestInit = {}) =>
+  const call = (path: string, requestOptions: RequestInit = {}) =>
     fetch(GITHUB_API + path, {
-      ...initial,
+      ...requestOptions,
       headers: gitHubHeaders(accessToken),
     });
 
@@ -282,6 +282,7 @@ const commands: Record<string, (root: string) => Promise<void>> = {
 
     if (!text) return;
     const name = PULL_REQUEST_NUMBER.exec(text)?.[1];
+
     const target =
       name && otherFolder.gitHub ? { repo: otherFolder.gitHub, number: Number(name) } : parseTarget(text);
 

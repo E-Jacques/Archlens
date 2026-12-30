@@ -138,13 +138,12 @@ class RouteReader {
 
         if (properties?.fileRoute)
           this.made.push({
-            file: file,
+            file,
             name,
             id: this.index.evaluate(properties.fileRoute.string, file).value,
-            properties: properties,
+            properties,
           });
-        else if (properties?.getParentRoute)
-          this.made.push({ file: file, name, id: '', properties: properties });
+        else if (properties?.getParentRoute) this.made.push({ file, name, id: '', properties });
       }
 
     const nested = new Set(
@@ -190,6 +189,7 @@ class RouteReader {
         : this.made.some((otherMade) => this.parentOf(otherMade) === made)
     )
       return;
+
     const twin = this.made.find(
       (otherMade) =>
         otherMade !== made && otherMade.id === made.id && otherMade.file.project === made.file.project,
@@ -209,6 +209,7 @@ class RouteReader {
     const argument = made.properties.component;
 
     if (!argument) return;
+
     // Écrit sur place, `component: () => <Page />` ne fait que nommer l'écran.
     const view =
       this.viewOf(argument.text.replace(ARROW_START, ''), made.file) ?? this.viewOf(argument.text, made.file);
@@ -269,6 +270,7 @@ class RouteReader {
 
   private callableOf(argument: Argument | undefined, file: FileFacts): Target | undefined {
     if (!argument) return undefined;
+
     const target = this.resolver.reference(argument.text.replace(CALL_ARGUMENTS, ''), {
       file,
       callable: file.top,
@@ -343,6 +345,7 @@ class RouteReader {
 
     const text =
       (properties.element ?? properties.Component ?? properties.component ?? properties.lazy)?.text ?? '';
+
     const far = properties.lazy && this.farFile(properties.lazy.text, file);
     const to = REDIRECT_ELEMENT.exec(text)?.[2];
 

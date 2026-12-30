@@ -11,7 +11,7 @@ import type {
   TypeMetrics,
   ProjectLink,
 } from '../model.ts';
-import { extract, isSource, isTest, langOf } from '../extract/index.ts';
+import { extract, isSource, isTest, languageOf } from '../extract/index.ts';
 import { detectArchitecture } from '../patterns/architecture.ts';
 import { detectPatterns } from '../patterns/detect.ts';
 import { UserError, type SourceTree } from '../source/tree.ts';
@@ -159,15 +159,17 @@ function addImports(
 
       if (type) add(index.byPath.get(type.file), type.project);
     } else {
-      const segment = imported.source.split('::');
-      const extension = index.projects.find(
-        (project) => project.build === 'cargo' && project.name.replace(DASHES, '_') === segment[0],
+      const segments = imported.source.split('::');
+
+      const crate = index.projects.find(
+        (project) => project.build === 'cargo' && project.name.replace(DASHES, '_') === segments[0],
       );
-      const project = segment[0] === 'crate' ? file.project : extension?.id;
+
+      const project = segments[0] === 'crate' ? file.project : crate?.id;
 
       if (project === undefined) continue;
       // Module le plus précis : crate::a::b::f → a::b, sinon a.
-      const path = [...segment.slice(1), imported.name];
+      const path = [...segments.slice(1), imported.name];
       let to: FileFacts | undefined;
 
       for (let count = path.length; count > 0 && !to; count--)
@@ -177,7 +179,7 @@ function addImports(
             file.lang === 'rust' &&
             file.module === path.slice(0, count).join('::'),
         );
-      if (to || extension) add(to, project);
+      if (to || crate) add(to, project);
     }
   }
 }
@@ -273,7 +275,7 @@ function moduleReferences(workspace: Workspace, edges: ReturnType<typeof fileEdg
   };
 
   for (const reference of map.values()) {
-    setStatus({ reference: reference, structural, byId, reachable, tooling });
+    setStatus({ reference, structural, byId, reachable, tooling });
   }
 
   return [...map.values()].sort(
@@ -289,7 +291,7 @@ interface SetStatusInput {
   tooling: (declaration: ModuleReference['declared'][number]) => boolean;
 }
 
-function setStatus({ reference: reference, structural, byId, reachable, tooling }: SetStatusInput): void {
+function setStatus({ reference, structural, byId, reachable, tooling }: SetStatusInput): void {
   const real = reference.declared.filter((declaration) => !structural(declaration));
   const from = byId.get(reference.from)!;
 
@@ -369,7 +371,7 @@ export function checkBoundaries(
       });
 
     for (const constraint of mine) {
-      checkConstraint({ constraint: constraint, target: otherProject, out, origin: project, used, byId });
+      checkConstraint({ constraint, target: otherProject, out, origin: project, used, byId });
     }
   }
 
@@ -386,7 +388,7 @@ interface CheckConstraintInput {
 }
 
 function checkConstraint({
-  constraint: constraint,
+  constraint,
   target: project,
   out,
   origin: otherProject,
@@ -425,7 +427,7 @@ export async function analyze(tree: SourceTree, options: AnalyzeOptions = {}): P
   const warnings: string[] = [];
   const all = tree.list().filter((file) => !options.exclude?.some((pattern) => pattern.test(file)));
   const workspace = detectWorkspace(tree, all, warnings);
-  const files = await readFiles({ all, options: options, tree, warnings, workspace: workspace });
+  const files = await readFiles({ all, options, tree, warnings, workspace });
 
   const index = new Index(files, workspace);
   const typeEdges = index.typeEdges();
@@ -460,7 +462,7 @@ export async function analyze(tree: SourceTree, options: AnalyzeOptions = {}): P
     interfaces,
     links,
     boundaryViolations: checkBoundaries(workspace.projects, references, workspace.constraints),
-    moduleCycles: packageGraph({ modules, workspace: workspace, files, fileEdges: edges, moduleEdges })(),
+    moduleCycles: packageGraph({ modules, workspace, files, fileEdges: edges, moduleEdges })(),
     // Une page qui appelle le serveur qui la livre n'est pas un cycle : elle ne dépend pas de son code.
     projectCycles: cycles(projectIds, cyclicLinks(links, references)),
     patterns: [...detectArchitecture(index, edges, interfaces, links), ...detectPatterns(index, typeEdges)],
@@ -478,13 +480,7 @@ interface ReadFilesInput {
   workspace: Workspace;
 }
 
-async function readFiles({
-  all,
-  options: options,
-  tree,
-  warnings,
-  workspace: workspace,
-}: ReadFilesInput): Promise<FileFacts[]> {
+async function readFiles({ all, options, tree, warnings, workspace }: ReadFilesInput): Promise<FileFacts[]> {
   const sources = all.filter((file) => isSource(file) && (options.includeTests || !isTest(file)));
 
   options.onProgress?.(`${tree.label} : ${sources.length} fichiers source`);
@@ -550,7 +546,7 @@ interface PackageGraphInput {
 
 function packageGraph({
   modules,
-  workspace: workspace,
+  workspace,
   files,
   fileEdges: edges,
   moduleEdges,
@@ -562,9 +558,11 @@ function packageGraph({
     second.startsWith(first + '::');
 
   const nameOf = new Map(modules.map((module) => [module.id, module]));
+
   const rust = new Set(
     workspace.projects.filter((project) => project.build === 'cargo').map((project) => project.id),
   );
+
   // Les fichiers posés à la source d'un module servent d'entrée (ils appellent tout) et de socle (tout les appelle) : pris ensemble, ils feraient un cycle à eux seuls.
   const node = (file: FileFacts) => (isTop(file) ? file.path : `${file.project}::${file.module}`);
   const ofFile = new Map(files.filter(isTop).map((file) => [file.path, `${file.project}::${file.module}`]));
@@ -625,7 +623,7 @@ async function extractAll(
     project.files++;
     project.lines += file.lines;
     project.types += file.types.length;
-    const language = langOf(path)!;
+    const language = languageOf(path)!;
 
     if (!project.langs.includes(language)) project.langs.push(language);
     files.push(file);
@@ -699,7 +697,7 @@ function moduleGraph(
   }
 
   const modules = [...otherModules.values()]
-    .map(({ absolute: absolute, ...module }) => ({
+    .map(({ absolute, ...module }) => ({
       ...module,
       instability:
         module.afferent + module.efferent ? module.efferent / (module.afferent + module.efferent) : 0,

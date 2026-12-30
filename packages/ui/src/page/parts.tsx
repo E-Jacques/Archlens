@@ -24,7 +24,7 @@ const INLINE_CODE = /(`[^`]+`)/;
 
 export const TONES = TONE;
 export const SIGNS = SIGN;
-export type Kids = ComponentChildren;
+export type Children = ComponentChildren;
 
 export const Severity = ({ of, big }: { of: string; big?: boolean }) => (
   <p class={`grav ${SEVERITIES.indexOf(of) > 2 ? 'soft' : 'mal'}`}>
@@ -32,7 +32,7 @@ export const Severity = ({ of, big }: { of: string; big?: boolean }) => (
     {capital(of)}
   </p>
 );
-export const Link = ({ onClick, children }: { onClick: () => void; children: Kids }) => (
+export const Link = ({ onClick, children }: { onClick: () => void; children: Children }) => (
   <button class="lienb" onClick={onClick}>
     {children}
   </button>
@@ -51,17 +51,17 @@ export const Sign = ({ of }: { of: string }) => (
     {SIGNS[of]}
   </b>
 );
-export const Tag = ({ bad, children }: { bad?: boolean; children: Kids }) => (
+export const Tag = ({ bad, children }: { bad?: boolean; children: Children }) => (
   <span class={`etiq${bad ? ' pb' : ''}`}>{children}</span>
 );
-export const Page = ({ title, lead, children }: { title: string; lead: Kids; children?: Kids }) => (
+export const Page = ({ title, lead, children }: { title: string; lead: Children; children?: Children }) => (
   <div class="page">
     <h1>{title}</h1>
     <p class="lead">{lead}</p>
     {children}
   </div>
 );
-export const Part = ({ title, children }: { title: string; children: Kids }) => (
+export const Part = ({ title, children }: { title: string; children: Children }) => (
   <section class="part">
     <h3>{title}</h3>
     {children}
@@ -160,7 +160,7 @@ export function Some<T>({
 }: {
   of: T[];
   max: number;
-  children: (item: T, index: number) => Kids;
+  children: (item: T, index: number) => Children;
 }) {
   const [all, setAll] = useState(false);
 
@@ -199,7 +199,7 @@ export type { DiagramResult } from './diagram.ts';
 const draw = diagram;
 
 /** Un diagramme Mermaid. Il se redessine quand la source ou le thème change. */
-export function Diagram({ source: source, ...options }: { source: string } & DiagramOptions) {
+export function Diagram({ source, ...options }: { source: string } & DiagramOptions) {
   const at = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -238,8 +238,8 @@ export type { Pad };
 interface MapScreenProps {
   id: string;
   draw: (pad: Pad) => Surface;
-  top: Kids;
-  panel: Kids;
+  top: Children;
+  panel: Children;
   panelClass?: string;
   label?: string;
   at?: Stage;
@@ -341,7 +341,7 @@ interface ModalProps {
   class: string;
   label: string;
   onClose: () => void;
-  children: Kids;
+  children: Children;
 }
 
 /** Une boîte de dialogue ouverte tant que le composant est là. */

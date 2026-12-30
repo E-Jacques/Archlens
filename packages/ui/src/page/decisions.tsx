@@ -189,11 +189,13 @@ function Block({ value: score }: { value: number }) {
 
 export function Decisions({ focus }: { focus?: string }) {
   const [name, setName] = useState('');
+
   const draft = load(
     focus === FREE ? undefined : (list.find((finding) => finding.decision!.question === focus) ?? list[0]),
   );
+
   const free = draft.q === FREE;
-  const { winner: winner, say } = conclude(draft);
+  const { winner, say } = conclude(draft);
 
   const change = (callable: () => void) => {
     callable();
@@ -234,7 +236,7 @@ export function Decisions({ focus }: { focus?: string }) {
   );
 }
 
-function QuestionChoice({ questions, draft: draft }: { questions: string[]; draft: Draft }) {
+function QuestionChoice({ questions, draft }: { questions: string[]; draft: Draft }) {
   return questions.length > 1 ? (
     <div class="choix-question">
       <label for="question">Question</label>
@@ -256,7 +258,7 @@ interface QuestionTitleProps {
   say: string;
 }
 
-function QuestionTitle({ free, draft: draft, change, say }: QuestionTitleProps) {
+function QuestionTitle({ free, draft, change, say }: QuestionTitleProps) {
   return (
     <div class="entre">
       <div class="grow">
@@ -293,7 +295,7 @@ interface ResultsProps {
   free: boolean;
 }
 
-function Results({ draft: draft, winner: winner, change, free }: ResultsProps) {
+function Results({ draft, winner, change, free }: ResultsProps) {
   return (
     <section class="resultat" aria-label="Résultat">
       {draft.options.map((option, index) => {
@@ -326,15 +328,7 @@ interface OptionResultProps {
   free: boolean;
 }
 
-function OptionResult({
-  index: index,
-  winner: winner,
-  score: score,
-  option: option,
-  change,
-  draft: draft,
-  free,
-}: OptionResultProps) {
+function OptionResult({ index, winner, score, option, change, draft, free }: OptionResultProps) {
   return (
     <div class={`bloc${index === winner ? ' gagne' : ''}`}>
       <b class="note">
@@ -369,7 +363,7 @@ function OptionResult({
   );
 }
 
-function Pros({ option: option }: { option: Option }) {
+function Pros({ option }: { option: Option }) {
   return option.pros.length + option.cons.length ? (
     <ul class="pour">
       {option.pros.map((pro) => (
@@ -396,7 +390,7 @@ interface CriteriaProps {
   add: () => void;
 }
 
-function Criteria({ draft: draft, change, name, setName, add }: CriteriaProps) {
+function Criteria({ draft, change, name, setName, add }: CriteriaProps) {
   return (
     <section class="pan criteres">
       <h2>Critères</h2>
@@ -430,13 +424,7 @@ interface CriterionRowProps {
   criterionIndex: number;
 }
 
-function CriterionRow({
-  criterion: criterion,
-  heavy,
-  draft: draft,
-  change,
-  criterionIndex: criterionIndex,
-}: CriterionRowProps) {
+function CriterionRow({ criterion, heavy, draft, change, criterionIndex }: CriterionRowProps) {
   return (
     <div class="critere">
       <Weight criterion={criterion} heavy={heavy} />
@@ -457,7 +445,7 @@ function CriterionRow({
 }
 
 function Weight({
-  criterion: criterion,
+  criterion,
   heavy,
 }: {
   criterion: { name: string; weight: number };
@@ -495,7 +483,7 @@ interface ScoreRowProps {
   change: (callable: () => void) => void;
 }
 
-function ScoreRow({ option: option, criterion: criterion, value: score, change }: ScoreRowProps) {
+function ScoreRow({ option, criterion, value: score, change }: ScoreRowProps) {
   return (
     <div class="note-ligne">
       <span class="soft">{option.name}</span>
@@ -552,7 +540,7 @@ function NewCriterion({
   );
 }
 
-function Context({ draft: draft, change }: { draft: Draft; change: (callable: () => void) => void }) {
+function Context({ draft, change }: { draft: Draft; change: (callable: () => void) => void }) {
   return (
     <section class="pan">
       <label class="gras" for="contexte">

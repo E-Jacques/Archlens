@@ -8,7 +8,7 @@ import { packagesOf, typesOf } from './classes.ts';
 import { VIEW } from './data.ts';
 import { code } from './map.ts';
 import { sourceOf } from './modules.tsx';
-import { Diagram, Page, type DiagramResult, type Kids } from './parts.tsx';
+import { Diagram, Page, type DiagramResult, type Children } from './parts.tsx';
 import { ui } from './state.ts';
 
 const TYPING_DELAY = 400;
@@ -88,7 +88,7 @@ function copySvg(svg: SVGSVGElement): void {
 }
 
 /** Un fichier déposé sur l'atelier s'importe. */
-function DropZone({ take, children }: { take: (file?: File) => Promise<void>; children: Kids }) {
+function DropZone({ take, children }: { take: (file?: File) => Promise<void>; children: Children }) {
   const [over, setOver] = useState(false);
 
   return (
@@ -253,7 +253,7 @@ interface ResultProps {
   setResult: (value: DiagramResult) => void;
 }
 
-function Result({ svg, result, copySvg, text, blank, error, source: source, setResult }: ResultProps) {
+function Result({ svg, result, copySvg, text, blank, error, source, setResult }: ResultProps) {
   return (
     <section class="pan">
       <div class="entre">

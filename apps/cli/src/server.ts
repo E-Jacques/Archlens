@@ -272,7 +272,7 @@ class LocalServer {
       view = inspection.view;
     }
 
-    this.remember(id, { request: request, stamp, view });
+    this.remember(id, { request, stamp, view });
 
     return id;
   }
@@ -416,6 +416,7 @@ class LocalServer {
       remarks: Remark[];
       sha?: string;
     };
+
     const request = parseRequest(sent.request);
 
     if (request.kind !== 'distant' || !request.number || !Array.isArray(sent.remarks) || !sent.remarks.length)
@@ -467,6 +468,7 @@ class LocalServer {
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     });
+
     if (otherResponse.body)
       await pipeline(
         Readable.fromWeb(otherResponse.body as import('node:stream/web').ReadableStream),
@@ -526,7 +528,7 @@ async function body(request: IncomingMessage, max = 100_000): Promise<string> {
 }
 
 /** Ne garde que les champs attendus : la demande sert aussi de clé de cache. */
-function parseRequest(x: any): Request {
+function parseRequest(payload: any): Request {
   const reference = (error: unknown) => {
     if (typeof error !== 'string' || !error || error.length > MAX_REQUEST_LENGTH)
       throw new UserError('Demande incomplète.');
@@ -534,16 +536,19 @@ function parseRequest(x: any): Request {
     return error;
   };
 
-  if (x?.kind === 'depot') return x.ref ? { kind: 'depot', ref: reference(x.ref) } : { kind: 'depot' };
-  if (x?.kind === 'branche')
-    return x.head
-      ? { kind: 'branche', base: reference(x.base), head: reference(x.head) }
-      : { kind: 'branche', base: reference(x.base) };
+  if (payload?.kind === 'depot')
+    return payload.ref ? { kind: 'depot', ref: reference(payload.ref) } : { kind: 'depot' };
+  if (payload?.kind === 'branche')
+    return payload.head
+      ? { kind: 'branche', base: reference(payload.base), head: reference(payload.head) }
+      : { kind: 'branche', base: reference(payload.base) };
   if (
-    x?.kind === 'distant' &&
-    REPOSITORY_NAME.test(x.repo) &&
-    (x.number === undefined || (Number.isInteger(x.number) && x.number > 0))
+    payload?.kind === 'distant' &&
+    REPOSITORY_NAME.test(payload.repo) &&
+    (payload.number === undefined || (Number.isInteger(payload.number) && payload.number > 0))
   )
-    return x.number ? { kind: 'distant', repo: x.repo, number: x.number } : { kind: 'distant', repo: x.repo };
+    return payload.number
+      ? { kind: 'distant', repo: payload.repo, number: payload.number }
+      : { kind: 'distant', repo: payload.repo };
   throw new UserError('Demande inconnue.');
 }

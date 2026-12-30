@@ -35,7 +35,7 @@ import {
 const MAX_CALLEE = 60;
 /** `async` se lit au début de la fonction. */
 const SIGNATURE_START = 160;
-const MAX_INIT_TEXT = 6000;
+const MAX_INITIALIZER_TEXT = 6000;
 const MAX_CONSTANT_TEXT = 40_000;
 
 const OPTIONAL_CHAINING = /\?\./g;
@@ -309,7 +309,7 @@ function visitCall(node: SyntaxNode, callable: Callable): void {
   );
 
   callable.calls.push(...handed(node, name));
-  loopOverCall({ member, name, argumentList: otherArgumentList, callable: callable, receiver: receiver });
+  loopOverCall({ member, name, argumentList: otherArgumentList, callable, receiver });
 }
 
 function visitVariable(node: SyntaxNode, callable: Callable): void {
@@ -324,6 +324,7 @@ function visitVariable(node: SyntaxNode, callable: Callable): void {
     for (const node of children(value)) {
       const otherNode =
         node.type === 'method_definition' ? node : node.type === 'pair' ? field(node, 'value') : null;
+
       const key =
         otherNode && field(node, node.type === 'pair' ? 'key' : 'name')?.text.replace(OUTER_QUOTES, '');
 
@@ -340,20 +341,14 @@ interface LoopOverCallInput {
   receiver: string | undefined;
 }
 
-function loopOverCall({
-  member,
-  name,
-  argumentList: argumentList,
-  callable: callable,
-  receiver: receiver,
-}: LoopOverCallInput): void {
+function loopOverCall({ member, name, argumentList, callable, receiver }: LoopOverCallInput): void {
   if (member && LOOP_CALLS.has(name))
     for (const node of argumentList)
       if (isFunctionNode(node)) {
         const otherNode = field(node, 'parameters') ?? field(node, 'parameter');
         const variables = otherNode ? identifiersIn(otherNode) : [];
 
-        callable.loops.push({ over: receiver!, variables: variables });
+        callable.loops.push({ over: receiver!, variables });
         callable.flows.push(eachFlow(node, receiver!, variables));
       } else if (node === argumentList[0] && REFERENCE_NODE.test(node.type))
         callable.flows.push(eachFlow(node, receiver!, []));
@@ -378,18 +373,23 @@ function decorator(node: SyntaxNode): Annotation {
   if (otherNode?.type !== 'call_expression')
     return annotation(otherNode?.text.split('.').pop() ?? '', compact(node));
   const argumentList = children(field(otherNode, 'arguments')).map(readArgument);
-  const props = argumentList[0]?.properties ?? dictionary<Argument>();
+  const properties = argumentList[0]?.properties ?? dictionary<Argument>();
 
   // Le gabarit écrit sur place se lit en entier.
   const html =
-    props.template &&
+    properties.template &&
     children(children(field(otherNode, 'arguments'))[0])
       .map((node) => field(node, 'key')?.text === 'template' && field(node, 'value'))
       .find((value) => value);
 
-  if (html) props.template = { ...props.template, text: html.text.slice(1, -1) };
+  if (html) properties.template = { ...properties.template, text: html.text.slice(1, -1) };
 
-  return annotation(field(otherNode, 'function')!.text.split('.').pop()!, compact(node), argumentList, props);
+  return annotation(
+    field(otherNode, 'function')!.text.split('.').pop()!,
+    compact(node),
+    argumentList,
+    properties,
+  );
 }
 
 const typeText = (node: SyntaxNode | null) => (node ? compact(node).replace(TYPE_COLON, '') : '');
@@ -448,9 +448,9 @@ function typeParameters(node: SyntaxNode): Record<string, string> {
 }
 
 function members(type: TypeDeclaration, body: SyntaxNode | null, abstractMembers: boolean): void {
-  const initial = body ? emptyCallable('<init>', 'constructor', body) : null;
+  const constructorCallable = body ? emptyCallable('<init>', 'constructor', body) : null;
 
-  if (initial) initial.visibility = 'private';
+  if (constructorCallable) constructorCallable.visibility = 'private';
   let pending: Annotation[] = [];
 
   for (const node of children(body)) {
@@ -467,14 +467,15 @@ function members(type: TypeDeclaration, body: SyntaxNode | null, abstractMembers
     readMember({
       member: node,
       name,
-      type: type,
-      annotations: annotations,
+      type,
+      annotations,
       abstractMembers,
-      initializer: initial,
+      initializer: constructorCallable,
     });
   }
 
-  if (initial && (initial.calls.length || initial.references.length)) type.methods.push(initial);
+  if (constructorCallable && (constructorCallable.calls.length || constructorCallable.references.length))
+    type.methods.push(constructorCallable);
 }
 
 interface ReadMemberInput {
@@ -493,16 +494,11 @@ function readMember(input: ReadMemberInput): void {
   else if (type === 'public_field_definition' || type === 'property_signature') readField(input);
 }
 
-function readMethod({
-  member: node,
-  name,
-  type: type,
-  annotations: annotations,
-  abstractMembers,
-}: ReadMemberInput): void {
-  const constructors = name === 'constructor';
+function readMethod({ member: node, name, type, annotations, abstractMembers }: ReadMemberInput): void {
+  const isConstructor = name === 'constructor';
+
   const callable = fill(
-    emptyCallable(constructors ? type.name : name, constructors ? 'constructor' : 'method', node),
+    emptyCallable(isConstructor ? type.name : name, isConstructor ? 'constructor' : 'method', node),
     node,
   );
 
@@ -513,7 +509,7 @@ function readMethod({
   if (node.type === 'method_signature' && !abstractMembers) return;
   callable.isAbstract = node.type !== 'method_definition';
   type.methods.push(callable);
-  if (constructors)
+  if (isConstructor)
     for (const otherNode of children(field(node, 'parameters')))
       if (
         children(otherNode).some((node) => node.type === 'accessibility_modifier') ||
@@ -531,9 +527,9 @@ function readField({
   member: node,
   name,
   type: otherType,
-  annotations: annotations,
+  annotations,
   abstractMembers,
-  initializer: initial,
+  initializer: constructorCallable,
 }: ReadMemberInput): void {
   const value = field(node, 'value');
   const typeName = typeText(field(node, 'type'));
@@ -567,13 +563,13 @@ function readField({
       visibility: visibilityOf(node),
       isStatic: has(node, 'static'),
       readonly: has(node, 'readonly'),
-      annotations: annotations,
+      annotations,
       value: value ? string(value) : undefined,
-      initializer: value ? compact(value, MAX_INIT_TEXT) : undefined,
+      initializer: value ? compact(value, MAX_INITIALIZER_TEXT) : undefined,
     }),
   );
 
-  if (value && initial) collect(value, initial, hooks);
+  if (value && constructorCallable) collect(value, constructorCallable, hooks);
 }
 
 export function extractTypeScript(path: string, root: SyntaxNode): FileFacts {
@@ -619,10 +615,10 @@ class TypeScriptFile {
     if (source !== undefined) {
       const clause = children(node).find((node) => node.type === 'export_clause');
 
-      if (!clause) this.file.reexports.push({ source: source, name: '*', local: '*' });
+      if (!clause) this.file.reexports.push({ source, name: '*', local: '*' });
       for (const node of children(clause))
         this.file.reexports.push({
-          source: source,
+          source,
           name: field(node, 'name')!.text,
           local: (field(node, 'alias') ?? field(node, 'name'))!.text,
         });
@@ -645,6 +641,7 @@ class TypeScriptFile {
         const name = field(otherNode, 'name')!.text;
 
         this.exportedNames.add(name);
+
         this.file.reexports.push({
           source: '',
           name,
@@ -658,17 +655,16 @@ class TypeScriptFile {
     const source = field(node, 'source')?.text.slice(1, -1) ?? '';
     const clause = children(node).find((node) => node.type === 'import_clause');
 
-    if (!clause) this.file.imports.push({ source: source, name: '', local: '' });
+    if (!clause) this.file.imports.push({ source, name: '', local: '' });
 
     for (const node of children(clause)) {
-      if (node.type === 'identifier')
-        this.file.imports.push({ source: source, name: 'default', local: node.text });
+      if (node.type === 'identifier') this.file.imports.push({ source, name: 'default', local: node.text });
       else if (node.type === 'namespace_import')
-        this.file.imports.push({ source: source, name: '*', local: children(node)[0].text });
+        this.file.imports.push({ source, name: '*', local: children(node)[0].text });
       else
         for (const otherNode of children(node))
           this.file.imports.push({
-            source: source,
+            source,
             name: field(otherNode, 'name')!.text,
             local: (field(otherNode, 'alias') ?? field(otherNode, 'name'))!.text,
           });
@@ -873,9 +869,11 @@ class TypeScriptFile {
     type.isAbstract = true;
     type.isExported = exported;
     type.typeParameters = typeParameters(node);
+
     type.extends = children(children(node).find((node) => node.type === 'extends_type_clause')).map((node) =>
       compact(node),
     );
+
     members(type, field(node, 'body'), true);
     this.file.types.push(type);
 
@@ -906,12 +904,12 @@ class TypeScriptFile {
     if (text) this.file.constants[name] = text;
 
     // const TOPICS = { created: 'orders.created' } : chaque entrée devient une constante qualifiée.
-    const addProps = (argument: Argument, prefix: string) => {
+    const addProperties = (argument: Argument, prefix: string) => {
       for (const [key, otherArgument] of Object.entries(argument.properties ?? {})) {
         const text = otherArgument.string ?? otherArgument.gives;
 
         if (text) this.file.constants[`${prefix}.${key}`] = text;
-        if (otherArgument.properties) addProps(otherArgument, `${prefix}.${key}`);
+        if (otherArgument.properties) addProperties(otherArgument, `${prefix}.${key}`);
       }
     };
 
@@ -926,9 +924,9 @@ class TypeScriptFile {
         value: readArgument(otherNode),
         line: line(node),
       };
-    if (otherNode?.type === 'object') addProps(readArgument(otherNode), name);
+    if (otherNode?.type === 'object') addProperties(readArgument(otherNode), name);
     if (otherNode?.type === 'call_expression' && field(otherNode, 'function')?.text === 'Object.freeze')
-      addProps(readArgument(children(field(otherNode, 'arguments'))[0]), name);
+      addProperties(readArgument(children(field(otherNode, 'arguments'))[0]), name);
     const typeName = typeText(field(node, 'type'));
 
     this.file.statics.push(

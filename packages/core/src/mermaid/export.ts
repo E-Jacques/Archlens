@@ -73,7 +73,7 @@ const CLASSES = [
   'classDef externe fill:#eef0f3,stroke:#8c959f,color:#424a53,stroke-dasharray:3 3',
 ].map((label) => '  ' + label);
 
-const LANG_LABEL: Record<string, string> = { typescript: 'TS', java: 'Java', rust: 'Rust' };
+const LANGUAGE_LABEL: Record<string, string> = { typescript: 'TS', java: 'Java', rust: 'Rust' };
 
 const BUILD_LABEL: Record<string, string> = {
   maven: 'Maven',
@@ -182,16 +182,16 @@ class ModulesMap {
           }
 
           // Un demi-lien n'est nouveau (ou retiré) que si aucun autre échange ne l'empruntait.
-          const half = (side: 'from' | 'to', targets: string) => {
-            if (this.channels.get(link.channel!)!.has(targets)) return;
-            this.channels.get(link.channel!)!.add(targets);
+          const half = (side: 'from' | 'to', type: string) => {
+            if (this.channels.get(link.channel!)!.has(type)) return;
+            this.channels.get(link.channel!)!.add(type);
 
             const other =
               this.review &&
               (mark === 'ajoute' ? this.review.base.links : mark === 'retire' ? this.review.head.links : []);
 
             this.lines.push({
-              text: targets,
+              text: type,
               mark: other?.some(
                 (otherLink) => otherLink.channel === link.channel && otherLink[side] === link[side],
               )
@@ -207,7 +207,7 @@ class ModulesMap {
   }
 
   private writeLinks(): void {
-    for (const { link: link, labels, mark } of this.pairs.values()) {
+    for (const { link, labels, mark } of this.pairs.values()) {
       const [first, second] = [this.ids.get(`p:${link.from}`), this.ids.get(`p:${link.to}`)];
       const otherLabels = [...labels];
 
@@ -278,7 +278,7 @@ class ModulesMap {
     const name = this.ids.get(`p:${project.id}`, project.name);
 
     this.out.push(
-      `${pad}${name}["${escaped(project.name)}<br/>${[project.langs.map((language) => LANG_LABEL[language] ?? language).join('/') || BUILD_LABEL[project.build], project.types ? `${project.types} type${project.types > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}"]`,
+      `${pad}${name}["${escaped(project.name)}<br/>${[project.langs.map((language) => LANGUAGE_LABEL[language] ?? language).join('/') || BUILD_LABEL[project.build], project.types ? `${project.types} type${project.types > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}"]`,
     );
 
     if (this.addedP.has(project.id)) this.classLines.push(`  class ${name} ajoute`);
@@ -306,6 +306,7 @@ class ModulesMap {
     this.out.push(
       `${pad}subgraph ${this.ids.get(`g:${id}`, 'g ' + project.name)}["${escaped(project.name)}"]`,
     );
+
     if (this.shown.includes(project)) this.declareModule(id, pad + '  ');
     inner.forEach((project) => this.visit(project.id, pad + '  '));
     this.out.push(`${pad}end`);
@@ -313,8 +314,8 @@ class ModulesMap {
 
   private push(link: ProjectLink, mark?: 'ajoute' | 'retire'): void {
     const key = `${link.kind}|${link.from}|${link.to}|${mark ?? ''}`;
-    const pair =
-      this.pairs.get(key) ?? this.pairs.set(key, { link: link, labels: new Set(), mark }).get(key)!;
+
+    const pair = this.pairs.get(key) ?? this.pairs.set(key, { link, labels: new Set(), mark }).get(key)!;
 
     if (link.kind !== 'library') pair.labels.add(link.label);
   }
@@ -359,9 +360,9 @@ export function packagesMap(snapshot: Snapshot, project: string, targets?: Targe
 
 const generic = (text: string) => {
   // Mermaid note les génériques ~T~ et ne gère pas bien l'imbrication avec virgules.
-  const targets = text.replace(BRACES, ' ').replace(BLANKS, ' ').replace(RUST_TYPE_NOISE, '').trim();
+  const type = text.replace(BRACES, ' ').replace(BLANKS, ' ').replace(RUST_TYPE_NOISE, '').trim();
 
-  return targets
+  return type
     .replace(LESS_THAN, '~')
     .replace(GREATER_THAN, '~')
     .replace(DOUBLE_QUOTES, "'")
@@ -390,15 +391,15 @@ export function classDiagram(
       : types;
 
   const ids = new Ids();
-  const set = new Set(list.map((targets) => targets.id));
+  const set = new Set(list.map((type) => type.id));
   const out = ['classDiagram', '  direction LR'];
 
   if (types.length > list.length)
     out.push(`  %% ${types.length - list.length} type(s) masqué(s) : seuls les plus connectés sont affichés`);
   const maxMembers = options.members ?? MAX_MEMBERS;
 
-  for (const targets of list) {
-    pushClass({ ids, type: targets, options: options, maxMembers: maxMembers, out });
+  for (const type of list) {
+    pushClass({ ids, type, options, maxMembers, out });
   }
 
   const ARROW = { extends: '--|>', implements: '..|>', holds: '-->', creates: '..>', uses: '..>' };
@@ -421,30 +422,24 @@ interface PushClassInput {
   out: string[];
 }
 
-function pushClass({
-  ids,
-  type: targets,
-  options: options,
-  maxMembers: maxMembers,
-  out,
-}: PushClassInput): void {
-  const id = ids.get(targets.id, targets.name);
+function pushClass({ ids, type, options, maxMembers, out }: PushClassInput): void {
+  const id = ids.get(type.id, type.name);
   const body: string[] = [];
 
   const mark =
-    options.marks?.get(targets.id) ??
-    (targets.kind === 'class'
-      ? targets.isAbstract
+    options.marks?.get(type.id) ??
+    (type.kind === 'class'
+      ? type.isAbstract
         ? 'abstract'
         : ''
-      : targets.kind === 'alias'
+      : type.kind === 'alias'
         ? 'type'
-        : targets.kind);
+        : type.kind);
 
   if (mark) body.push(`<<${mark.replace(ANGLE_BRACKETS, '')}>>`);
-  const fields = targets.fields.filter((field) => field.name !== '=');
+  const fields = type.fields.filter((field) => field.name !== '=');
 
-  const callables = targets.methods
+  const callables = type.methods
     .filter((callable) => callable.name !== '<init>' && callable.kind !== 'constructor')
     .sort(
       (first, second) =>
@@ -452,8 +447,8 @@ function pushClass({
         Object.keys(VISIBILITY_SIGNS).indexOf(second.visibility),
     );
 
-  for (const variant of targets.variants.slice(0, maxMembers)) body.push(variant);
-  if (targets.kind !== 'enum')
+  for (const variant of type.variants.slice(0, maxMembers)) body.push(variant);
+  if (type.kind !== 'enum')
     for (const field of fields.slice(0, maxMembers))
       body.push(
         `${VISIBILITY_SIGNS[field.visibility]}${generic(field.type) || 'any'} ${field.name.replace(NON_WORD, '')}`,
@@ -464,17 +459,17 @@ function pushClass({
     );
   const more = Math.max(0, fields.length - maxMembers) + Math.max(0, callables.length - maxMembers);
 
-  if (more && targets.kind !== 'enum') body.push(`… ${more} autres`);
+  if (more && type.kind !== 'enum') body.push(`… ${more} autres`);
 
   out.push(
-    `  class ${id}["${escaped(targets.name)}"]${body.length ? ' {' : ''}`,
+    `  class ${id}["${escaped(type.name)}"]${body.length ? ' {' : ''}`,
     ...body.map((second) => '    ' + second),
     ...(body.length ? ['  }'] : []),
   );
 }
 
-const degree = (snapshot: Snapshot, targets: TypeDeclaration) =>
-  snapshot.metrics[targets.id].fanIn + snapshot.metrics[targets.id].fanOut;
+const degree = (snapshot: Snapshot, type: TypeDeclaration) =>
+  snapshot.metrics[type.id].fanIn + snapshot.metrics[type.id].fanOut;
 
 /** Couches d'un style d'architecture : liens réels comptés, dépendances interdites en rouge. */
 function layersDiagram(pattern: PatternInstance): string {
@@ -519,7 +514,7 @@ export function patternDiagram(snapshot: Snapshot, pattern: PatternInstance, tar
 
   const base = classDiagram(
     snapshot,
-    snapshot.types.filter((targets) => marks.has(targets.id)),
+    snapshot.types.filter((type) => marks.has(type.id)),
     { marks, members: 4, max: 14, targets },
   );
 

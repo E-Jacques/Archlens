@@ -47,6 +47,7 @@ const reach = (screen: Screen, action: string): string[] => {
     node,
     `${action} parmi ${screen.nodes.filter((node) => node.side === 'agit').map((node) => node.name)}`,
   );
+
   const use = screen.uses.find((use) => use.node === node.id)!;
 
   assert.ok(use.sequence, `séquence de ${action}`);
@@ -74,6 +75,7 @@ const check = (analysis: Snapshot) => {
   assert.ok(reach(screen, 'Ouvrir l’écran').includes('useCart'), 'useEffect remplit le magasin');
   assert.ok(reach(screen, 'Détail').includes('Loan'), 'le lien ouvre l’écran');
   reach(screen, 'Chercher');
+
   const seen = screen.nodes
     .filter((node) => node.side === 'voit')
     .map((node) => `${node.name}:${(node.shows ?? []).join()}`);

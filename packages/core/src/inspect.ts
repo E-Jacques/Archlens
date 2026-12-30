@@ -35,11 +35,13 @@ export async function inspect(
 ): Promise<Inspection> {
   const config = loadConfig(head);
   const patterns = excludes(config, options.exclude);
+
   const otherOptions: AnalyzeOptions = {
     includeTests: options.includeTests,
     exclude: patterns,
     onProgress: options.onProgress,
   };
+
   let reference = options.reference;
   const missing: string[] = [];
 

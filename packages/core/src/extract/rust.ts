@@ -97,13 +97,13 @@ function format(tree: SyntaxNode | undefined): PartialText | undefined {
 
   rest.push(current);
   const named: Record<string, string> = dictionary();
-  const position: string[] = [];
+  const positional: string[] = [];
 
   for (const text of rest.map((item) => item.trim()).filter(Boolean)) {
     const match = NAMED_FORMAT_ARGUMENT.exec(text);
 
     if (match) named[match[1]] = match[2];
-    else position.push(text);
+    else positional.push(text);
   }
 
   const toText = (text: string): PartialText =>
@@ -120,8 +120,8 @@ function format(tree: SyntaxNode | undefined): PartialText | undefined {
     out.push({ literal: text.slice(last, match.index) });
     const id = match[1];
 
-    if (!id) out.push(...toText(position[next++] ?? '?'));
-    else if (DIGITS.test(id)) out.push(...toText(position[Number(id)] ?? '?'));
+    if (!id) out.push(...toText(positional[next++] ?? '?'));
+    else if (DIGITS.test(id)) out.push(...toText(positional[Number(id)] ?? '?'));
     else out.push(...toText(named[id] ?? id));
     last = match.index + match[0].length;
   }
@@ -171,6 +171,7 @@ function callText(node: SyntaxNode): PartialText | undefined {
 
     if (UNWRAP_OR_METHOD.test(method) && argumentList[0]) {
       const text = string(object);
+
       const node =
         argumentList[0].type === 'closure_expression' ? field(argumentList[0], 'body')! : argumentList[0];
 
@@ -196,6 +197,7 @@ function argument(node: SyntaxNode): Argument {
     start: node.startIndex,
     end: node.endIndex,
   };
+
   const inner =
     node.type === 'reference_expression'
       ? children(node).find((node) => node.type !== 'mutable_specifier')
@@ -222,6 +224,7 @@ const hooks: BodyHooks = {
         callable.calls.push(
           makeCall(node, compact(field(node, 'name')).replace(TURBOFISH, ''), undefined, [], true),
         );
+
         break;
       case 'macro_invocation':
         visitMacro(node, callable);
@@ -305,7 +308,7 @@ function visitCall(node: SyntaxNode, callable: Callable): void {
       if (node.type === 'closure_expression') {
         const variables = field(node, 'parameters') ? identifiersIn(field(node, 'parameters')!) : [];
 
-        callable.loops.push({ over: receiver, variables: variables });
+        callable.loops.push({ over: receiver, variables });
         if (name === 'for_each' || ITERATOR_CALL.test(receiver))
           callable.flows.push(eachFlow(node, receiver, variables));
       }
@@ -485,7 +488,7 @@ class RustFile {
 
       if (isTest) continue;
 
-      const make = (kind: TypeDeclaration['kind']) => {
+      const makeType = (kind: TypeDeclaration['kind']) => {
         const type = emptyType(field(node, 'name')!.text, kind, 'rust', this.path, node);
 
         if (inModule) type.id = `${this.path}#${inModule}::${type.name}`;
@@ -497,13 +500,13 @@ class RustFile {
         return type;
       };
 
-      this.readItem(node, make, annotations, inModule);
+      this.readItem(node, makeType, annotations, inModule);
     }
   }
 
   private readItem(
     node: SyntaxNode,
-    make: (kind: TypeDeclaration['kind']) => TypeDeclaration,
+    makeType: (kind: TypeDeclaration['kind']) => TypeDeclaration,
     annotations: Annotation[],
     inModule: string,
   ): void {
@@ -512,21 +515,21 @@ class RustFile {
         this.readUse(node);
         break;
       case 'struct_item':
-        this.fields(make('struct'), field(node, 'body'));
+        this.fields(makeType('struct'), field(node, 'body'));
         break;
       case 'enum_item':
-        readEnum(make, node);
+        readEnum(makeType, node);
 
         break;
       case 'type_item':
-        make('alias').fields.push(makeField('=', compact(field(node, 'type')), node));
+        makeType('alias').fields.push(makeField('=', compact(field(node, 'type')), node));
         break;
       case 'trait_item':
-        readTrait(make, node);
+        readTrait(makeType, node);
 
         break;
       case 'impl_item':
-        this.readImpl(node);
+        this.readImplementation(node);
 
         break;
       case 'function_item':
@@ -559,7 +562,7 @@ class RustFile {
     if (visibilityOf(node) !== 'private') useTree(argument, '', this.file.reexports);
   }
 
-  private readImpl(node: SyntaxNode): void {
+  private readImplementation(node: SyntaxNode): void {
     const trait = field(node, 'trait');
     const methods: Callable[] = [];
     let methodAnnotations: Annotation[] = [];
@@ -618,8 +621,8 @@ class RustFile {
   }
 }
 
-function readTrait(make: (kind: TypeDeclaration['kind']) => TypeDeclaration, node: SyntaxNode): void {
-  const type = make('trait');
+function readTrait(makeType: (kind: TypeDeclaration['kind']) => TypeDeclaration, node: SyntaxNode): void {
+  const type = makeType('trait');
 
   type.isAbstract = true;
 
@@ -641,8 +644,8 @@ function readTrait(make: (kind: TypeDeclaration['kind']) => TypeDeclaration, nod
   }
 }
 
-function readEnum(make: (kind: TypeDeclaration['kind']) => TypeDeclaration, node: SyntaxNode): void {
-  const type = make('enum');
+function readEnum(makeType: (kind: TypeDeclaration['kind']) => TypeDeclaration, node: SyntaxNode): void {
+  const type = makeType('enum');
 
   for (const otherNode of children(field(node, 'body')).filter((node) => node.type === 'enum_variant')) {
     const variantName = field(otherNode, 'name')!.text;

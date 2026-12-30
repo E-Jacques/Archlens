@@ -172,7 +172,7 @@ class GitHubClient {
 
       return {
         repo: target.repo.split('/')[1],
-        head: { archive: archive, label: target.labels[0] },
+        head: { archive, label: target.labels[0] },
         base: otherArchive && { archive: otherArchive, label: target.labels[1] },
         files,
         total: target.total,

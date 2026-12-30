@@ -329,14 +329,14 @@ class Auditor {
 }
 
 function nearest(otherPoint: InterfacePoint, routes: InterfacePoint[]): InterfacePoint | undefined {
-  const segment = (path: string) => path.split('/').filter((segment) => segment && segment !== '{}');
-  const mine = segment(otherPoint.path!);
+  const segmentsOf = (path: string) => path.split('/').filter((segment) => segment && segment !== '{}');
+  const mine = segmentsOf(otherPoint.path!);
 
   return routes
     .map((point) => ({
       r: point,
       count:
-        segment(point.path!).filter((item) => mine.includes(item)).length * 2 +
+        segmentsOf(point.path!).filter((item) => mine.includes(item)).length * 2 +
         (point.method === otherPoint.method ? 1 : 0),
     }))
     .filter((candidate) => candidate.count > 1)
@@ -345,16 +345,16 @@ function nearest(otherPoint: InterfacePoint, routes: InterfacePoint[]): Interfac
 
 /** Endroits où le package `from` référence le package `to`. */
 export function crossing(snapshot: Snapshot, from: string, to: string): SourceLocation[] {
-  const module = (target: { project: string; module: string }) => `${target.project}::${target.module}`;
+  const moduleKey = (target: { project: string; module: string }) => `${target.project}::${target.module}`;
 
   const locations = edgesLocation(
     snapshot,
-    (type) => module(type) === from,
-    (type) => module(type) === to,
+    (type) => moduleKey(type) === from,
+    (type) => moduleKey(type) === to,
   );
 
   return (
-    locations.length ? locations : importsLocation(snapshot, (file) => module(file) === from, to)
+    locations.length ? locations : importsLocation(snapshot, (file) => moduleKey(file) === from, to)
   ).slice(0, MAX_IMPORTS);
 }
 
@@ -366,6 +366,7 @@ export function crossingProjects(snapshot: Snapshot, from: string, to: string): 
   );
 
   if (locations.length) return locations.slice(0, MAX_IMPORTS);
+
   const edge = snapshot.moduleEdges.find(
     (edge) => edge.from.startsWith(`${from}::`) && edge.to.startsWith(`${to}::`),
   );

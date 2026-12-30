@@ -69,6 +69,7 @@ const isText = (piece: Piece): piece is Text => 'text' in piece;
 
 export const component = (type: TypeDeclaration) =>
   type.markup ? undefined : type.annotations.find((annotation) => annotation.name === 'Component');
+
 const short = (text: string, count = 46) =>
   text.length > count ? `${text.slice(0, count - 1).trimEnd()}…` : text;
 
@@ -230,17 +231,17 @@ class TemplateReader {
   }
 
   run(): View {
-    const candidates = component(this.view);
+    const declared = component(this.view);
 
-    if (!candidates) return this.out;
+    if (!declared) return this.out;
 
-    this.url = candidates.properties.templateUrl?.text.replace(OUTER_QUOTES, '');
+    this.url = declared.properties.templateUrl?.text.replace(OUTER_QUOTES, '');
 
     this.file = this.url
       ? posix.normalize(posix.join(posix.dirname(this.view.file), this.url))
       : this.view.file;
 
-    const source = this.url ? this.context.html(this.file) : candidates.properties.template?.text;
+    const source = this.url ? this.context.html(this.file) : declared.properties.template?.text;
 
     if (!source) return this.out;
 
@@ -391,6 +392,7 @@ class TemplateReader {
             piece.expression.slice(0, index),
             `(${code(piece.expression.slice(index + 1))})`,
           );
+
           continue;
         }
 
@@ -409,7 +411,7 @@ class TemplateReader {
       const reads: string[] = [];
 
       for (const [key, value] of piece.attributes) {
-        this.readBinding({ key: key, value: value, label, parent: piece, now, part, child, reads });
+        this.readBinding({ key, value, label, parent: piece, now, part, child, reads });
       }
 
       for (const read of reads) this.out.shows.push({ code: read, at: this.locate(piece.line) });
@@ -417,16 +419,7 @@ class TemplateReader {
     }
   }
 
-  private readBinding({
-    key: key,
-    value: value,
-    label,
-    parent: tag,
-    now,
-    part,
-    child,
-    reads,
-  }: ReadBindingInput): void {
+  private readBinding({ key, value, label, parent: tag, now, part, child, reads }: ReadBindingInput): void {
     const on = EVENT_BINDING.exec(key)?.[1];
     const two = TWO_WAY_BINDING.exec(key)?.[1];
     const bind = PROPERTY_BINDING.exec(key)?.[1];
@@ -445,7 +438,7 @@ class TemplateReader {
         link: bind ? now(value) : `'${value}'`,
       });
     else if (on && value && !EVENT_CONTROL_CALL.test(value)) {
-      this.addAction({ value: value, on, parent: tag, label, part, now, child });
+      this.addAction({ value, on, parent: tag, label, part, now, child });
     } else if (two && value) {
       reads.push(now(value));
       if (this.has(value.split(MEMBER_OR_CALL)[0]))
@@ -461,7 +454,7 @@ class TemplateReader {
       reads.push(...[...value.matchAll(INTERPOLATION)].map((match) => now(match[1])));
   }
 
-  private addAction({ value: value, on, parent: tag, label, part, now, child }: AddActionInput): void {
+  private addAction({ value, on, parent: tag, label, part, now, child }: AddActionInput): void {
     const match = CALLED_MEMBER.exec(value);
     const host = match && WRITE_METHOD.test(match[2]) ? (match[1] ?? on) : match?.[2];
     const what = SUBMIT_EVENT.test(on) ? this.submit(tag) || label : label;
@@ -512,9 +505,9 @@ class TemplateReader {
 
       if (key === '*ngIf') {
         const [expression] = value.split(';');
-        const as = AS_ALIAS.exec(value)?.[1];
+        const alias = AS_ALIAS.exec(value)?.[1];
 
-        if (as) inner = new Map(inner).set(as, `(${code(expression.replace(AS_CLAUSE, ''))})`);
+        if (alias) inner = new Map(inner).set(alias, `(${code(expression.replace(AS_CLAUSE, ''))})`);
         this.out.shows.push({ code: code(expression.replace(AS_CLAUSE, '')), at: this.locate(tag.line) });
       }
 
@@ -541,9 +534,9 @@ class TemplateReader {
         this.out.shows.push({ code: code(match[2]), at: this.locate(block.line) });
       }
     } else if (CONDITION_BLOCK.test(block.block) && block.expression) {
-      const [expression, as] = block.expression.split(BLOCK_ALIAS);
+      const [expression, alias] = block.expression.split(BLOCK_ALIAS);
 
-      if (as) inner = new Map(scope).set(as.trim(), `(${code(expression)})`);
+      if (alias) inner = new Map(scope).set(alias.trim(), `(${code(expression)})`);
       if (block.block !== 'case')
         this.out.shows.push({ code: code(expression), at: this.locate(block.line) });
     }

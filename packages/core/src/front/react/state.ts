@@ -21,6 +21,7 @@ const LOADS =
   /^use(Suspense)?(Infinite)?(Query|Queries|SWR|SWRInfinite|SWRImmutable|Fetch)$|^useSuspenseQueries$/;
 
 const SENDS = /^use(SWR)?Mutation$/;
+
 const noted = (field: Field, nature: string) =>
   field.annotations.some((annotation) => annotation.name === nature);
 
@@ -43,7 +44,7 @@ function nature(name: string, at: Target, resolver: Resolver, depth = 0): 'charg
 }
 
 export const reactState: StateAdapter = {
-  prepare({ index: index, resolver: resolver }: FrontContext) {
+  prepare({ index, resolver }: FrontContext) {
     for (const type of index.types)
       if (type.markup)
         for (const field of type.fields) {

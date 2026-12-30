@@ -33,14 +33,20 @@ export function ago(date: string | number): string {
 /** Applique la typographie à tous les textes rendus par Preact, sauf au code. */
 export function installTypo(): void {
   const before = options.vnode;
+
   const fix = (error: unknown): unknown =>
     typeof error === 'string' ? typo(error) : Array.isArray(error) ? error.map(fix) : error;
 
   options.vnode = (node: VNode) => {
-    const props = node.props as { children?: unknown } | null;
+    const properties = node.props as { children?: unknown } | null;
 
-    if (typeof node.type === 'string' && !VERBATIM.test(node.type) && props && props.children !== undefined)
-      props.children = fix(props.children);
+    if (
+      typeof node.type === 'string' &&
+      !VERBATIM.test(node.type) &&
+      properties &&
+      properties.children !== undefined
+    )
+      properties.children = fix(properties.children);
     before?.(node);
   };
 }

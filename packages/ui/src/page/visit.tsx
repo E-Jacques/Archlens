@@ -59,7 +59,7 @@ interface OpinionProps {
   many: boolean;
 }
 
-function Opinion({ finding: finding, verdict: verdict, at, many }: OpinionProps) {
+function Opinion({ finding, verdict, at, many }: OpinionProps) {
   return (
     <div class="avis">
       <h2>{finding.ask ?? 'Qu’en pensez-vous ?'}</h2>
@@ -93,7 +93,7 @@ function Opinion({ finding: finding, verdict: verdict, at, many }: OpinionProps)
   );
 }
 
-function PointPanel({ finding: finding, at, known }: { finding: FindingRow; at: number; known: string[] }) {
+function PointPanel({ finding, at, known }: { finding: FindingRow; at: number; known: string[] }) {
   const many = points.length > MANY_POINTS;
   const definition = GLOSSARY[TERM[finding.rule]];
   const verdict = verdictOf(finding);
@@ -128,7 +128,7 @@ export function Visit() {
   const at = visitAt();
 
   if (at >= points.length) return <Report />;
-  const { f: finding, i: index } = points[at];
+  const { finding, index } = points[at];
   const known = finding.modules.filter((moduleId) => systemOf.has(moduleId));
   const area = DELTA && scope(finding);
 
@@ -162,14 +162,14 @@ function Steps({ at, many }: { at: number; many: boolean }) {
   return (
     <div class="pas-liste" role="group" aria-label="Progression">
       {points.map((entry, index) => {
-        const verdict = verdictOf(entry.f);
+        const verdict = verdictOf(entry.finding);
 
         return (
           <button
             key={index}
             class={`pas${index === at ? ' ici' : ''}${verdict ? ' fait' : ''}${many ? ' fin' : ''}`}
-            aria-label={`Point ${index + 1} : ${entry.f.title}${verdict ? `, avis : ${VERDICT[verdict][0]}` : ''}`}
-            title={entry.f.title}
+            aria-label={`Point ${index + 1} : ${entry.finding.title}${verdict ? `, avis : ${VERDICT[verdict][0]}` : ''}`}
+            title={entry.finding.title}
             aria-current={index === at ? 'step' : 'false'}
             onClick={() => step(index)}
           >
@@ -185,8 +185,8 @@ function Steps({ at, many }: { at: number; many: boolean }) {
 }
 
 function PointBody({
-  finding: finding,
-  definition: definition,
+  finding,
+  definition,
   known,
 }: {
   finding: FindingRow;
@@ -236,7 +236,7 @@ interface VerdictChoiceProps {
 }
 
 function VerdictChoice({
-  verdict: verdict,
+  verdict,
   choice: otherVerdict,
   icon,
   label,
@@ -300,7 +300,7 @@ function Points({ title, done, fix, talk }: PointsProps) {
           ? `${fix} à corriger, ${talk} à discuter, ${counted(count('ok'), 'voulu')}.`
           : 'Aucun avis donné pour l’instant.'}
       </p>
-      {points.map(({ f: finding }, index) => {
+      {points.map(({ finding }, index) => {
         const verdict = verdictOf(finding);
 
         return (

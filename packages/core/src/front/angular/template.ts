@@ -195,7 +195,7 @@ class TemplateParser {
     }
 
     const open = this.source.indexOf('{', value);
-    const block: Block = { block: match[1], expression: expression, children: [], line: at };
+    const block: Block = { block: match[1], expression, children: [], line: at };
 
     this.put(block);
     this.go(open < 0 ? this.source.length : open + 1);
@@ -208,10 +208,10 @@ class TemplateParser {
     const name = TAG_NAME.exec(this.source.slice(this.position + 1, this.position + TAG_WINDOW))![0];
 
     this.go(this.position + 1 + name.length);
-    const { attributes: attributes, own } = this.readAttributes();
+    const { attributes, own } = this.readAttributes();
 
     this.go(this.position + 1);
-    const tag: Tag = { tag: name, attributes: attributes, children: [], line: at };
+    const tag: Tag = { tag: name, attributes, children: [], line: at };
 
     this.put(tag);
 
@@ -245,9 +245,11 @@ class TemplateParser {
       }
 
       this.go(this.position + match[0].length);
+
       const otherMatch = ATTRIBUTE_EQUALS.exec(
         this.source.slice(this.position, this.position + EQUALS_WINDOW),
       );
+
       let value = '';
 
       if (otherMatch) {
@@ -269,7 +271,7 @@ class TemplateParser {
       attributes.push([match[0], value.replace(BLANKS, ' ').trim()]);
     }
 
-    return { attributes: attributes, own };
+    return { attributes, own };
   }
 
   private put(piece: Piece): number {
@@ -283,7 +285,7 @@ class TemplateParser {
   private flush(): void {
     const text = this.text.replace(BLANKS, ' ').trim();
 
-    if (text) this.put({ text: text, line: this.from });
+    if (text) this.put({ text, line: this.from });
     this.text = '';
   }
 }

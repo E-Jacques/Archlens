@@ -119,6 +119,7 @@ const uniqueLocations = (locations: SourceLocation[]) =>
 
 export const messageSignature = (callable: Callable) =>
   `${callable.name}(${callable.parameters.map((parameter) => parameter.type || parameter.name).join(', ')})${callable.returnType ? `: ${callable.returnType}` : ''}`;
+
 const visible = (type: TypeDeclaration) =>
   type.methods.filter((callable) => callable.visibility !== 'private' && callable.name !== '<init>');
 
@@ -143,9 +144,9 @@ function typeDetails(first: TypeDeclaration, second: TypeDeclaration): string[] 
   );
 
   compare('variante', first.variants, second.variants);
-  const annotation = (type: TypeDeclaration) => type.annotations.map((annotation) => annotation.text);
+  const annotationsOf = (type: TypeDeclaration) => type.annotations.map((annotation) => annotation.text);
 
-  compare('annotation', annotation(first), annotation(second));
+  compare('annotation', annotationsOf(first), annotationsOf(second));
   if (first.isAbstract !== second.isAbstract)
     details.push(second.isAbstract ? 'devient abstrait' : 'devient concret');
   if (first.isExported !== second.isExported)
@@ -174,6 +175,7 @@ const GENERIC =
   /^(Props|State|Config|Options|Error|Builder|Params|Result|Response|Request|Context|Args|App|Main|Application|Constants|Utils?|Type|Kind|Item|Node|Entry|Key|Inner|Holder)$/;
 
 const referenceKey = (reference: { from: string; to: string }) => `${reference.from}>${reference.to}`;
+
 const linkKey = (link: ProjectLink) =>
   `${link.kind}|${link.from}>${link.to}|${link.kind === 'library' ? '' : link.label}`;
 
@@ -353,7 +355,7 @@ class Reviewer {
         const here = (type: TypeDeclaration) => `${this.name(type.project)} › ${type.module}`;
 
         this.types.push({
-          type: type,
+          type,
           old,
           status: 'déplacé',
           from: here(old) === here(type) ? old.file : here(old),
@@ -362,7 +364,7 @@ class Reviewer {
         });
       } else
         this.types.push({
-          type: type,
+          type,
           status: 'ajouté',
           details: [],
           dependents: this.usedBy(this.head, type),
@@ -372,7 +374,7 @@ class Reviewer {
     for (const type of gone)
       if (!moved.has(type))
         this.types.push({
-          type: type,
+          type,
           status: 'supprimé',
           details: [],
           dependents: this.usedBy(this.base, type),
@@ -384,7 +386,7 @@ class Reviewer {
 
       if (details.length)
         this.types.push({
-          type: type,
+          type,
           old: foundType,
           status: 'modifié',
           details,
@@ -403,7 +405,7 @@ class Reviewer {
       if (!this.baseInterfaces.has(point.key))
         this.interfaces.push({
           status: 'ajoutée',
-          point: point,
+          point,
           details: [`traité par ${point.handler}`],
           breaking: false,
           consumers: this.names(this.consumers(this.head, point)),
@@ -500,7 +502,7 @@ class Reviewer {
 
     this.interfaces.push({
       status: 'supprimée',
-      point: point,
+      point,
       details: twin ? [`remplacée par ${twin.label}`] : [],
       breaking: provider && still.length > 0,
       consumers: this.names(still),
@@ -510,7 +512,7 @@ class Reviewer {
     const lost = twin ? Object.keys(point.shape).filter((key) => !(key in twin.shape)) : [];
 
     if (lost.length) this.interfaces.at(-1)!.details.push(`champs retirés : ${lost.join(', ')}`);
-    this.lostPoints.push({ point: point, twin, still, lost });
+    this.lostPoints.push({ point, twin, still, lost });
   }
 
   private reportLostPoints(): void {
@@ -527,6 +529,7 @@ class Reviewer {
     const group = this.lostPoints.filter(
       (entry) => entry.point.kind === kind && entry.point.project === project,
     );
+
     const broken = group.filter((entry) => entry.still.length);
     const still = broken.flatMap((entry) => entry.still);
     const what = kind === 'http' ? 'route' : kind === 'grpc' ? 'service gRPC' : 'canal';
@@ -578,8 +581,10 @@ class Reviewer {
       const before = this.basePatterns.get(this.patternKey(after));
 
       if (!before) continue;
+
       const roles = (pattern: PatternInstance) =>
         new Set(pattern.roles.map((role) => `${role.role} ${role.name}`));
+
       const [rolesBefore, rolesAfter] = [roles(before), roles(after)];
 
       const details = [
@@ -703,18 +708,18 @@ class Reviewer {
     );
 
     const same = twins
-      .map((observer) => ({ o: observer, score: similar(observer, type) }))
+      .map((observer) => ({ twin: observer, score: similar(observer, type) }))
       .sort((first, second) => second.score - first.score)[0];
 
     if (same)
       this.findings.push({
         rule: 'DOUBLON',
         severity: same.score >= CLOSE_COPY ? 'moyenne' : 'faible',
-        title: `${type.name} existe déjà dans ${this.name(same.o.project)}`,
-        detail: `Même nom, structure commune à ${Math.round(same.score * 100)} % : ${this.name(type.project)} › ${type.module} et ${this.name(same.o.project)} › ${same.o.module}.`,
+        title: `${type.name} existe déjà dans ${this.name(same.twin.project)}`,
+        detail: `Même nom, structure commune à ${Math.round(same.score * 100)} % : ${this.name(type.project)} › ${type.module} et ${this.name(same.twin.project)} › ${same.twin.module}.`,
         locs: [
           { file: type.file, line: type.line },
-          { file: same.o.file, line: same.o.line },
+          { file: same.twin.file, line: same.twin.line },
         ],
         recommendation: 'Réutiliser le type existant, ou renommer si les concepts diffèrent.',
         decision: {
@@ -903,7 +908,7 @@ class Reviewer {
   }
 
   private option(name: string, pros: string[], cons: string[]): DecisionOption {
-    return { name: name, pros, cons };
+    return { name, pros, cons };
   }
 
   private techs(snapshot: Snapshot): Set<string> {
@@ -923,12 +928,12 @@ class Reviewer {
         !otherType.isAbstract,
     );
 
-    const absolute = [...type.implements, ...type.extends].map((contractName) => headOf(contractName));
+    const parentNames = [...type.implements, ...type.extends].map((contractName) => headOf(contractName));
 
-    const sibling = mates.filter((type) =>
+    const siblings = mates.filter((type) =>
       [...type.implements, ...type.extends].some(
         (contractName) =>
-          absolute.includes(headOf(contractName)) &&
+          parentNames.includes(headOf(contractName)) &&
           this.head.types.some((type) => type.name === headOf(contractName)),
       ),
     );
@@ -951,15 +956,15 @@ class Reviewer {
         : undefined;
     };
 
-    const target = home(sibling, 1) ?? home(family, MIN_FAMILY);
+    const target = home(siblings, 1) ?? home(family, MIN_FAMILY);
 
     if (target)
       this.findings.push({
         rule: 'RANGEMENT',
         severity: 'faible',
         title: `${type.name} semble mal rangé`,
-        detail: `Placé dans \`${type.module}\`, alors que ses semblables (${(home(sibling, 1)
-          ? sibling
+        detail: `Placé dans \`${type.module}\`, alors que ses semblables (${(home(siblings, 1)
+          ? siblings
           : family
         )
           .slice(0, MIN_FAMILY)
@@ -996,6 +1001,7 @@ class Reviewer {
         otherChange.reasons = mine.map(
           ([sign, reference]) => `${sign} référence vers ${this.name(reference.to)}`,
         );
+
         if (this.modules.added.some((project) => project.manifest === change.path))
           otherChange.reasons.push('déclare un nouveau module');
         otherChange.weight += otherChange.reasons.length;
@@ -1075,6 +1081,7 @@ class Reviewer {
       dependencies(this.base, change.from ?? change.path),
       dependencies(this.head, change.path),
     ];
+
     const newDependencies =
       change.status === 'ajouté'
         ? []

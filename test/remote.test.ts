@@ -10,6 +10,7 @@ import { gitChanges } from '@archlens/node/local.ts';
 import { cli, folder } from './helpers.ts';
 
 const repo = libraryRepo();
+
 const git = (workingFolder: string, ...argumentList: string[]) =>
   execFileSync('git', argumentList, { cwd: workingFolder, maxBuffer: 1e9 });
 

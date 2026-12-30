@@ -15,7 +15,7 @@ import {
   Statistic,
   TONES,
   Where,
-  type Kids,
+  type Children,
   type Pad,
 } from './parts.tsx';
 import { sequenceSurface, stepsIn } from './sequence.ts';
@@ -73,18 +73,10 @@ export function Next({ to }: { to?: string }) {
   ) : null;
 }
 
-function StepSheet({
-  sequence: sequence,
-  step: step,
-  from,
-}: {
-  sequence: SequenceRow;
-  step: Step;
-  from: string;
-}) {
+function StepSheet({ sequence, step, from }: { sequence: SequenceRow; step: Step; from: string }) {
   const lane = (id: string) => sequence.lanes.find((lane) => lane.id === id)!;
 
-  const One = ({ lane: lane }: { lane: LaneView }) =>
+  const One = ({ lane }: { lane: LaneView }) =>
     lane.kind === 'classe' || lane.kind === 'fichier' ? (
       <button class="puce" onClick={() => laneSheet(lane)}>
         {lane.name}
@@ -126,7 +118,7 @@ function StepSheet({
   );
 }
 
-function StepChange({ step: step }: { step: Step }) {
+function StepChange({ step }: { step: Step }) {
   return step.was ? (
     <Part title="Ce qui change">
       <p class="soft">Avant</p>
@@ -141,7 +133,7 @@ function StepChange({ step: step }: { step: Step }) {
   ) : null;
 }
 
-const Row = ({ sequence: sequence, here }: { sequence: SequenceRow; here: boolean }) => (
+const Row = ({ sequence, here }: { sequence: SequenceRow; here: boolean }) => (
   <button
     class={`ligne${here ? ' ici' : ''}${sequence.status ? ` ${TONES[sequence.status]}` : ''}`}
     aria-current={here ? 'true' : undefined}
@@ -157,7 +149,7 @@ const Row = ({ sequence: sequence, here }: { sequence: SequenceRow; here: boolea
   </button>
 );
 
-function List({ current: current }: { current: SequenceRow }) {
+function List({ current }: { current: SequenceRow }) {
   const [text, setText] = useState('');
   const needle = plain(text);
 
@@ -190,7 +182,7 @@ function List({ current: current }: { current: SequenceRow }) {
 
 function ChangedSequences({
   changed,
-  current: current,
+  current,
   search: needle,
 }: {
   changed: SequenceView[];
@@ -216,7 +208,7 @@ function ChangedSequences({
 function OtherSequences({
   rest,
   search: needle,
-  current: current,
+  current,
 }: {
   rest: SequenceView[];
   search: string;
@@ -288,7 +280,7 @@ export const drawSequence = (sequence: SequenceRow) => (pad: Pad) =>
       openSheet({ body: () => <StepSheet sequence={sequence} step={step} from={from} /> }),
   });
 
-export function Sequences({ focus, apps }: { focus?: string; apps: Kids }) {
+export function Sequences({ focus, apps }: { focus?: string; apps: Children }) {
   const current =
     VIEW.sequences.find((sequence) => sequence.key === focus) ??
     VIEW.sequences.find((sequence) => sequence.status) ??
@@ -330,13 +322,7 @@ export function Sequences({ focus, apps }: { focus?: string; apps: Kids }) {
   );
 }
 
-function SequenceHead({
-  current: current,
-  counts,
-}: {
-  current: SequenceView;
-  counts: (readonly [string, number])[];
-}) {
+function SequenceHead({ current, counts }: { current: SequenceView; counts: (readonly [string, number])[] }) {
   return (
     <div class="apercu" data-apercu="1">
       <p class="soft">{`${{ http: 'Route', message: 'Message écouté', commande: 'Commande', action: 'Action' }[current.kind]}, ${current.tech}, ${projectName(current.project)}`}</p>

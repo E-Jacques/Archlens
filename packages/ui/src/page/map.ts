@@ -165,7 +165,7 @@ const NAME_SEPARATOR = /::|[./]/;
 const QUOTED_NAME = /« ([^»]+) »/;
 const WORD_BREAK = /[-/. ]/g;
 
-export const code = VIEW.projects.filter((names) => names.files);
+export const code = VIEW.projects.filter((project) => project.files);
 export const networks = VIEW.links.filter((link) => link.kind !== 'library' && link.from !== link.to);
 export const systems = byId(VIEW.systems);
 export const systemOf = new Map(
@@ -184,15 +184,17 @@ export const stackOf = (ids: string[]): string => {
   const foundProjects = ids.map((id) => projects.get(id)!);
 
   return unique([
-    ...foundProjects.flatMap((names) => names.langs),
-    ...foundProjects.map((names) => (names.nx ? 'nx' : names.build)).filter((box) => box !== 'aucun'),
+    ...foundProjects.flatMap((project) => project.langs),
+    ...foundProjects
+      .map((project) => (project.nx ? 'nx' : project.build))
+      .filter((build) => build !== 'aucun'),
   ])
     .map(nice)
     .join(', ');
 };
 
 // ---------------------------------------------------------------- Ce que la carte montre
-export const REF_RULES: Record<string, string> = {
+export const REFERENCE_RULES: Record<string, string> = {
   'FRONTIERE-NX': 'interdit par Nx',
   'REGLE-INTERDITE': 'interdit',
   'CYCLE-MODULES': 'cycle',
@@ -215,6 +217,7 @@ function brokenMarks(index: number, moduleIds: string[]): Mark[] {
 
   const to = gone[0]?.projectId;
   const message = gone[0]?.kind === 'message';
+
   const senders = moduleIds.filter(
     (method) => method !== to && gone.some((change) => change.consumers.includes(projectName(method))),
   );
@@ -233,18 +236,18 @@ function brokenMarks(index: number, moduleIds: string[]): Mark[] {
 /** Une référence en faute : un lien par couple de modules. */
 function referenceMarksOf(index: number, moduleIds: string[], label: string): Mark[] {
   const references = VIEW.refs.filter(
-    (road) =>
-      road.uses + road.declared.length &&
-      road.status !== 'structurelle' &&
-      moduleIds.includes(road.from) &&
-      moduleIds.includes(road.to),
+    (link) =>
+      link.uses + link.declared.length &&
+      link.status !== 'structurelle' &&
+      moduleIds.includes(link.from) &&
+      moduleIds.includes(link.to),
   );
 
-  return references.map((road, otherIndex) => ({
+  return references.map((link, otherIndex) => ({
     finding: index,
     kind: 'ref',
-    from: road.from,
-    to: road.to,
+    from: link.from,
+    to: link.to,
     text: otherIndex ? '' : label,
   }));
 }
@@ -262,10 +265,10 @@ export const marks = VIEW.findings.flatMap((finding, index): Mark[] => {
     if (cuts.length) return cuts;
   }
 
-  if (REF_RULES[finding.rule]) {
-    const references = referenceMarksOf(index, moduleIds, REF_RULES[finding.rule]);
+  if (REFERENCE_RULES[finding.rule]) {
+    const referenceMarks = referenceMarksOf(index, moduleIds, REFERENCE_RULES[finding.rule]);
 
-    if (references.length) return references;
+    if (referenceMarks.length) return referenceMarks;
   }
 
   if (finding.rule === 'CANAL-SANS-EMETTEUR' || finding.rule === 'CANAL-SANS-ABONNE')
@@ -363,13 +366,13 @@ function groupFlows() {
 }
 
 export const roads = VIEW.refs.filter(
-  (road) => road.uses && systemOf.has(road.from) && systemOf.has(road.to),
+  (link) => link.uses && systemOf.has(link.from) && systemOf.has(link.to),
 );
 export const neighbours = (id: string): Set<string> =>
   new Set([
     id,
-    ...[...roads, ...networks].flatMap((road) =>
-      road.from === id ? [road.to] : road.to === id ? [road.from] : [],
+    ...[...roads, ...networks].flatMap((link) =>
+      link.from === id ? [link.to] : link.to === id ? [link.from] : [],
     ),
     ...marks.filter((mark) => mark.from === id || mark.to === id).flatMap((mark) => [mark.from!, mark.to!]),
   ]);
@@ -377,7 +380,7 @@ export const neighbours = (id: string): Set<string> =>
 // ---------------------------------------------------------------- Plan au sol, en cases
 /** Hauteur d'un bloc selon ses lignes de code. En racine carrée : un très gros module n'écrase pas tous les autres. */
 const [FLAT, PEAK] = [14, 240];
-const most = Math.max(1, ...code.map((names) => names.lines));
+const most = Math.max(1, ...code.map((project) => project.lines));
 
 export const heightOf = (id: string): number =>
   FLAT + (PEAK - FLAT) * Math.sqrt((projects.get(id)?.lines ?? 0) / most);
@@ -426,11 +429,11 @@ const shapesOf = (tray: Tray): Point[] =>
       ]
     : [[tray.width, tray.height]];
 
-const overlaps = (box: Placed, placed: Placed): boolean =>
-  box.column < placed.column + placed.width + GAP - EPSILON &&
-  placed.column < box.column + box.width + GAP - EPSILON &&
-  box.row < placed.row + placed.height + GAP - EPSILON &&
-  placed.row < box.row + box.height + GAP - EPSILON;
+const overlaps = (otherPlaced: Placed, placed: Placed): boolean =>
+  otherPlaced.column < placed.column + placed.width + GAP - EPSILON &&
+  placed.column < otherPlaced.column + otherPlaced.width + GAP - EPSILON &&
+  otherPlaced.row < placed.row + placed.height + GAP - EPSILON &&
+  placed.row < otherPlaced.row + otherPlaced.height + GAP - EPSILON;
 
 function groundPlan(): GroundPlan {
   return new GroundPlanner().run();
@@ -448,7 +451,7 @@ class GroundPlanner {
     return {
       id: system.id,
       ids: system.modules,
-      width: width,
+      width,
       height: Math.ceil(cost / width),
       size: cost,
       top: Math.max(0, ...system.modules.map(heightOf)),
@@ -486,7 +489,7 @@ class GroundPlanner {
 
     best?.done.forEach(this.seat);
 
-    best?.done.forEach((box) => this.swap(box.ids));
+    best?.done.forEach((placed) => this.swap(placed.ids));
 
     return { at: this.at, plates: best?.done ?? [] };
   }
@@ -506,16 +509,16 @@ class GroundPlanner {
     return { done, cost: done.at(-1)!.cost };
   };
 
-  private readonly seat = (box: Placed): void =>
-    box.ids.forEach((moduleId, index) =>
+  private readonly seat = (placed: Placed): void =>
+    placed.ids.forEach((moduleId, index) =>
       this.at.set(moduleId, {
-        column: box.column + (index % box.width) + 0.5,
-        row: box.row + Math.floor(index / box.width) + 0.5,
+        column: placed.column + (index % placed.width) + 0.5,
+        row: placed.row + Math.floor(index / placed.width) + 0.5,
       }),
     );
 
   private weigh(): void {
-    roads.forEach((road) => this.tie(road.from, road.to, 2));
+    roads.forEach((link) => this.tie(link.from, link.to, 2));
 
     networks.forEach((network) => this.tie(network.from, network.to, 1));
 
@@ -556,16 +559,16 @@ class GroundPlanner {
     });
   }
 
-  private tie(first: string, box: string, width: number): void {
-    if (first === box || !systemOf.has(first) || !systemOf.has(box)) return;
-    const key = first < box ? `${first}\n${box}` : `${box}\n${first}`;
+  private tie(first: string, second: string, width: number): void {
+    if (first === second || !systemOf.has(first) || !systemOf.has(second)) return;
+    const key = first < second ? `${first}\n${second}` : `${second}\n${first}`;
 
     this.weight.set(key, (this.weight.get(key) ?? 0) + width);
   }
 
   private lengthOf(ties: Tie[]): number {
-    return ties.reduce((sum, [first, box, width]) => {
-      const [start, end] = [this.at.get(first), this.at.get(box)];
+    return ties.reduce((sum, [first, second, width]) => {
+      const [start, end] = [this.at.get(first), this.at.get(second)];
 
       return start && end
         ? sum + width * Math.hypot(start.column - end.column, start.row - end.row) ** LENGTH_POWER
@@ -580,27 +583,27 @@ class GroundPlanner {
 
       for (let index = 0; index < ids.length; index++)
         for (let otherIndex = index + 1; otherIndex < ids.length; otherIndex++) {
-          const [first, box] = [ids[index], ids[otherIndex]];
+          const [first, second] = [ids[index], ids[otherIndex]];
 
           if (
             Math.abs(
               this.at.get(first)!.column +
                 this.at.get(first)!.row -
-                this.at.get(box)!.column -
-                this.at.get(box)!.row,
+                this.at.get(second)!.column -
+                this.at.get(second)!.row,
             ) > EPSILON
           )
             continue;
-          const ties = [...(this.of.get(first) ?? []), ...(this.of.get(box) ?? [])];
-          const [start, end, before] = [this.at.get(first)!, this.at.get(box)!, this.lengthOf(ties)];
+          const ties = [...(this.of.get(first) ?? []), ...(this.of.get(second) ?? [])];
+          const [start, end, before] = [this.at.get(first)!, this.at.get(second)!, this.lengthOf(ties)];
 
           this.at.set(first, end);
-          this.at.set(box, start);
+          this.at.set(second, start);
 
           if (this.lengthOf(ties) < before - EPSILON) moved = true;
           else {
             this.at.set(first, start);
-            this.at.set(box, end);
+            this.at.set(second, end);
           }
         }
     }
@@ -621,9 +624,13 @@ class GroundPlanner {
   }
 
   /** Ce que coûte un plateau à cette place : un plan étalé, des liens longs, des tours devant. */
-  private priceOf(box: Placed, done: Placed[]): number {
-    const width = Math.max(box.column + box.width, ...done.map((placed) => placed.column + placed.width));
-    const height = Math.max(box.row + box.height, ...done.map((placed) => placed.row + placed.height));
+  private priceOf(placed: Placed, done: Placed[]): number {
+    const width = Math.max(
+      placed.column + placed.width,
+      ...done.map((placed) => placed.column + placed.width),
+    );
+
+    const height = Math.max(placed.row + placed.height, ...done.map((placed) => placed.row + placed.height));
 
     return (
       (width + height) * PRICE.extent +
@@ -682,22 +689,25 @@ export const textWidth = (text: string, size: number): number => {
 const around = (x: number, y: number, shifts: Point[]): Point[] =>
   shifts.map(([deltaX, deltaY]) => [x + deltaX, y + deltaY]);
 
-const between = (first: Point, box: Point, ratio = 0.5): Point => [
-  first[0] + (box[0] - first[0]) * ratio,
-  first[1] + (box[1] - first[1]) * ratio,
+const between = (first: Point, end: Point, ratio = 0.5): Point => [
+  first[0] + (end[0] - first[0]) * ratio,
+  first[1] + (end[1] - first[1]) * ratio,
 ];
 
 /** Où poser le nom d'un plateau en relief : devant son coin bas, puis le long de ses côtés. */
-function spotsAround({ left: Label, right: R, bottom: point }: Plate, width: number): Point[] {
-  const left = between(Label, point);
-  const right = between(R, point);
-  const corner = between(Label, point, TRAY_NAME.nearCorner);
+function spotsAround(
+  { left: leftCorner, right: rightCorner, bottom: bottomCorner }: Plate,
+  width: number,
+): Point[] {
+  const left = between(leftCorner, bottomCorner);
+  const right = between(rightCorner, bottomCorner);
+  const corner = between(leftCorner, bottomCorner, TRAY_NAME.nearCorner);
 
   return [
-    [point[0], point[1] + TRAY_NAME.under],
+    [bottomCorner[0], bottomCorner[1] + TRAY_NAME.under],
     [left[0] - width / 2 - TRAY_NAME.sideGap, left[1] + TRAY_NAME.side],
     [right[0] + width / 2 + TRAY_NAME.sideGap, right[1] + TRAY_NAME.side],
-    [point[0], point[1] + TRAY_NAME.farUnder],
+    [bottomCorner[0], bottomCorner[1] + TRAY_NAME.farUnder],
     [corner[0] - width / 2, corner[1] + TRAY_NAME.cornerY],
   ];
 }
@@ -724,7 +734,7 @@ export function placer() {
 
   return {
     block: (x: number, y: number, width: number, height: number, face: number) =>
-      taken.push({ x, y, width: width, height: height, weight: face }),
+      taken.push({ x, y, width, height, weight: face }),
     put(spots: Point[], width: number, height: number, scale: number) {
       let best!: Rect & { centerX: number; centerY: number; cost: number };
 
@@ -732,7 +742,7 @@ export function placer() {
         const box = { x: centerX - width / 2, y: centerY - height / 2, width, height, centerX, centerY };
         const cost = hit(box) + index * FALLBACK_COST;
 
-        if (!best || cost < best.cost) best = { ...box, cost: cost };
+        if (!best || cost < best.cost) best = { ...box, cost };
       });
 
       taken.push({
@@ -953,7 +963,7 @@ class RepoMapView {
 
     // Liens de code : des rues au sol. Sur une grande carte, seulement à la demande.
     this.route = router(this.rects, this.ground(), this.relief ? RELIEF.street : ABOVE.street);
-    this.plainRoads = roads.filter((road) => !referenceMarks.has(`${road.from}>${road.to}`));
+    this.plainRoads = roads.filter((link) => !referenceMarks.has(`${link.from}>${link.to}`));
 
     this.drawTies();
 
@@ -1009,6 +1019,7 @@ class RepoMapView {
       Math.max(...[...this.rects.values()].map((rectangle) => rectangle.x + rectangle.width)) +
       GROUND.side -
       all.x;
+
     all.height =
       Math.max(...[...this.rects.values()].map((rectangle) => rectangle.y + rectangle.height)) +
       GROUND.side -
@@ -1060,6 +1071,7 @@ class RepoMapView {
       findings: [mark.finding],
       pair: true,
     };
+
     const open = this.onfinding && (() => this.onfinding!(mark.finding));
 
     if (mark.kind === 'net') {
@@ -1231,7 +1243,7 @@ class RepoMapView {
     const system = systems.get(placed.id)!;
     const inset = this.relief ? RELIEF.inset : ABOVE.inset;
 
-    const [first, box, cost, depth] = [
+    const [left, top, right, bottom] = [
       placed.column * this.stepX + inset,
       placed.row * this.stepY + inset,
       (placed.column + placed.width) * this.stepX - inset,
@@ -1241,38 +1253,38 @@ class RepoMapView {
     const element = svg('g.sys', { onclick: () => this.onsystem?.(system.id) });
 
     if (this.relief) {
-      const [T, point, otherPoint, Label] = [
-        this.isometric(first, box),
-        this.isometric(cost, box),
-        this.isometric(cost, depth),
-        this.isometric(first, depth),
+      const [topCorner, rightCorner, bottomCorner, leftCorner] = [
+        this.isometric(left, top),
+        this.isometric(right, top),
+        this.isometric(right, bottom),
+        this.isometric(left, bottom),
       ];
 
       const low = ([x, y]: Point): Point => [x, y + TRAY.thickness];
 
       element.append(
-        polygon([Label, otherPoint, low(otherPoint), low(Label)], { class: 'edge' }),
-        polygon([point, otherPoint, low(otherPoint), low(point)], { class: 'edge' }),
-        polygon([T, point, otherPoint, Label], { class: 'floor' }),
+        polygon([leftCorner, bottomCorner, low(bottomCorner), low(leftCorner)], { class: 'edge' }),
+        polygon([rightCorner, bottomCorner, low(bottomCorner), low(rightCorner)], { class: 'edge' }),
+        polygon([topCorner, rightCorner, bottomCorner, leftCorner], { class: 'floor' }),
       );
 
-      [T, point, low(otherPoint), Label].forEach((point) => this.grow(...point));
-      this.plates.push({ system: system, bottom: otherPoint, left: Label, right: point } as Plate);
+      [topCorner, rightCorner, low(bottomCorner), leftCorner].forEach((point) => this.grow(...point));
+      this.plates.push({ system, bottom: bottomCorner, left: leftCorner, right: rightCorner } as Plate);
     } else {
       element.append(
         svg('rect.edge', {
-          x: first,
-          y: box + TRAY.shadow,
-          width: cost - first,
-          height: depth - box,
+          x: left,
+          y: top + TRAY.shadow,
+          width: right - left,
+          height: bottom - top,
           rx: TRAY.radius,
         }),
-        svg('rect.floor', { x: first, y: box, width: cost - first, height: depth - box, rx: TRAY.radius }),
+        svg('rect.floor', { x: left, y: top, width: right - left, height: bottom - top, rx: TRAY.radius }),
       );
 
-      this.grow(first, box);
-      this.grow(cost, depth + TRAY.shadow);
-      this.plates.push({ system: system, x: first, y: box, width: cost - first } as Plate);
+      this.grow(left, top);
+      this.grow(right, bottom + TRAY.shadow);
+      this.plates.push({ system, x: left, y: top, width: right - left } as Plate);
     }
 
     this.add('slabs', element, 'slab', { modules: system.modules });
@@ -1280,13 +1292,13 @@ class RepoMapView {
 
   private drawBlocks(): void {
     for (const [id] of this.order) {
-      const names = projects.get(id)!;
+      const project = projects.get(id)!;
       const text = this.statusOf(id);
       const rectangle = this.rects.get(id)!;
       const isNew = text === 'ajouté';
 
       const element = svg(`g.mod${isNew ? '.new' : ''}${text ? '.on' : ''}`, {
-        'aria-label': `${names.name}, ${counted(names.lines, 'ligne')}${text ? `, ${text}` : ''}, ouvrir la fiche`,
+        'aria-label': `${project.name}, ${counted(project.lines, 'ligne')}${text ? `, ${text}` : ''}, ouvrir la fiche`,
         'data-id': id,
         'data-cible': `p:${id}`,
         ...press(() => this.onmodule?.(id)),
@@ -1297,8 +1309,8 @@ class RepoMapView {
       });
 
       const box = this.relief
-        ? this.raisedBlock(element, names, rectangle)
-        : this.flatBlock(element, names, rectangle, text);
+        ? this.raisedBlock(element, project, rectangle)
+        : this.flatBlock(element, project, rectangle, text);
 
       this.grow(box[0], box[1]);
       this.grow(box[2], box[3]);
@@ -1352,13 +1364,13 @@ class RepoMapView {
   }
 
   private nameModule(id: string): void {
-    const names = projects.get(id)!;
+    const project = projects.get(id)!;
     const text = this.statusOf(id);
     const rectangle = this.rects.get(id)!;
     const loud = !LARGE || text;
     const front = this.isometric(rectangle.x + rectangle.width, rectangle.y + rectangle.height);
     const back = this.isometric(rectangle.x, rectangle.y, heightOf(id));
-    const width = textWidth(names.name, this.fontSize);
+    const width = textWidth(project.name, this.fontSize);
     const height = this.fontSize * (text ? NAME.withStatus : NAME.height);
     const y = front[1] + NAME_GAP + height / 2;
 
@@ -1378,7 +1390,7 @@ class RepoMapView {
       svg(
         `g.name${loud ? '' : '.whisper'}`,
         {},
-        svg('text', { x: at.centerX, y: at.y + this.fontSize, 'font-size': this.fontSize }, names.name),
+        svg('text', { x: at.centerX, y: at.y + this.fontSize, 'font-size': this.fontSize }, project.name),
         text
           ? this.written(
               'text.st',
@@ -1416,8 +1428,8 @@ class RepoMapView {
           centerX: plate.x + TRAY_NAME.left + width / 2,
           x: plate.x + TRAY_NAME.left,
           y: plate.y + TRAY_NAME.top,
-          w: width,
-          h: height,
+          width,
+          height,
         };
 
     if (!this.relief) this.free.block(at.x, at.y, width, height, HIDING.name);
@@ -1452,13 +1464,13 @@ class RepoMapView {
     // Les constats d'abord : ils prennent les meilleures places.
     this.signs
       .filter((mark) => this.relief || mark.from)
-      .sort((first, box) => Number(!!first.from) - Number(!!box.from))
+      .sort((first, second) => Number(!!first.from) - Number(!!second.from))
       .forEach(this.sign);
 
     if (!LARGE) this.plainRoads.forEach(this.roadOf);
     else
       this.lazy.push(
-        ...this.plainRoads.map((road) => ({ modules: [road.from, road.to], run: () => this.roadOf(road) })),
+        ...this.plainRoads.map((link) => ({ modules: [link.from, link.to], run: () => this.roadOf(link) })),
       );
 
     if (!LARGE) flows.forEach(this.flow);
@@ -1565,7 +1577,7 @@ class RepoMapView {
 
   private add(where: string, element: SVGElement, kind: Item['kind'], info: Info, box?: Box): SVGElement {
     this.layer[where].append(element);
-    this.items.push({ element: element, kind, modules: [], findings: [], ...info, bounds: box });
+    this.items.push({ element, kind, modules: [], findings: [], ...info, bounds: box });
 
     return element;
   }
@@ -1579,8 +1591,9 @@ class RepoMapView {
   }
 
   /** Un bloc en relief ; rend la place qu'il prend. */
-  private raisedBlock(element: SVGElement, names: ProjectView, rectangle: Rect): Box {
-    const elevation = heightOf(names.id);
+  private raisedBlock(element: SVGElement, project: ProjectView, rectangle: Rect): Box {
+    const elevation = heightOf(project.id);
+
     const [left, top, right, bottom] = [
       rectangle.x,
       rectangle.y,
@@ -1588,7 +1601,7 @@ class RepoMapView {
       rectangle.y + rectangle.height,
     ];
 
-    const [T, point, otherPoint, Label] = [
+    const [topCorner, rightCorner, bottomCorner, leftCorner] = [
       this.isometric(left, top, elevation),
       this.isometric(right, top, elevation),
       this.isometric(right, bottom, elevation),
@@ -1599,41 +1612,41 @@ class RepoMapView {
     const shadow = Math.min(TOWER.mostShadow, elevation * TOWER.shadow);
 
     element.append(
-      svg('title', {}, `${names.name}, ${counted(names.lines, 'ligne')}`),
+      svg('title', {}, `${project.name}, ${counted(project.lines, 'ligne')}`),
       polygon(
         [
-          down(point),
+          down(rightCorner),
           this.isometric(right + shadow, top + shadow * TOWER.slant),
           this.isometric(right + shadow, bottom + shadow * TOWER.slant),
-          down(otherPoint),
+          down(bottomCorner),
         ],
         {
           class: 'shade',
         },
       ),
-      polygon([Label, otherPoint, down(otherPoint), down(Label)], { class: 'l' }),
-      polygon([point, otherPoint, down(otherPoint), down(point)], { class: 'r' }),
-      polygon([T, point, otherPoint, Label], { class: 't' }),
+      polygon([leftCorner, bottomCorner, down(bottomCorner), down(leftCorner)], { class: 'l' }),
+      polygon([rightCorner, bottomCorner, down(bottomCorner), down(rightCorner)], { class: 'r' }),
+      polygon([topCorner, rightCorner, bottomCorner, leftCorner], { class: 't' }),
     );
 
     this.tops.set(
-      names.id,
+      project.id,
       this.isometric(rectangle.x + rectangle.width / 2, rectangle.y + rectangle.height / 2, elevation),
     );
 
     this.free.block(
-      Label[0] + TOWER.airX,
-      T[1] + TOWER.airY,
-      point[0] - Label[0] - 2 * TOWER.airX,
-      otherPoint[1] + elevation - T[1] - 2 * TOWER.airY,
+      leftCorner[0] + TOWER.airX,
+      topCorner[1] + TOWER.airY,
+      rightCorner[0] - leftCorner[0] - 2 * TOWER.airX,
+      bottomCorner[1] + elevation - topCorner[1] - 2 * TOWER.airY,
       HIDING.tower,
     );
 
-    return [Label[0], T[1], point[0], otherPoint[1] + elevation];
+    return [leftCorner[0], topCorner[1], rightCorner[0], bottomCorner[1] + elevation];
   }
 
   /** Un bloc vu du dessus, son nom écrit dessus ; rend la place qu'il prend. */
-  private flatBlock(element: SVGElement, names: ProjectView, rectangle: Rect, text?: string): Box {
+  private flatBlock(element: SVGElement, project: ProjectView, rectangle: Rect, text?: string): Box {
     const offset = text ? FLAT_BLOCK.changedShadow : FLAT_BLOCK.shadow;
 
     element.append(
@@ -1653,14 +1666,14 @@ class RepoMapView {
       }),
     );
 
-    const { one, two, size } = nameLines(names.name, rectangle.width);
+    const { one, two, size } = nameLines(project.name, rectangle.width);
     const x = rectangle.x + rectangle.width / 2;
     const nameY = rectangle.y + (text ? FLAT_BLOCK.nameAboveStatusY : FLAT_BLOCK.nameY);
     const secondY = rectangle.y + (text ? FLAT_BLOCK.secondAboveStatusY : FLAT_BLOCK.secondY);
     const statusY = rectangle.y + (two ? FLAT_BLOCK.statusUnderTwoY : FLAT_BLOCK.statusY);
 
     element.append(
-      svg('title', {}, `${names.name}, ${counted(names.lines, 'ligne')}`),
+      svg('title', {}, `${project.name}, ${counted(project.lines, 'ligne')}`),
       this.written('text', one, x, nameY - (two ? FLAT_BLOCK.twoLinesUp : 0), size),
       ...(two ? [this.written('text', two, x, secondY, size)] : []),
       ...(text ? [this.written('text.st', text, x, statusY, FLAT_BLOCK.statusSize)] : []),
@@ -1672,7 +1685,7 @@ class RepoMapView {
   }
 
   private arc(from: string, to: string, up?: number): Curve {
-    const [point, box] = [this.tops.get(from)!, this.tops.get(to)!];
+    const [point, end] = [this.tops.get(from)!, this.tops.get(to)!];
     const key = [from, to].sort().join();
     const nth = this.bridges.get(key) ?? 0;
 
@@ -1680,13 +1693,13 @@ class RepoMapView {
 
     const lift =
       (BRIDGE.rise +
-        BRIDGE.perLength * Math.hypot(box[0] - point[0], box[1] - point[1]) +
+        BRIDGE.perLength * Math.hypot(end[0] - point[0], end[1] - point[1]) +
         nth * BRIDGE.next) *
       (up ?? 1);
 
     return (ratio) => [
-      point[0] + (box[0] - point[0]) * ratio,
-      point[1] + (box[1] - point[1]) * ratio - ARCH * lift * ratio * (1 - ratio),
+      point[0] + (end[0] - point[0]) * ratio,
+      point[1] + (end[1] - point[1]) * ratio - ARCH * lift * ratio * (1 - ratio),
     ];
   }
 
@@ -1701,11 +1714,11 @@ class RepoMapView {
   }
 
   private head(points: Point[], size: number): SVGPathElement {
-    const [box, point] = [points.at(-1)!, points.at(-2)!];
+    const [end, point] = [points.at(-1)!, points.at(-2)!];
 
     return svg('path.head', {
       d: `M${ARROW.tip} 0L${-size * ARROW.length} ${-size}V${size}Z`,
-      transform: `translate(${box[0].toFixed(1)} ${box[1].toFixed(1)}) rotate(${((Math.atan2(box[1] - point[1], box[0] - point[0]) * HALF_TURN) / Math.PI).toFixed(1)})`,
+      transform: `translate(${end[0].toFixed(1)} ${end[1].toFixed(1)}) rotate(${((Math.atan2(end[1] - point[1], end[0] - point[0]) * HALF_TURN) / Math.PI).toFixed(1)})`,
     });
   }
 
@@ -1748,12 +1761,12 @@ class RepoMapView {
         points[index],
         point,
       ])
-      .sort((first, box) => box[0] - first[0])
-      .map(([, point, box]): [Point, Point] => [point, box]);
+      .sort((first, second) => second[0] - first[0])
+      .map(([, point, end]): [Point, Point] => [point, end]);
   }
 
-  private mid([point, box]: [Point, Point], ratio = 0.5): Point {
-    return [point[0] + (box[0] - point[0]) * ratio, point[1] + (box[1] - point[1]) * ratio];
+  private mid([point, end]: [Point, Point], ratio = 0.5): Point {
+    return [point[0] + (end[0] - point[0]) * ratio, point[1] + (end[1] - point[1]) * ratio];
   }
 
   private ribbon(classId: string, points: Point[], arrow = true): SVGGElement {
@@ -1793,7 +1806,7 @@ class RepoMapView {
               },
             }
           : {},
-        svg('rect', { x: at.x, y: at.y, width: width, height: height, rx: 6 }),
+        svg('rect', { x: at.x, y: at.y, width, height, rx: 6 }),
         svg(
           'text',
           { x: at.centerX, y: at.centerY + fontSize * LABEL.baseline, 'font-size': fontSize },
@@ -1823,8 +1836,8 @@ class RepoMapView {
       svg(
         'g.link.cut',
         {},
-        BROKEN_ENDS.map(([first, box]) => {
-          const points = this.trace(curve, first, box);
+        BROKEN_ENDS.map(([left, top]) => {
+          const points = this.trace(curve, left, top);
 
           return [svg('path.halo', { d: this.line(points) }), svg('path.ln', { d: this.line(points) })];
         }),

@@ -74,7 +74,7 @@ const moduleEntries = (): Entry[] => [
 
 /** Les points, les patterns et les échanges. */
 const findingEntries = (): Entry[] => [
-  ...points.map(({ f: finding }, index) => ({
+  ...points.map(({ finding }, index) => ({
     kind: 'Point à examiner',
     label: finding.title,
     run: () => go('revue', String(index + 1)),
@@ -173,10 +173,10 @@ function find(text: string): Hit[] {
         words.every((word) => hit.haystack.includes(word)) ||
         (needle.length > 1 && hit.caps.startsWith(needle)),
     )
-    .map((hit, index) => ({ rank: rank(hit), i: index, x: hit }))
-    .sort((first, second) => first.rank - second.rank || first.i - second.i)
+    .map((hit, index) => ({ rank: rank(hit), index, hit }))
+    .sort((first, second) => first.rank - second.rank || first.index - second.index)
     .slice(0, MOST_RESULTS)
-    .map((hit) => hit.x);
+    .map((hit) => hit.hit);
 }
 
 function NoHit({ text }: { text: string }) {
@@ -225,7 +225,7 @@ export function Palette() {
       {text.trim() ? null : <p class="soft debut">Aller à une vue</p>}
       <ul role="listbox" id="hits" ref={list}>
         {hits.map((hit, index) => (
-          <HitRow key={index} index={index} at={at} run={run} x={hit} setAt={setAt} />
+          <HitRow key={index} index={index} at={at} run={run} hit={hit} setAt={setAt} />
         ))}
       </ul>
       {hits.length ? null : <NoHit text={text} />}
@@ -273,11 +273,11 @@ interface HitRowProps {
   index: number;
   at: number;
   run: (hit?: Hit) => void;
-  x: Hit;
+  hit: Hit;
   setAt: (value: number) => void;
 }
 
-function HitRow({ index: index, at, run, x: hit, setAt }: HitRowProps) {
+function HitRow({ index, at, run, hit, setAt }: HitRowProps) {
   return (
     <li
       class={`res${index === at ? ' ici' : ''}`}

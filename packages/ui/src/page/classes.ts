@@ -219,7 +219,7 @@ class ClassDiagram {
 
   private drawLinks(): void {
     // Un seul trait par couple : le lien le plus fort l'emporte.
-    const rank = Object.keys(ARROW);
+    const kinds = Object.keys(ARROW);
 
     const pairs = new Map<string, TypeEdge>();
 
@@ -228,7 +228,7 @@ class ClassDiagram {
         if (this.ids.has(edge[1]) && edge[0] !== edge[1]) {
           const key = `${edge[0]}>${edge[1]}`;
 
-          if (!pairs.has(key) || rank.indexOf(edge[2]) < rank.indexOf(pairs.get(key)![2]))
+          if (!pairs.has(key) || kinds.indexOf(edge[2]) < kinds.indexOf(pairs.get(key)![2]))
             pairs.set(key, edge);
         }
 

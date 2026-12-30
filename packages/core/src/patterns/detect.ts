@@ -118,7 +118,7 @@ interface ResolvedField {
 }
 interface Origin {
   field?: string;
-  param?: string;
+  parameter?: string;
   each: boolean;
 }
 
@@ -214,7 +214,7 @@ interface StrategyDetailsInput {
 interface EmitAdapterInput {
   target: TypeDeclaration;
   adapter: TypeDeclaration;
-  candidate: { field: ResolvedField; methods: Callable[]; renamed: boolean }[];
+  candidates: { field: ResolvedField; methods: Callable[]; renamed: boolean }[];
   named: boolean;
   isExternal: boolean;
   thin: boolean;
@@ -330,9 +330,11 @@ class PatternDetector {
     const fields = type.fields.filter((field) => field.isStatic && head(field.type) === type.name);
 
     if (type.kind !== 'class' || fields.length !== 1) return;
+
     const constructors = type.methods.filter(
       (callable) => callable.kind === 'constructor' && callable.name !== '<init>',
     );
+
     const locked =
       constructors.length > 0 && constructors.every((callable) => callable.visibility === 'private');
 
@@ -528,6 +530,7 @@ class PatternDetector {
 
       if (!callable) continue;
       const cloneable = type.implements.some((contractName) => CLONEABLE.test(head(contractName)));
+
       const subtypes = this.index
         .allSubtypes(type)
         .filter((type) => this.own(type).some((otherCallable) => otherCallable.name === callable.name));
@@ -601,15 +604,15 @@ class PatternDetector {
         ITERATOR_TYPE.test(head(contractName)),
       );
 
-      const symbol = type.methods.find((callable) => ITERATOR_SYMBOL.test(callable.name));
+      const iteratorMethod = type.methods.find((callable) => ITERATOR_SYMBOL.test(callable.name));
 
-      if (!it && !symbol) continue;
+      if (!it && !iteratorMethod) continue;
       if (it && head(it) === 'Stream' && type.lang !== 'rust') continue;
       const item = it ? TYPE_ARGUMENT.exec(it)?.[1] : undefined;
 
       iterables.push({
-        type: type,
-        role: ITERABLE_TYPE.test(it ?? '') || symbol ? 'Agrégat' : 'Itérateur',
+        type,
+        role: ITERABLE_TYPE.test(it ?? '') || iteratorMethod ? 'Agrégat' : 'Itérateur',
         evidence: it ? `\`${type.name}\` implémente \`${it}\`` : `\`${type.name}\` définit [Symbol.iterator]`,
         use:
           type.lang === 'java'
@@ -670,7 +673,7 @@ class PatternDetector {
         `double dispatch par accept() dans ${this.names(concreteTypes)}`,
       ],
       [
-        `Nouvelle opération : ${this.implVerb(type)} \`${type.name}\`, puis \`element.accept(visiteur)\`.`,
+        `Nouvelle opération : ${this.implementationVerb(type)} \`${type.name}\`, puis \`element.accept(visiteur)\`.`,
         `Nouvel élément : ajouter une méthode à \`${type.name}\` et l’implémenter dans ${types.length} visiteur(s).`,
       ],
     );
@@ -715,7 +718,7 @@ class PatternDetector {
         [`\`${callable.name}()\` récursif dans ${this.names(non)}`],
         [
           `Assembler l’arbre d’expressions puis appeler \`${callable.name}(…)\` à la racine.`,
-          `Nouvelle règle : ${this.implVerb(type)} \`${type.name}\`.`,
+          `Nouvelle règle : ${this.implementationVerb(type)} \`${type.name}\`.`,
         ],
       );
 
@@ -800,6 +803,7 @@ class PatternDetector {
             : `cible le type concret ${one.type!.name}`,
       });
     else wrapper.decorators.push(otherType);
+
     wrapper.evidence.push(
       `\`${otherType.name}.${delegated[0].name}()\` délègue à \`${one.field.name}\` (${one.type!.name})`,
     );
@@ -829,8 +833,8 @@ class PatternDetector {
       this.emitComposite({
         subject: otherType,
         composite: type,
-        childrenField: childrenField,
-        recursive: recursive,
+        childrenField,
+        recursive,
         add,
       });
     }
@@ -839,8 +843,8 @@ class PatternDetector {
   private emitComposite({
     subject: type,
     composite: otherType,
-    childrenField: childrenField,
-    recursive: recursive,
+    childrenField,
+    recursive,
     add,
   }: EmitCompositeInput): void {
     const leaves = this.concrete(type).filter((type) => type !== otherType);
@@ -962,7 +966,7 @@ class PatternDetector {
       wrapper.evidence.slice(0, SHOWN.some),
       [
         `Envelopper à la construction : \`${all.find((type) => !type.isAbstract)?.name ?? all[0].name}(${subjects[0]?.name ?? type.name})\` ; le résultat reste un \`${type.name}\`.`,
-        `Nouveau décorateur : ${this.implVerb(type)} \`${type.name}\`, garder une référence et déléguer ${this.signatures(type, 2)}.`,
+        `Nouveau décorateur : ${this.implementationVerb(type)} \`${type.name}\`, garder une référence et déléguer ${this.signatures(type, 2)}.`,
       ],
     );
 
@@ -1058,7 +1062,7 @@ class PatternDetector {
         ...(undo ? ['annulation prise en charge'] : []),
       ],
       [
-        `Nouvelle action : ${this.implVerb(type)} \`${type.name}\` (${this.signatures(type)}).`,
+        `Nouvelle action : ${this.implementationVerb(type)} \`${type.name}\` (${this.signatures(type)}).`,
         ...(caller[0] ? [`La soumettre à \`${caller[0].name}\`.`] : []),
       ],
       undo ? 'avec annulation' : undefined,
@@ -1088,7 +1092,7 @@ class PatternDetector {
         )
           continue;
 
-        const { adders, notifiers: notifiers } = this.findSubscriptions(type, field, otherType, flag);
+        const { adders, notifiers } = this.findSubscriptions(type, field, otherType, flag);
 
         if (!adders.length || !notifiers.length) continue;
 
@@ -1105,11 +1109,11 @@ class PatternDetector {
 
         this.emitObserver({
           subject: type,
-          hasEvents: hasEvents,
-          observers: observers,
+          hasEvents,
+          observers,
           observer: otherType,
-          notifiers: notifiers,
-          field: field,
+          notifiers,
+          field,
           adders,
           off,
           usesCallbacks: flag,
@@ -1130,11 +1134,11 @@ class PatternDetector {
 
   private emitObserver({
     subject: type,
-    hasEvents: hasEvents,
-    observers: observers,
+    hasEvents,
+    observers,
     observer: otherType,
-    notifiers: notifiers,
-    field: field,
+    notifiers,
+    field,
     adders,
     off,
     usesCallbacks: flag,
@@ -1193,7 +1197,7 @@ class PatternDetector {
         ),
     );
 
-    return { adders, notifiers: notifiers };
+    return { adders, notifiers };
   }
 
   private detectEventEmitter(type: TypeDeclaration): void {
@@ -1231,7 +1235,7 @@ class PatternDetector {
 
           if (otherType)
             (heard.get(otherType) ?? heard.set(otherType, []).get(otherType)!).push({
-              type: type,
+              type,
               method: callable,
             });
         }
@@ -1287,16 +1291,17 @@ class PatternDetector {
             (callable.assigns.length || RESTORE_METHOD.test(callable.name)),
         );
 
-        return callee ? [{ s: method, r: callee, m: product }] : [];
+        return callee ? [{ save: method, restore: callee, memento: product }] : [];
       });
 
-      for (const { s: callable, r: otherCallable, m: otherType } of pairs) {
+      for (const { save: callable, restore: otherCallable, memento: otherType } of pairs) {
         const hint =
           MEMENTO_NAME.test(otherType.name) ||
           SAVE_METHOD.test(callable.name) ||
           ROLLBACK_METHOD.test(otherCallable.name);
 
         if (!hint) continue;
+
         const care = this.types.filter(
           (innerType) =>
             innerType !== type && this.fieldsOf(innerType).some((field) => field.type === otherType),
@@ -1328,26 +1333,27 @@ class PatternDetector {
 
   private detectMediator(type: TypeDeclaration): void {
     if (this.taken.get(type.id)) return;
-    const absolute = [type, ...this.supers(type)];
+    const ownAndSupers = [type, ...this.supers(type)];
+
     const knows = this.fieldsOf(type).filter(
-      (field) => field.type && field.type !== type && !absolute.includes(field.type),
+      (field) => field.type && field.type !== type && !ownAndSupers.includes(field.type),
     );
 
-    const column = [
+    const colleagues = [
       ...new Set(knows.flatMap((field) => [field.type!, ...this.index.allSubtypes(field.type!)])),
     ].filter((type) =>
       [type, ...this.supers(type)].some((type) =>
-        this.fieldsOf(type).some((field) => field.type && absolute.includes(field.type)),
+        this.fieldsOf(type).some((field) => field.type && ownAndSupers.includes(field.type)),
       ),
     );
 
-    const back = column.filter((type) =>
+    const back = colleagues.filter((type) =>
       type.methods.some((callable) =>
         [type, ...this.supers(type)].some((otherType) =>
           this.fieldsOf(otherType).some(
             (field) =>
               field.type &&
-              absolute.includes(field.type) &&
+              ownAndSupers.includes(field.type) &&
               this.callsOn(
                 callable,
                 otherType === type ? type : { ...type, fields: [...type.fields, ...otherType.fields] },
@@ -1358,15 +1364,16 @@ class PatternDetector {
       ),
     );
 
-    if (new Set(column.filter((type) => !type.isAbstract)).size < 2 || !back.length) return;
+    if (new Set(colleagues.filter((type) => !type.isAbstract)).size < 2 || !back.length) return;
     if (
       !type.methods.some((callable) =>
         knows.some((field) => this.callsOn(callable, type, field.field.name).length),
       )
     )
       return;
+
     const contract = this.supers(type).find((type) =>
-      column.some((otherType) => this.fieldsOf(otherType).some((field) => field.type === type)),
+      colleagues.some((otherType) => this.fieldsOf(otherType).some((field) => field.type === type)),
     );
 
     this.emit(
@@ -1376,16 +1383,16 @@ class PatternDetector {
       [
         ...(contract ? [this.role('Médiateur', contract)] : []),
         this.role('Médiateur concret', type),
-        ...column.map((type) => this.role('Collègue', type)),
+        ...colleagues.map((type) => this.role('Collègue', type)),
       ],
-      [`${this.names(column)} passent par ${type.name} et réciproquement`],
+      [`${this.names(colleagues)} passent par ${type.name} et réciproquement`],
       [
         `Un collègue s’adresse au médiateur, jamais à un autre collègue.`,
         `Nouveau collègue : l’enregistrer auprès de \`${type.name}\`.`,
       ],
     );
 
-    this.take('Mediator', type, ...(contract ? [contract] : []), ...column);
+    this.take('Mediator', type, ...(contract ? [contract] : []), ...colleagues);
   }
 
   private detectFactories(): void {
@@ -1421,7 +1428,7 @@ class PatternDetector {
 
         return { method, product, by };
       })
-      .filter((candidate) => candidate.product && candidate.by.length);
+      .filter((candidates) => candidates.product && candidates.by.length);
 
     if (!slots.length) return;
     const products = [...new Set(slots.map((slot) => slot.product!))];
@@ -1430,10 +1437,10 @@ class PatternDetector {
 
     if (products.length >= 2) {
       this.detectAbstractFactory({
-        subtypes: subtypes,
-        type: type,
+        subtypes,
+        type,
         products,
-        concreteTypes: concreteTypes,
+        concreteTypes,
         slots,
       });
     } else {
@@ -1469,7 +1476,7 @@ class PatternDetector {
         ...(uses ? [`utilisée par \`${uses.name}()\``] : []),
       ],
       [
-        `Nouveau produit : ${this.implVerb(products[0])} \`${products[0].name}\`, puis un créateur qui redéfinit \`${slots[0].method.name}()\`.`,
+        `Nouveau produit : ${this.implementationVerb(products[0])} \`${products[0].name}\`, puis un créateur qui redéfinit \`${slots[0].method.name}()\`.`,
       ],
     );
 
@@ -1500,10 +1507,10 @@ class PatternDetector {
   }
 
   private detectAbstractFactory({
-    subtypes: subtypes,
-    type: type,
+    subtypes,
+    type,
     products,
-    concreteTypes: concreteTypes,
+    concreteTypes,
     slots,
   }: DetectAbstractFactoryInput): void {
     const chooser = [...this.index.units()].find(
@@ -1518,11 +1525,11 @@ class PatternDetector {
     );
 
     this.emitAbstractFactory({
-      subtypes: subtypes,
-      type: type,
+      subtypes,
+      type,
       chooser,
       products,
-      concreteTypes: concreteTypes,
+      concreteTypes,
       slots,
     });
 
@@ -1530,11 +1537,11 @@ class PatternDetector {
   }
 
   private emitAbstractFactory({
-    subtypes: subtypes,
-    type: type,
+    subtypes,
+    type,
     chooser,
     products,
-    concreteTypes: concreteTypes,
+    concreteTypes,
     slots,
   }: EmitAbstractFactoryInput): void {
     const missing = this.missingFamilies(subtypes, type, chooser);
@@ -1564,7 +1571,7 @@ class PatternDetector {
       ],
       [
         `Choisir une fabrique (${this.names(subtypes)}) au démarrage et l’injecter sous le type \`${type.name}\`.`,
-        `Nouvelle famille : ${this.implVerb(type)} \`${type.name}\` et fournir ${products.length} produits.`,
+        `Nouvelle famille : ${this.implementationVerb(type)} \`${type.name}\` et fournir ${products.length} produits.`,
       ],
       undefined,
       { missing },
@@ -1646,7 +1653,7 @@ class PatternDetector {
       [`\`${chooser.name}()\` choisit entre ${this.names(made)}`],
       [
         `Obtenir l’objet par \`${chooser.name}(${chooser.callable.parameters.map((parameter) => parameter.name).join(', ')})\`, jamais par \`new\`.`,
-        `Nouvelle variante : ${this.implVerb(type)} \`${type.name}\` et ajouter un cas dans \`${chooser.name}\`.`,
+        `Nouvelle variante : ${this.implementationVerb(type)} \`${type.name}\` et ajouter un cas dans \`${chooser.name}\`.`,
       ],
       'fabrique paramétrée',
     );
@@ -1805,7 +1812,7 @@ class PatternDetector {
     this.emitAlternatives({
       subject: type,
       contexts: context,
-      implementations: implementations,
+      implementations,
       objects,
       users,
     });
@@ -1814,7 +1821,7 @@ class PatternDetector {
   private emitAlternatives({
     subject: type,
     contexts: context,
-    implementations: implementations,
+    implementations,
     objects,
     users,
   }: EmitAlternativesInput): void {
@@ -1832,10 +1839,10 @@ class PatternDetector {
       users,
       objects,
       subject: type,
-      isAlgorithm: isAlgorithm,
+      isAlgorithm,
       real,
-      implementations: implementations,
-      registry: registry,
+      implementations,
+      registry,
     });
 
     this.take('Strategy', type, ...implementations);
@@ -1846,10 +1853,10 @@ class PatternDetector {
     users,
     objects,
     subject: type,
-    isAlgorithm: isAlgorithm,
+    isAlgorithm,
     real,
-    implementations: implementations,
-    registry: registry,
+    implementations,
+    registry,
   }: EmitStrategyInput): void {
     const first = context[0] ? { name: context[0].type.name, method: context[0].call } : users[0];
     const mixed = objects.length || users.some((user) => !user.type);
@@ -1880,7 +1887,7 @@ class PatternDetector {
         `\`${first.name}\` appelle \`${first.method}()\` via l’abstraction`,
       ],
       [
-        `Nouvelle variante : ${this.implVerb(type)} \`${type.name}\` (${this.signatures(type)}).`,
+        `Nouvelle variante : ${this.implementationVerb(type)} \`${type.name}\` (${this.signatures(type)}).`,
         registry
           ? KEYED.test(registry.field!.field.type)
             ? `L’enregistrer dans \`${registry.type.name}.${registry.field!.field.name}\`, où se fait le choix par clé.`
@@ -1888,13 +1895,13 @@ class PatternDetector {
           : `La fournir à \`${first.name}\`${context[0]?.field ? ' à la construction' : ''}.`,
       ],
       registry ? 'registre' : undefined,
-      this.strategyDetails({ real, implementations: implementations, mixed, uses, subject: type, objects }),
+      this.strategyDetails({ real, implementations, mixed, uses, subject: type, objects }),
     );
   }
 
   private strategyDetails({
     real,
-    implementations: implementations,
+    implementations,
     mixed,
     uses,
     subject: type,
@@ -1950,9 +1957,7 @@ class PatternDetector {
     return uses;
   }
 
-  private findContexts(
-    type: TypeDeclaration,
-  ): {
+  private findContexts(type: TypeDeclaration): {
     type: TypeDeclaration;
     field?: ResolvedField;
     call?: string;
@@ -1998,7 +2003,7 @@ class PatternDetector {
         if (call)
           context.push({
             type: otherType,
-            field: field,
+            field,
             call: call.name,
             reassign,
             hasSubtypes: this.index.subtypesOf(otherType).length > 0,
@@ -2034,23 +2039,23 @@ class PatternDetector {
     type: TypeDeclaration,
     implementations: TypeDeclaration[],
   ): void {
-    const reference = this.index.allSubtypes(bridge.type);
+    const refinements = this.index.allSubtypes(bridge.type);
 
     this.emit(
       'Bridge',
       bridge.type,
-      START.possible + (reference.length > 1 ? CLUE.solid : 0) + (bridge.type.isAbstract ? CLUE.faint : 0),
+      START.possible + (refinements.length > 1 ? CLUE.solid : 0) + (bridge.type.isAbstract ? CLUE.faint : 0),
       [
         this.role('Abstraction', bridge.type),
-        ...reference.map((type) => this.role('Abstraction raffinée', type)),
+        ...refinements.map((type) => this.role('Abstraction raffinée', type)),
         this.role('Implémentation', type),
         ...implementations.map((type) => this.role('Implémentation concrète', type)),
       ],
       [
-        `\`${bridge.type.name}.${bridge.field!.field.name}\` relie deux hiérarchies (${reference.length} × ${implementations.length})`,
+        `\`${bridge.type.name}.${bridge.field!.field.name}\` relie deux hiérarchies (${refinements.length} × ${implementations.length})`,
       ],
       [
-        `Combiner librement une abstraction (${this.names(reference, 2)}) et une implémentation (${this.names(implementations, 2)}).`,
+        `Combiner librement une abstraction (${this.names(refinements, 2)}) et une implémentation (${this.names(implementations, 2)}).`,
       ],
     );
   }
@@ -2082,7 +2087,7 @@ class PatternDetector {
       ],
       [
         `Appeler \`${state.type.name}\` : il délègue à l’état courant.`,
-        `Nouvel état : ${this.implVerb(type)} \`${type.name}\` et revoir les transitions entrantes.`,
+        `Nouvel état : ${this.implementationVerb(type)} \`${type.name}\` et revoir les transitions entrantes.`,
       ],
     );
   }
@@ -2107,11 +2112,12 @@ class PatternDetector {
         .filter((callable) => callable.isAbstract && callable.kind === 'method')
         .map((callable) => callable.name),
     );
+
     const factory = this.taken.get(type.id) === 'Factory Method';
 
     const template = type.methods
       .map((method) => ({
-        m: method,
+        memento: method,
         homes: [
           ...new Set(
             method.isAbstract || method.kind !== 'method'
@@ -2122,7 +2128,7 @@ class PatternDetector {
           ),
         ],
       }))
-      .filter((candidate) => candidate.homes.length)
+      .filter((candidates) => candidates.homes.length)
       .sort((first, second) => second.homes.length - first.homes.length)[0];
 
     const subtypes = this.concrete(type);
@@ -2141,13 +2147,13 @@ class PatternDetector {
       START.good + (template.homes.length > 1 ? CLUE.solid : 0) + (subtypes.length > 1 ? CLUE.light : 0),
       [
         this.role('Modèle', type),
-        this.role('squelette', type, template.m),
+        this.role('squelette', type, template.memento),
         ...subtypes.map((type) => this.role('Variante', type)),
       ],
-      [`\`${template.m.name}()\` enchaîne ${template.homes.map((home) => `\`${home}()\``).join(', ')}`],
+      [`\`${template.memento.name}()\` enchaîne ${template.homes.map((home) => `\`${home}()\``).join(', ')}`],
       [
-        `Appeler \`${template.m.name}(…)\` sur une variante.`,
-        `Nouvelle variante : ${this.implVerb(type)} \`${type.name}\` et fournir ${template.homes.map((home) => `\`${home}()\``).join(', ')} sans toucher au squelette.`,
+        `Appeler \`${template.memento.name}(…)\` sur une variante.`,
+        `Nouvelle variante : ${this.implementationVerb(type)} \`${type.name}\` et fournir ${template.homes.map((home) => `\`${home}()\``).join(', ')} sans toucher au squelette.`,
       ],
     );
   }
@@ -2177,56 +2183,58 @@ class PatternDetector {
         head(field.field.type),
     );
 
-    const candidate = this.findDelegates(fields, type, target);
+    const candidates = this.findDelegates(fields, type, target);
 
     const named = ADAPTER_NAME.test(type.name);
-    const extension = candidate[0] && !candidate[0].field.type;
-    const thin =
-      candidate[0] &&
-      candidate[0].methods.every((callable) => callable.endLine - callable.line < THIN_METHOD_LINES);
+    const isExternal = candidates[0] && !candidates[0].field.type;
 
-    if (candidate.length !== 1 && !(named && candidate.length)) return;
-    this.emitAdapter({ target, adapter: type, candidate: candidate, named, isExternal: extension, thin });
+    const thin =
+      candidates[0] &&
+      candidates[0].methods.every((callable) => callable.endLine - callable.line < THIN_METHOD_LINES);
+
+    if (candidates.length !== 1 && !(named && candidates.length)) return;
+    this.emitAdapter({ target, adapter: type, candidates, named, isExternal, thin });
   }
 
   private emitAdapter({
     target,
     adapter: type,
-    candidate: candidate,
+    candidates,
     named,
-    isExternal: extension,
+    isExternal,
     thin,
   }: EmitAdapterInput): void {
     const total = this.own(target).filter((callable) =>
       this.publicMethods(type).some((otherCallable) => otherCallable.name === callable.name),
     ).length;
-    const full = candidate[0].methods.length === total;
+
+    const full = candidates[0].methods.length === total;
 
     this.emit(
       'Adapter',
       type,
       START.guess +
         (named ? CLUE.decisive : 0) +
-        (extension ? CLUE.fair : 0) +
+        (isExternal ? CLUE.fair : 0) +
         (full && thin ? CLUE.fair : 0),
       [
         this.role('Cible', target),
         this.role('Adaptateur', type),
-        ...(candidate[0].field.type
-          ? [this.role('Adapté', candidate[0].field.type)]
+        ...(candidates[0].field.type
+          ? [this.role('Adapté', candidates[0].field.type)]
           : [
               {
                 role: 'Adapté (externe)',
-                name: head(candidate[0].field.field.type),
-                loc: { file: type.file, line: candidate[0].field.field.line },
+                name: head(candidates[0].field.field.type),
+                loc: { file: type.file, line: candidates[0].field.field.line },
               },
             ]),
       ],
       [
-        `${candidate[0].methods.length}/${total} méthodes de ${target.name} traduites vers \`${candidate[0].field.field.name}\` (${head(candidate[0].field.field.type)})`,
+        `${candidates[0].methods.length}/${total} méthodes de ${target.name} traduites vers \`${candidates[0].field.field.name}\` (${head(candidates[0].field.field.type)})`,
       ],
       [
-        `Manipuler sous le type \`${target.name}\` ; seul \`${type.name}\` connaît \`${head(candidate[0].field.field.type)}\`.`,
+        `Manipuler sous le type \`${target.name}\` ; seul \`${type.name}\` connaît \`${head(candidates[0].field.field.type)}\`.`,
       ],
     );
   }
@@ -2236,7 +2244,7 @@ class PatternDetector {
     type: TypeDeclaration,
     target: TypeDeclaration,
   ): { field: ResolvedField; methods: Callable[]; renamed: boolean }[] {
-    const candidate = fields
+    const candidates = fields
       .map((field) => {
         const methods = this.publicMethods(type).filter(
           (callable) =>
@@ -2253,14 +2261,14 @@ class PatternDetector {
         };
       })
       .filter(
-        (candidate) =>
-          candidate.methods.length &&
-          candidate.renamed &&
-          candidate.field.type !== target &&
-          !(candidate.field.type && this.index.isSubtype(candidate.field.type, target)),
+        (candidates) =>
+          candidates.methods.length &&
+          candidates.renamed &&
+          candidates.field.type !== target &&
+          !(candidates.field.type && this.index.isSubtype(candidates.field.type, target)),
       );
 
-    return candidate;
+    return candidates;
   }
 
   private detectFacades(): void {
@@ -2333,7 +2341,7 @@ class PatternDetector {
   }
 
   private detectFacade(type: TypeDeclaration): void {
-    const sub = this.fieldsOf(type).filter(
+    const subsystems = this.fieldsOf(type).filter(
       (field) =>
         field.type &&
         !field.many &&
@@ -2342,12 +2350,12 @@ class PatternDetector {
         field.type.project === type.project,
     );
 
-    const kinds = new Set(sub.map((field) => field.type));
+    const kinds = new Set(subsystems.map((field) => field.type));
 
     const orchestrators = this.own(type).filter(
       (callable) =>
         new Set(
-          sub
+          subsystems
             .filter((field) => this.callsOn(callable, type, field.field.name).length)
             .map((field) => field.type),
         ).size >= 2,
@@ -2356,7 +2364,7 @@ class PatternDetector {
     const named = FACADE_NAME.test(type.name);
 
     if (!orchestrators.length || kinds.size < (named ? 2 : MIN_UNNAMED_PARTS)) return;
-    if (sub.some((field) => this.fieldsOf(field.type!).some((field) => field.type === type))) return;
+    if (subsystems.some((field) => this.fieldsOf(field.type!).some((field) => field.type === type))) return;
 
     this.emit(
       'Facade',
@@ -2467,7 +2475,7 @@ class PatternDetector {
       if (origin) return origin;
     }
 
-    if (callable.parameters.some((parameter) => parameter.name === id)) return { param: id, each: false };
+    if (callable.parameters.some((parameter) => parameter.name === id)) return { parameter: id, each: false };
     if (type.fields.some((field) => field.name === id)) return { field: id, each: false };
 
     return undefined;
@@ -2534,7 +2542,7 @@ class PatternDetector {
     );
   }
 
-  private implVerb(type: TypeDeclaration): 'implémenter le trait' | 'implémenter' | 'étendre' {
+  private implementationVerb(type: TypeDeclaration): 'implémenter le trait' | 'implémenter' | 'étendre' {
     return type.kind === 'trait'
       ? 'implémenter le trait'
       : type.kind === 'interface'
@@ -2686,7 +2694,7 @@ class PatternDetector {
         setter
           ? `Chaîner avec \`${setter.name}(suivant)\`, puis appeler \`${callable.name}(…)\` sur le premier maillon.`
           : `Fournir le maillon suivant à la construction, puis appeler \`${callable.name}(…)\` sur le premier.`,
-        `Nouveau maillon : ${this.implVerb(type)} \`${type.name}\`.`,
+        `Nouveau maillon : ${this.implementationVerb(type)} \`${type.name}\`.`,
       ],
     );
 

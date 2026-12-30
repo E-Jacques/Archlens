@@ -58,7 +58,7 @@ function grammarOf(file: string): Grammar | undefined {
 
 export const isSource = (file: string): boolean => grammarOf(file) !== undefined;
 
-export const langOf = (file: string): otherLanguage | undefined => {
+export const languageOf = (file: string): otherLanguage | undefined => {
   const grammar = grammarOf(file);
 
   return grammar === 'tsx' ? 'typescript' : grammar;

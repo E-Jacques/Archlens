@@ -55,13 +55,13 @@ export async function copy(text: string, done = 'Copié'): Promise<void> {
     toast(done);
   } catch {
     // file:// sans presse-papiers : on retombe sur la sélection.
-    const theme = Object.assign(document.createElement('textarea'), { value: text });
+    const area = Object.assign(document.createElement('textarea'), { value: text });
 
-    theme.style.cssText = 'position:fixed;opacity:0';
-    document.body.append(theme);
-    theme.select();
+    area.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(area);
+    area.select();
     toast(document.execCommand('copy') ? done : 'Copie refusée par le navigateur');
-    theme.remove();
+    area.remove();
   }
 }
 

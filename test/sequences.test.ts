@@ -27,6 +27,7 @@ function lines(sequence: SequenceView): string[] {
     out.push(
       `${pad}${SIGN[node.status ?? ''] ?? ''}${names.get(node.to)}.${node.text}${node.inside ? ' *' : ''}`,
     );
+
     node.body.forEach((node) => walk(node, depth + 1));
   };
 
@@ -307,6 +308,7 @@ test('Rust : un trait réalisé dans un autre fichier que le type, sans compter 
   );
 
   assert.deepEqual(lines(sequence), ['main.rs.GET /shelf', '  PgStore.load(id)']);
+
   assert.equal(
     sequence.call.body.length && 'def' in sequence.call.body[0] && sequence.call.body[0].def!.file,
     'src/pg_store.rs',

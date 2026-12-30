@@ -11,7 +11,7 @@ export type TypeRow = View['types'][number];
 export type FindingRow = View['findings'][number];
 export type PatternRow = View['patterns'][number];
 export type ModuleRow = View['projects'][number];
-export type RefRow = View['refs'][number];
+export type ReferenceRow = View['refs'][number];
 export type InterfaceRow = View['interfaces'][number];
 export type Delta = NonNullable<View['review']>['delta'];
 export type Touch = Delta['touches'][number];
@@ -27,8 +27,8 @@ export type SourceLocation = { file: string; line: number };
 export const SEVERITIES = ['critique', 'haute', 'moyenne', 'faible', 'info'];
 /** Constats assez graves pour demander un avis, avec leur rang dans `V.findings`. */
 export const points = VIEW.findings
-  .map((finding, index) => ({ f: finding, i: index }))
-  .filter(({ f: finding }) => SEVERITIES.indexOf(finding.severity) < DECISIVE_SEVERITIES);
+  .map((finding, index) => ({ finding, index }))
+  .filter(({ finding }) => SEVERITIES.indexOf(finding.severity) < DECISIVE_SEVERITIES);
 export const ROLE: Record<string, string> = {
   server: 'expose',
   client: 'appelle',
@@ -42,7 +42,7 @@ export const projects = byId(VIEW.projects);
 export const packages = byId(VIEW.packages);
 export const types = byId(VIEW.types);
 
-const LANG: Record<string, string> = {
+const LANGUAGE_NAMES: Record<string, string> = {
   typescript: 'TypeScript',
   java: 'Java',
   rust: 'Rust',
@@ -52,6 +52,6 @@ const LANG: Record<string, string> = {
   nx: 'Nx',
 };
 
-export const nice = (text: string): string => LANG[text] ?? text;
+export const nice = (text: string): string => LANGUAGE_NAMES[text] ?? text;
 /** Ce que la branche change, élément par élément. */
 export const DELTA = REVIEW?.delta;

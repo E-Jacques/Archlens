@@ -9,7 +9,7 @@ const SHORT_SHA = 8;
 const LOCAL_BRANCH = 'refs/heads/';
 
 const ORIGIN_PREFIX = /^origin\//;
-const REF_PREFIX = /^refs\/(heads|remotes)\//;
+const REFERENCE_PREFIX = /^refs\/(heads|remotes)\//;
 
 const GITHUB_REMOTE =
   /^(?:https?:\/\/(?:[^/@]+@)?|ssh:\/\/git@|git@)(?:ssh\.)?github\.com(?::\d+)?[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
@@ -115,7 +115,7 @@ export function branches(root: string): Branch[] {
 
   return all.flatMap(([reference, head, at, subject]) => {
     const remote = reference.startsWith('refs/remotes/');
-    const name = reference.replace(REF_PREFIX, '');
+    const name = reference.replace(REFERENCE_PREFIX, '');
 
     if (remote && local.has(name.slice(name.indexOf('/') + 1))) return [];
 

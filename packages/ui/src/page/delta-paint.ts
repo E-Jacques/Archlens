@@ -207,7 +207,7 @@ class DeltaPainter {
 
   private drawLinks(): void {
     for (const link of this.links) {
-      const [point, parts, otherPoint] = [
+      const [point, control, otherPoint] = [
         this.toScreen(...link.begin),
         this.toScreen(...link.control),
         this.toScreen(...link.finish),
@@ -224,7 +224,7 @@ class DeltaPainter {
                 ? ALPHA.codeLink
                 : ALPHA.exchange;
 
-      const angle = Math.atan2(otherPoint[1] - parts[1], otherPoint[0] - parts[0]);
+      const angle = Math.atan2(otherPoint[1] - control[1], otherPoint[0] - control[0]);
       const tip = 13;
 
       this.pen.strokeStyle = this.pen.fillStyle = this.tone(link.link.status);
@@ -234,7 +234,7 @@ class DeltaPainter {
       this.pen.moveTo(...point);
 
       this.pen.quadraticCurveTo(
-        ...parts,
+        ...control,
         otherPoint[0] - Math.cos(angle) * tip * ARROW.back,
         otherPoint[1] - Math.sin(angle) * tip * ARROW.back,
       );
@@ -261,7 +261,7 @@ class DeltaPainter {
 
       const on =
         (!this.focus || this.focus.modules.has(box.module.id)) &&
-        (!status || !box.cards.length || box.cards.some((parts) => this.shown.has(parts.touch.status)));
+        (!status || !box.cards.length || box.cards.some((card) => this.shown.has(card.touch.status)));
 
       this.pen.globalAlpha = on ? 1 : ALPHA.unlitBox;
       box.on = on;
@@ -283,21 +283,21 @@ class DeltaPainter {
       this.pen.setLineDash([]);
 
       if (!this.tiny) {
-        this.boxTitle({ boxY: boxY, box: box, status: status, boxX: boxX, color, boxWidth: boxWidth });
+        this.boxTitle({ boxY, box, status, boxX, color, boxWidth });
       }
 
-      for (const parts of box.cards) this.drawCard(box, parts);
+      for (const card of box.cards) this.drawCard(box, card);
     }
   }
 
-  private drawCard(box: DeltaBox, parts: DeltaCard): void {
-    const [cardX, cardY] = this.toScreen(parts.x, parts.y);
-    const [cardWidth, cardHeight] = [parts.width * this.scale, parts.height * this.scale];
+  private drawCard(box: DeltaBox, card: DeltaCard): void {
+    const [cardX, cardY] = this.toScreen(card.x, card.y);
+    const [cardWidth, cardHeight] = [card.width * this.scale, card.height * this.scale];
 
     if (this.off(cardX, cardY, cardWidth, cardHeight)) return;
-    const touch = parts.touch;
+    const touch = card.touch;
     const color = this.tone(touch.status);
-    const selector = touch.id === this.chosen;
+    const isChosen = touch.id === this.chosen;
 
     this.pen.globalAlpha = !this.shown.has(touch.status)
       ? ALPHA.filteredCard
@@ -310,26 +310,26 @@ class DeltaPainter {
 
     this.cardBack({
       words,
-      color: color,
-      cardX: cardX,
-      cardY: cardY,
-      cardHeight: cardHeight,
-      cardWidth: cardWidth,
+      color,
+      cardX,
+      cardY,
+      cardHeight,
+      cardWidth,
     });
 
-    if (selector) {
+    if (isChosen) {
       this.ring(cardX, cardY, cardWidth, cardHeight);
     }
 
     if (words) {
       this.cardText({
-        cardX: cardX,
-        cardWidth: cardWidth,
-        touch: touch,
-        cardY: cardY,
-        cardHeight: cardHeight,
-        color: color,
-        card: parts,
+        cardX,
+        cardWidth,
+        touch,
+        cardY,
+        cardHeight,
+        color,
+        card,
       });
     }
 
@@ -373,15 +373,7 @@ class DeltaPainter {
     );
   }
 
-  private cardText({
-    cardX: cardX,
-    cardWidth: cardWidth,
-    touch: touch,
-    cardY: cardY,
-    cardHeight: cardHeight,
-    color: color,
-    card: parts,
-  }: CardTextInput): void {
+  private cardText({ cardX, cardWidth, touch, cardY, cardHeight, color, card }: CardTextInput): void {
     const size = Math.min(
       CARD.name * Math.max(this.scale, 1),
       Math.max(CARD.name * this.scale, CARD.leastName),
@@ -389,6 +381,7 @@ class DeltaPainter {
 
     const fine = SMALL_TEXT * this.scale >= LEAST_READABLE;
     const left = cardX + CARD.left * this.scale;
+
     const room =
       cardWidth - CARD.margins * this.scale - (alarmed.has(touch.id) ? CARD.alarm * this.scale : 0);
 
@@ -400,6 +393,7 @@ class DeltaPainter {
     const prefixWidth = this.wide(text, WEIGHT.heavy) * size;
 
     this.text(text, left, baseline, size, WEIGHT.heavy, color);
+
     this.text(
       touch.name,
       left + prefixWidth,
@@ -421,15 +415,15 @@ class DeltaPainter {
         room,
       );
 
-      parts.lines.forEach((part, index) =>
+      card.lines.forEach((part, index) =>
         this.cardLine(part, left, cardY + (CARD.linesY + index * ROW.height) * this.scale, cardWidth),
       );
 
-      if (parts.more)
+      if (card.more)
         this.text(
-          `et ${parts.more} de plus`,
+          `et ${card.more} de plus`,
           left,
-          cardY + (CARD.linesY + parts.lines.length * ROW.height) * this.scale,
+          cardY + (CARD.linesY + card.lines.length * ROW.height) * this.scale,
           CARD.kindSize * this.scale,
           WEIGHT.regular,
           this.colors.soft,
@@ -437,14 +431,7 @@ class DeltaPainter {
     }
   }
 
-  private boxTitle({
-    boxY: boxY,
-    box: box,
-    status: status,
-    boxX: boxX,
-    color,
-    boxWidth: boxWidth,
-  }: BoxTitleInput): void {
+  private boxTitle({ boxY, box, status, boxX, color, boxWidth }: BoxTitleInput): void {
     const size = Math.min(TITLE.most, Math.max(TITLE.size * this.scale, TITLE.least));
 
     const base =
@@ -480,14 +467,7 @@ class DeltaPainter {
       );
   }
 
-  private cardBack({
-    words,
-    color: color,
-    cardX: cardX,
-    cardY: cardY,
-    cardHeight: cardHeight,
-    cardWidth: cardWidth,
-  }: CardBackInput): void {
+  private cardBack({ words, color, cardX, cardY, cardHeight, cardWidth }: CardBackInput): void {
     if (!words) {
       this.pen.fillStyle = color;
       this.pen.fill();
@@ -506,6 +486,7 @@ class DeltaPainter {
 
   private alarm(centerX: number, cardWidth: number, centerY: number): void {
     const radius = Math.max(ALARM.leastRadius, ALARM.radius * this.scale);
+
     const [alarmX, alarmY] = [
       centerX + cardWidth - radius - ALARM.gap * this.scale,
       centerY + radius + ALARM.gap * this.scale,
@@ -516,6 +497,7 @@ class DeltaPainter {
     this.pen.fillStyle = this.colors.ink;
     this.pen.fill();
     this.pen.textAlign = 'center';
+
     this.text(
       '!',
       alarmX,
@@ -524,6 +506,7 @@ class DeltaPainter {
       WEIGHT.heavy,
       this.colors.bg,
     );
+
     this.pen.textAlign = 'left';
   }
 
@@ -535,6 +518,7 @@ class DeltaPainter {
       cardHeight + 2 * RING.gap,
       RING.radius,
     );
+
     this.pen.strokeStyle = this.colors.ink;
     this.pen.lineWidth = 3;
     this.pen.stroke();
@@ -548,17 +532,17 @@ class DeltaPainter {
           const [card, otherCard] = [this.cards.get(edge.from), this.cards.get(edge.to)];
 
           if (!card || !otherCard) continue;
-          const folder = otherCard.x + otherCard.width / 2 >= card.x + card.width / 2;
-          const point = this.toScreen(card.x + (folder ? card.width : 0), card.y + EDGE_Y);
+          const toRight = otherCard.x + otherCard.width / 2 >= card.x + card.width / 2;
+          const point = this.toScreen(card.x + (toRight ? card.width : 0), card.y + EDGE_Y);
 
           const otherPoint = this.toScreen(
             otherCard.x +
-              (card.x === otherCard.x ? (folder ? otherCard.width : 0) : folder ? 0 : otherCard.width),
+              (card.x === otherCard.x ? (toRight ? otherCard.width : 0) : toRight ? 0 : otherCard.width),
             otherCard.y + EDGE_Y,
           );
 
-          const bend = Math.max(LEAST_BEND, Math.abs(otherPoint[0] - point[0]) / 2) * (folder ? 1 : -1);
-          const incoming = card.x === otherCard.x ? bend : -bend;
+          const bend = Math.max(LEAST_BEND, Math.abs(otherPoint[0] - point[0]) / 2) * (toRight ? 1 : -1);
+          const inwardBend = card.x === otherCard.x ? bend : -bend;
 
           this.pen.globalAlpha = 1;
           this.pen.strokeStyle = this.pen.fillStyle = this.tone(edge.status);
@@ -566,16 +550,18 @@ class DeltaPainter {
           if (edge.status === 'retiré') this.pen.setLineDash(DASHES);
           this.pen.beginPath();
           this.pen.moveTo(...point);
+
           this.pen.bezierCurveTo(
             point[0] + bend,
             point[1],
-            otherPoint[0] + incoming,
+            otherPoint[0] + inwardBend,
             otherPoint[1],
             ...otherPoint,
           );
+
           this.pen.stroke();
           this.pen.setLineDash([]);
-          const side = Math.sign(-incoming);
+          const side = Math.sign(-inwardBend);
 
           this.pen.beginPath();
           this.pen.moveTo(...otherPoint);
@@ -589,7 +575,7 @@ class DeltaPainter {
     // Noms de modules quand les boîtes sont trop petites pour les porter, puis étiquettes des liens
     if (this.tiny)
       for (const box of [...this.boxes].sort(
-        (box, parts) => Number(parts.on) - Number(box.on) || parts.cards.length - box.cards.length,
+        (box, nextBox) => Number(nextBox.on) - Number(box.on) || nextBox.cards.length - box.cards.length,
       )) {
         const [boxX, boxY, boxWidth, boxHeight] = box.screenBox!;
 

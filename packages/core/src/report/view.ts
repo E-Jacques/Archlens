@@ -51,20 +51,21 @@ export function buildView(snapshot: Snapshot, findings: Finding[], repo = '', re
       ? projectName(snapshot, id)
       : projectName(review.base, id);
 
-  const status = new Map(
+  const changes = new Map(
     review?.types
       .filter((change) => change.status !== 'supprimé')
       .map((change) => [change.type.id, change]) ?? [],
   );
+
   // Cibles cliquables de chaque diagramme : identifiant Mermaid → module, package ou type.
   const targets: Record<string, Targets> = {};
-  const T = (key: string) => (targets[key] = {});
+  const targetsFor = (key: string) => (targets[key] = {});
 
-  const pattern = (pattern: PatternInstance) => ({
+  const withCard = (pattern: PatternInstance) => ({
     ...pattern,
     projectName: name(pattern.project),
     card: CATALOG[pattern.pattern],
-    diagram: patternDiagram(snapshot, pattern, T(pattern.key)),
+    diagram: patternDiagram(snapshot, pattern, targetsFor(pattern.key)),
   });
 
   return {
@@ -74,14 +75,14 @@ export function buildView(snapshot: Snapshot, findings: Finding[], repo = '', re
     label: snapshot.label,
     base: review?.base.label,
     head: review?.head.label,
-    projects: projectsView(snapshot, review, T),
+    projects: projectsView(snapshot, review, targetsFor),
     systems: systems(snapshot.projects),
     refs: referencesView(snapshot, name, review),
-    packages: packagesView(snapshot, T),
-    types: typesView(snapshot, status),
+    packages: packagesView(snapshot, targetsFor),
+    types: typesView(snapshot, changes),
     interfaces: interfacesView(snapshot, name),
     links: snapshot.links.map((link) => ({ ...link, fromName: name(link.from), toName: name(link.to) })),
-    patterns: snapshot.patterns.map(pattern),
+    patterns: snapshot.patterns.map(withCard),
     sequences: sequenceViews(snapshot, review),
     screens: screenViews(snapshot, review),
     findings: findingsView(snapshot, findings, review),
@@ -89,7 +90,7 @@ export function buildView(snapshot: Snapshot, findings: Finding[], repo = '', re
     targets,
     cycles: { modules: snapshot.projectCycles, packages: snapshot.moduleCycles },
     warnings: snapshot.warnings,
-    diagrams: diagramsView(snapshot, review, T),
+    diagrams: diagramsView(snapshot, review, targetsFor),
     review: review && reviewView(review, name),
   };
 }
@@ -97,10 +98,10 @@ export function buildView(snapshot: Snapshot, findings: Finding[], repo = '', re
 function diagramsView(
   snapshot: Snapshot,
   review: Review | undefined,
-  T: (key: string) => {},
+  targetsFor: (key: string) => {},
 ): { carte: string; sequence: string | undefined } {
   return {
-    carte: modulesMap(snapshot, { review: review, external: true, targets: T('carte') }),
+    carte: modulesMap(snapshot, { review, external: true, targets: targetsFor('carte') }),
     sequence: snapshot.links.some((link) => link.kind !== 'library')
       ? interfacesSequence(snapshot)
       : undefined,
@@ -141,7 +142,7 @@ function findingsView(snapshot: Snapshot, findings: Finding[], review: Review | 
   }));
 }
 
-function typesView(snapshot: Snapshot, status: Map<string, TypeChange>) {
+function typesView(snapshot: Snapshot, changes: Map<string, TypeChange>) {
   return snapshot.types.map((type) => ({
     id: type.id,
     name: type.name,
@@ -158,8 +159,8 @@ function typesView(snapshot: Snapshot, status: Map<string, TypeChange>) {
     ...snapshot.metrics[type.id],
     ...members(type),
     lines: lines(type),
-    status: status.get(type.id)?.status,
-    changes: status.get(type.id)?.details,
+    status: changes.get(type.id)?.status,
+    changes: changes.get(type.id)?.details,
   }));
 }
 
@@ -182,26 +183,26 @@ function interfacesView(snapshot: Snapshot, name: (id: string) => string) {
   }));
 }
 
-function packagesView(snapshot: Snapshot, T: (key: string) => {}) {
+function packagesView(snapshot: Snapshot, targetsFor: (key: string) => {}) {
   return snapshot.modules.map((module) => ({
     ...module,
     diagram: module.types
       ? classDiagram(
           snapshot,
           snapshot.types.filter((type) => type.project === module.project && type.module === module.name),
-          { max: 25, targets: T(module.id) },
+          { max: 25, targets: targetsFor(module.id) },
         )
       : undefined,
   }));
 }
 
-function projectsView(snapshot: Snapshot, review: Review | undefined, T: (key: string) => {}) {
+function projectsView(snapshot: Snapshot, review: Review | undefined, targetsFor: (key: string) => {}) {
   return snapshot.projects.map(({ config: _, ...project }) => ({
     ...project,
     status: review?.modules.added.some((otherProject) => otherProject.id === project.id)
       ? 'ajouté'
       : undefined,
-    diagram: project.files ? packagesMap(snapshot, project.id, T(project.id)) : undefined,
+    diagram: project.files ? packagesMap(snapshot, project.id, targetsFor(project.id)) : undefined,
   }));
 }
 

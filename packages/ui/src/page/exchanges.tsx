@@ -16,8 +16,10 @@ const MOST_SITES = 12;
 const PAYLOAD_KEY = /^(requête|réponse)\./;
 
 const names = (names: string[], none: string) => (names.length ? names.map(projectName).join(', ') : none);
+
 const missing = (exchange: Exchange) =>
   exchange.kind === 'message' ? 'émetteur non trouvé' : 'fournisseur non trouvé';
+
 let filter = '';
 
 function ExchangesLead() {
@@ -76,11 +78,11 @@ interface ExchangeListProps {
   pick: (exchange: Exchange) => void;
 }
 
-function ExchangeList({ list, current: current, pick }: ExchangeListProps) {
+function ExchangeList({ list, current, pick }: ExchangeListProps) {
   return (
     <section class="pan liste" aria-label="Liste des échanges">
       {list.map((exchange) => (
-        <ExchangeRow key={exchange.key} x={exchange} current={current} pick={pick} />
+        <ExchangeRow key={exchange.key} exchange={exchange} current={current} pick={pick} />
       ))}
     </section>
   );
@@ -119,7 +121,7 @@ export function Exchanges({ focus }: { focus?: string }) {
         {current ? (
           <div class="cols">
             <Chooser list={rows} text={current.name} name={`Échange, ${list.length} en tout`} />
-            <Detail x={current} />
+            <Detail exchange={current} />
           </div>
         ) : (
           <NoMatch setText={setText} />
@@ -130,11 +132,11 @@ export function Exchanges({ focus }: { focus?: string }) {
 }
 
 function ExchangeRow({
-  x: exchange,
-  current: current,
+  exchange,
+  current,
   pick,
 }: {
-  x: Exchange;
+  exchange: Exchange;
   current: Exchange;
   pick: (exchange: Exchange) => void;
 }) {
@@ -242,7 +244,7 @@ const Architecture = ({ cut }: { cut: boolean }) => (
   </svg>
 );
 
-function UnknownContract({ x: exchange }: { x: Exchange }) {
+function UnknownContract({ exchange }: { exchange: Exchange }) {
   return (
     <div>
       <h3>Le contrat</h3>
@@ -257,12 +259,12 @@ function UnknownContract({ x: exchange }: { x: Exchange }) {
 
 /** Les champs envoyés, ou ceux reçus. */
 function Payload({ shape, prefix, title }: { shape: [string, string][]; prefix: string; title: string }) {
-  const names = shape.filter(([key]) => key.startsWith(prefix));
+  const entries = shape.filter(([key]) => key.startsWith(prefix));
 
-  return names.length ? (
+  return entries.length ? (
     <>
       <p class="soft">{title}</p>
-      {names.map(([key, value]) => (
+      {entries.map(([key, value]) => (
         <p class="ligne-contrat">
           {key.slice(prefix.length)}
           <span class="soft">{` : ${value}`}</span>
@@ -272,10 +274,10 @@ function Payload({ shape, prefix, title }: { shape: [string, string][]; prefix: 
   ) : null;
 }
 
-function Contract({ x: exchange }: { x: Exchange }) {
+function Contract({ exchange }: { exchange: Exchange }) {
   const shape = Object.entries(exchange.shape);
 
-  if (!shape.length) return exchange.cut ? null : <UnknownContract x={exchange} />;
+  if (!shape.length) return exchange.cut ? null : <UnknownContract exchange={exchange} />;
 
   return (
     <div>
@@ -294,8 +296,9 @@ function Contract({ x: exchange }: { x: Exchange }) {
   );
 }
 
-function Detail({ x: exchange }: { x: Exchange }) {
+function Detail({ exchange }: { exchange: Exchange }) {
   const message = exchange.kind === 'message';
+
   const sequences = VIEW.sequences.filter(
     (sequence) =>
       sequence.label === exchange.name && (message ? exchange.to : exchange.from).includes(sequence.project),
@@ -307,9 +310,9 @@ function Detail({ x: exchange }: { x: Exchange }) {
         <p class="soft">{`${KINDS[exchange.kind]?.[1] ?? exchange.kind}${exchange.tech ? `, ${exchange.tech}` : ''}`}</p>
         <h2 class="nom">{exchange.name}</h2>
       </div>
-      <Ends isMessage={message} x={exchange} />
+      <Ends isMessage={message} exchange={exchange} />
       <p class="gros">{exchange.text}</p>
-      <BeforeAfter x={exchange} />
+      <BeforeAfter exchange={exchange} />
       {exchange.notes.length ? (
         <ul>
           {exchange.notes.map((note) => (
@@ -318,8 +321,8 @@ function Detail({ x: exchange }: { x: Exchange }) {
         </ul>
       ) : null}
       <SequenceLinks sequences={sequences} />
-      <Contract x={exchange} />
-      <Sites x={exchange} />
+      <Contract exchange={exchange} />
+      <Sites exchange={exchange} />
       {exchange.point >= 0 ? (
         <button class="cta" onClick={() => go('revue', String(exchange.point + 1))}>
           Examiner ce point
@@ -330,7 +333,7 @@ function Detail({ x: exchange }: { x: Exchange }) {
   );
 }
 
-function Ends({ isMessage: message, x: exchange }: { isMessage: boolean; x: Exchange }) {
+function Ends({ isMessage: message, exchange }: { isMessage: boolean; exchange: Exchange }) {
   return (
     <div class="pont">
       <div>
@@ -364,7 +367,7 @@ function Ends({ isMessage: message, x: exchange }: { isMessage: boolean; x: Exch
   );
 }
 
-function BeforeAfter({ x: exchange }: { x: Exchange }) {
+function BeforeAfter({ exchange }: { exchange: Exchange }) {
   return exchange.before ? (
     <div class="avant-apres">
       <div class="avant">
@@ -379,7 +382,7 @@ function BeforeAfter({ x: exchange }: { x: Exchange }) {
   ) : null;
 }
 
-function SequenceLinks({ sequences: sequences }: { sequences: SequenceView[] }) {
+function SequenceLinks({ sequences }: { sequences: SequenceView[] }) {
   return sequences.length ? (
     <div class="puces">
       {sequences.map((sequence) => (
@@ -392,7 +395,7 @@ function SequenceLinks({ sequences: sequences }: { sequences: SequenceView[] }) 
   ) : null;
 }
 
-function Sites({ x: exchange }: { x: Exchange }) {
+function Sites({ exchange }: { exchange: Exchange }) {
   return (
     <div>
       <h3>Dans le code</h3>

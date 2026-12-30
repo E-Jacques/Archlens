@@ -32,6 +32,7 @@ const Bars = ({ level }: { level: number }) => (
 
 const isNew = (pattern: PatternRow) =>
   !!REVIEW?.patterns.added.includes(`${pattern.pattern} : ${pattern.subject}`);
+
 const where = (pattern: PatternRow) =>
   pattern.subject === pattern.projectName ? pattern.subject : `${pattern.subject}, ${pattern.projectName}`;
 
@@ -113,8 +114,8 @@ export function Patterns({ focus }: { focus?: string }) {
 }
 
 function PatternRowButton({
-  pattern: pattern,
-  current: current,
+  pattern,
+  current,
   pick,
 }: {
   pattern: PatternRow;
@@ -158,7 +159,7 @@ interface PatternListProps {
   patterns: PatternRow[];
 }
 
-function PatternList({ text, setText, row, patterns: patterns }: PatternListProps) {
+function PatternList({ text, setText, row, patterns }: PatternListProps) {
   const sure = patterns.filter((pattern) => !pattern.missing);
   const hints = patterns.filter((pattern) => pattern.missing);
 
@@ -222,7 +223,7 @@ function FamilyFilter({
   ) : null;
 }
 
-function Detail({ pattern: pattern }: { pattern: PatternRow }) {
+function Detail({ pattern }: { pattern: PatternRow }) {
   const roles = Object.entries(Object.groupBy(pattern.roles, (role) => role.role));
   const [level, sure] = CONFIDENCE_LEVELS[pattern.confidence];
 
@@ -259,7 +260,7 @@ function Detail({ pattern: pattern }: { pattern: PatternRow }) {
   );
 }
 
-function Missing({ pattern: pattern }: { pattern: PatternRow }) {
+function Missing({ pattern }: { pattern: PatternRow }) {
   return pattern.missing ? (
     <div class="encadre">
       <h3>Ce qui manque pour en être sûr</h3>
@@ -272,7 +273,7 @@ function Missing({ pattern: pattern }: { pattern: PatternRow }) {
   ) : null;
 }
 
-function Violations({ pattern: pattern }: { pattern: PatternRow }) {
+function Violations({ pattern }: { pattern: PatternRow }) {
   return pattern.violations?.length ? (
     <div class="encadre-mal">
       <h3>
@@ -322,7 +323,7 @@ function Roles({ roles }: { roles: [string, PatternRole[] | undefined][] }) {
   );
 }
 
-function Usage({ pattern: pattern, sure, level }: { pattern: PatternRow; sure: string; level: number }) {
+function Usage({ pattern, sure, level }: { pattern: PatternRow; sure: string; level: number }) {
   return (
     <section>
       <h3>Comment s’en servir ici</h3>
@@ -360,7 +361,7 @@ function Usage({ pattern: pattern, sure, level }: { pattern: PatternRow; sure: s
   );
 }
 
-function CatalogFacts({ pattern: pattern }: { pattern: PatternRow }) {
+function CatalogFacts({ pattern }: { pattern: PatternRow }) {
   return (
     <details>
       <summary>Ce que ce pattern apporte et ce qu’il coûte</summary>

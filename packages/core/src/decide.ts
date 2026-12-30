@@ -112,11 +112,11 @@ export function evaluate(decision: Decision): Evaluation {
     decision.criteria.map((criterion) => [criterion.name, criterion.weight]),
   );
 
-  const rank = (workspace: Record<string, number>) =>
+  const rank = (weighting: Record<string, number>) =>
     decision.options
       .map((option) => ({
         name: option.name,
-        score: scoreOf(decision, option, workspace),
+        score: scoreOf(decision, option, weighting),
         missing: decision.criteria
           .filter((criterion) => typeof option.scores[criterion.name] !== 'number')
           .map((criterion) => criterion.name),
@@ -146,6 +146,7 @@ export function evaluate(decision: Decision): Evaluation {
             to: value,
             winner: results[0].name,
           });
+
           break;
         }
       }
@@ -156,6 +157,7 @@ export function evaluate(decision: Decision): Evaluation {
 
 export function adr(decision: Decision, evaluation: Evaluation, date: string): string {
   const formatted = (count: number) => count.toFixed(2).replace('.', ',');
+
   const tie =
     evaluation.ranking[1] && Math.abs(evaluation.ranking[0].score - evaluation.ranking[1].score) < TIE;
 

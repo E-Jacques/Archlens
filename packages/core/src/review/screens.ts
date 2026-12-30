@@ -42,45 +42,45 @@ const only = (first: boolean, second: boolean): Status | undefined =>
 function fold(nodes: ScreenNodeView[], edges: ScreenEdgeView[], uses: UseView[], raw: ScreenNode[]): void {
   const of = new Map(raw.flatMap((node) => (node.of ? [[node.id, node.of] as const] : [])));
 
-  for (const [value, verb] of of) {
+  for (const [newId, oldId] of of) {
     const [shown, own] = [
-      nodes.find((node) => node.id === value),
-      nodes.findIndex((node) => node.id === verb),
+      nodes.find((node) => node.id === newId),
+      nodes.findIndex((node) => node.id === oldId),
     ];
 
     if (
       !shown ||
       own < 0 ||
       edges.some(
-        (edge) => (edge.from === verb && edge.to !== value) || (edge.to === verb && edge.kind === 'action'),
+        (edge) => (edge.from === oldId && edge.to !== newId) || (edge.to === oldId && edge.kind === 'action'),
       )
     )
       continue;
     const [node] = nodes.splice(own, 1);
-    const now = new Map<string, string | undefined>();
+    const newIds = new Map<string, string | undefined>();
 
     for (let index = edges.length - 1; index >= 0; index--) {
       const edge = edges[index];
 
-      if (edge.from === verb) {
-        now.set(edge.id, undefined);
+      if (edge.from === oldId) {
+        newIds.set(edge.id, undefined);
         edges.splice(index, 1);
         continue;
       }
 
-      if (edge.to === verb) {
-        const id = edgeId({ from: edge.from, to: value });
+      if (edge.to === oldId) {
+        const id = edgeId({ from: edge.from, to: newId });
 
-        now.set(edge.id, id);
+        newIds.set(edge.id, id);
         if (edges.some((edge) => edge.id === id)) edges.splice(index, 1);
-        else edges[index] = { ...edge, id, to: value };
+        else edges[index] = { ...edge, id, to: newId };
       }
     }
 
     for (const use of uses)
-      if (use.edges.some((edge) => now.has(edge)))
+      if (use.edges.some((edge) => newIds.has(edge)))
         use.edges = [
-          ...new Set(use.edges.flatMap((edge) => (now.has(edge) ? (now.get(edge) ?? []) : [edge]))),
+          ...new Set(use.edges.flatMap((edge) => (newIds.has(edge) ? (newIds.get(edge) ?? []) : [edge]))),
         ];
     if (node.at) shown.at = node.at;
     if (node.changes) shown.changes = node.changes;
@@ -196,6 +196,7 @@ class ScreenComparer {
   private merge(first: Screen | undefined, second: Screen | undefined): ScreenView {
     const screen = (second ?? first)!;
     const compared = !!this.review;
+
     const [headNodes, baseNodes] = [first, second].map(
       (screen) => new Map(screen?.nodes.map((node) => [node.id, node]) ?? []),
     );
@@ -208,18 +209,19 @@ class ScreenComparer {
 
     const edges = mergeEdges(baseEdges, headEdges, compared);
 
-    const names = new Map(nodes.map((node) => [node.id, node.status]));
-    const otherEdges = new Map(edges.map((edge) => [edge.id, edge]));
+    const statuses = new Map(nodes.map((node) => [node.id, node.status]));
+    const edgesById = new Map(edges.map((edge) => [edge.id, edge]));
+
     const [headUses, baseUses] = [first, second].map(
       (screen) => new Map(screen?.uses.map((use) => [use.node, use]) ?? []),
     );
 
     const uses = this.mergeUses({
-      baseUses: baseUses,
-      headUses: headUses,
+      baseUses,
+      headUses,
       compared,
-      statuses: names,
-      edges: otherEdges,
+      statuses,
+      edges: edgesById,
     });
 
     fold(nodes, edges, uses, [...(first?.nodes ?? []), ...(second?.nodes ?? [])]);
@@ -227,7 +229,7 @@ class ScreenComparer {
     const opens = [...new Set([...(second?.opens ?? []), ...(first?.opens ?? [])])].map((to) => {
       const status = compared ? only(!!first?.opens.includes(to), !!second?.opens.includes(to)) : undefined;
 
-      return { to, ...(status ? { status: status } : {}) };
+      return { to, ...(status ? { status } : {}) };
     });
 
     const status = compared
@@ -254,13 +256,7 @@ class ScreenComparer {
     };
   }
 
-  private mergeUses({
-    baseUses: baseUses,
-    headUses: headUses,
-    compared,
-    statuses: names,
-    edges: edges,
-  }: MergeUsesInput): UseView[] {
+  private mergeUses({ baseUses, headUses, compared, statuses, edges }: MergeUsesInput): UseView[] {
     const uses = [...new Set([...baseUses.keys(), ...headUses.keys()])].map((node): UseView => {
       const [before, after] = [headUses.get(node), baseUses.get(node)];
       const mine = new Set(after?.edges);
@@ -276,10 +272,10 @@ class ScreenComparer {
           (all.some(
             (text) =>
               mine.has(text) !== were.has(text) ||
-              names.get(edges.get(text)!.from) ||
-              names.get(edges.get(text)!.to),
+              statuses.get(edges.get(text)!.from) ||
+              statuses.get(edges.get(text)!.to),
           ) ||
-          names.get(node) ||
+          statuses.get(node) ||
           sequence?.status
             ? 'modifié'
             : undefined))
@@ -318,6 +314,7 @@ function mergeNodes(
       before ? all(before) : {},
       baseNodes.has(node.id) ? all({ parts, shows: node.shows }) : {},
     ];
+
     const differs = node.side !== 'global' || !before || before.code !== code;
 
     const changes =
@@ -328,7 +325,7 @@ function mergeNodes(
             .flatMap((key): Change[] => {
               const status = only(key in was, key in is) ?? (was[key] !== is[key] ? 'modifié' : undefined);
 
-              return status ? [{ status: status, text: key }] : [];
+              return status ? [{ status, text: key }] : [];
             });
 
     const status = compared

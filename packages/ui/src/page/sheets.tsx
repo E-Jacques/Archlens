@@ -41,7 +41,7 @@ import {
   TypeChips,
   useDrawer,
   Where,
-  type Kids,
+  type Children,
 } from './parts.tsx';
 import {
   backSheet,
@@ -133,7 +133,7 @@ interface TieRowProps {
   via?: 'from' | 'to';
 }
 
-function TieRow({ tie: tie, side, act: action, via }: TieRowProps) {
+function TieRow({ tie, side, act: action, via }: TieRowProps) {
   return (
     <button class={`lien${tie.alert ? ' pb' : ''}`} onClick={() => action(tie[side])}>
       <b>{projectName(tie[side])}</b>
@@ -176,12 +176,12 @@ export const TieList = ({
   </div>
 );
 
-const PointRow = ({ entry: entry }: { entry: Point }) => (
+const PointRow = ({ entry }: { entry: Point }) => (
   <button class="lien pb" onClick={() => go('revue', String(points.indexOf(entry) + 1))}>
     <span class="mal">
-      <Icon name={entry.f.severity as IconName} size={18} />
+      <Icon name={entry.finding.severity as IconName} size={18} />
     </span>
-    <span class="grow">{entry.f.title}</span>
+    <span class="grow">{entry.finding.title}</span>
   </button>
 );
 
@@ -189,13 +189,13 @@ const Alerts = ({ of }: { of: Point[] }) =>
   of.length ? (
     <Part title="À examiner">
       {of.slice(0, MOST.patterns).map((entry) => (
-        <PointRow key={entry.i} entry={entry} />
+        <PointRow key={entry.index} entry={entry} />
       ))}
     </Part>
   ) : null;
 
 const about = (ids: string[]) =>
-  points.filter(({ f: finding }) => finding.modules.some((moduleId) => ids.includes(moduleId)));
+  points.filter(({ finding }) => finding.modules.some((moduleId) => ids.includes(moduleId)));
 
 function Files({ ids }: { ids: string[] }) {
   const files = REVIEW ? REVIEW.files.filter((file) => ids.includes(file.project)) : [];
@@ -270,7 +270,7 @@ function OnGitHub({ path }: { path: string }) {
   ) : null;
 }
 
-const LinkRow = ({ link: link, out }: { link: DeltaLink; out?: boolean }) => (
+const LinkRow = ({ link, out }: { link: DeltaLink; out?: boolean }) => (
   <button class={`lien ${TONES[link.status]}`} onClick={() => showLink(link)}>
     <Sign of={link.status} />
     <b>{moduleName(link[out ? 'to' : 'from'])}</b>
@@ -284,17 +284,17 @@ const LinkRow = ({ link: link, out }: { link: DeltaLink; out?: boolean }) => (
   </button>
 );
 
-const Header = ({ children }: { children: Kids }) => <header>{children}</header>;
+const Header = ({ children }: { children: Children }) => <header>{children}</header>;
 
 // ---------------------------------------------------------------- Changements
 export function showTouch(id: string, move = false): void {
   if (touches.has(id)) openSheet({ select: id, body: () => <TouchSheet touch={touches.get(id)!} /> }, move);
 }
 
-function TouchSheet({ touch: touch }: { touch: Touch }) {
+function TouchSheet({ touch }: { touch: Touch }) {
   const { id } = touch;
   const edges = DELTA!.edges.filter((edge) => edge.from === id || edge.to === id);
-  const near = points.filter(({ f: finding }) => touchesFor(finding, true).includes(touch));
+  const near = points.filter(({ finding }) => touchesFor(finding, true).includes(touch));
 
   const users = unique((incomingEdges.get(id) ?? []).map((edge) => edge[0]))
     .filter((item) => item !== id)
@@ -327,7 +327,7 @@ function TouchSheet({ touch: touch }: { touch: Touch }) {
   );
 }
 
-function TouchHead({ touch: touch }: { touch: Touch }) {
+function TouchHead({ touch }: { touch: Touch }) {
   return (
     <Header>
       <Statistic of={touch.status} />
@@ -342,7 +342,7 @@ function TouchHead({ touch: touch }: { touch: Touch }) {
   );
 }
 
-function TouchParts({ touch: touch, lines }: { touch: Touch; lines: TouchPart[] }) {
+function TouchParts({ touch, lines }: { touch: Touch; lines: TouchPart[] }) {
   return touch.parts.length ? (
     <Part title="Ce qui change">
       <ul class="parts">
@@ -367,7 +367,7 @@ function TouchParts({ touch: touch, lines }: { touch: Touch; lines: TouchPart[] 
 }
 
 function TouchLinks({
-  edges: edges,
+  edges,
   id,
 }: {
   edges: { from: string; to: string; kind: string; status: Status }[];
@@ -397,7 +397,7 @@ function TouchLinks({
   ) : null;
 }
 
-function TouchActions({ id, touch: touch }: { id: string; touch: Touch }) {
+function TouchActions({ id, touch }: { id: string; touch: Touch }) {
   return (
     <div class="puces">
       {classOf.has(id) && !(inClasses() && screen() === 'synthese') ? (
@@ -424,6 +424,7 @@ export function showChanges(id: string, move = false): void {
 function ChangesSheet({ id }: { id: string }) {
   const module = touchedModules.get(id)!;
   const touches = touchesOf(id) as Touch[];
+
   const [incoming, outgoing] = [
     DELTA!.links.filter((link) => link.to === id),
     DELTA!.links.filter((link) => link.from === id),
@@ -459,7 +460,7 @@ function ChangesSheet({ id }: { id: string }) {
   );
 }
 
-function ModuleChanges({ touches: touches }: { touches: Touch[] }) {
+function ModuleChanges({ touches }: { touches: Touch[] }) {
   return touches.length ? (
     <Part title="Ce qui change">
       <div>
@@ -483,7 +484,7 @@ function LinksOut({ outs: outgoing }: { outs: TouchedLink[] }) {
   ) : null;
 }
 
-function LinksIn({ incoming: incoming }: { incoming: TouchedLink[] }) {
+function LinksIn({ incoming }: { incoming: TouchedLink[] }) {
   return incoming.length ? (
     <Part title="Depuis d’autres modules">
       <div class="liens">
@@ -569,7 +570,7 @@ export function showLink(link: DeltaLink): void {
         ) : null}
         <Alerts
           of={points.filter(
-            ({ f: finding }) => finding.modules.includes(link.from) && finding.modules.includes(link.to),
+            ({ finding }) => finding.modules.includes(link.from) && finding.modules.includes(link.to),
           )}
         />
         <Part title={link.kind === 'code' ? 'Nature' : 'Ce qui passe'}>
@@ -660,7 +661,7 @@ function ProjectUses({ id }: { id: string }) {
 }
 
 function ProjectClasses({
-  packages: packages,
+  packages,
   id,
 }: {
   packages: {
@@ -696,7 +697,7 @@ function ProjectClasses({
   ) : null;
 }
 
-function ProjectPatterns({ patterns: patterns }: { patterns: PatternRow[] }) {
+function ProjectPatterns({ patterns }: { patterns: PatternRow[] }) {
   return patterns.length ? (
     <Part title="Patterns reconnus">
       <div class="puces">
@@ -810,7 +811,7 @@ const linkRows = (edges: TypeEdge[] | undefined, index: number, side: 0 | 1) =>
     </div>
   ));
 
-function TypeSheet({ node: node }: { node: TypeRow }) {
+function TypeSheet({ node }: { node: TypeRow }) {
   const home = `${node.project}::${node.package}`;
   const own = membersOf(node);
   const edges = (DELTA?.edges ?? []).filter((edge) => edge.from === node.id || edge.to === node.id);
@@ -839,7 +840,7 @@ function TypeSheet({ node: node }: { node: TypeRow }) {
   );
 }
 
-function TypeHead({ node: node }: { node: TypeRow }) {
+function TypeHead({ node }: { node: TypeRow }) {
   return (
     <Header>
       <p class="soft">
@@ -882,7 +883,7 @@ function OwnChanges({ own }: { own: { fields: Member[]; methods: Member[]; rest:
 
 function TypeLinks({
   edges,
-  node: node,
+  node,
 }: {
   edges: { from: string; to: string; kind: string; status: Status }[];
   node: TypeRow;
@@ -910,7 +911,7 @@ function TypeLinks({
   ) : null;
 }
 
-function TypePatterns({ node: node }: { node: TypeRow }) {
+function TypePatterns({ node }: { node: TypeRow }) {
   return VIEW.patterns
     .filter((pattern) => !pattern.missing && pattern.roles.some((role) => role.typeId === node.id))
     .map((pattern) => (

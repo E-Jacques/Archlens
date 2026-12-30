@@ -63,6 +63,7 @@ function hash(text: string): string {
   firstHash =
     Math.imul(firstHash ^ (firstHash >>> SHIFT_A), MIX_A) ^
     Math.imul(secondHash ^ (secondHash >>> SHIFT_B), MIX_B);
+
   secondHash =
     Math.imul(secondHash ^ (secondHash >>> SHIFT_A), MIX_A) ^
     Math.imul(firstHash ^ (firstHash >>> SHIFT_B), MIX_B);
@@ -124,10 +125,12 @@ export function fingerprint(file: FileFacts, source: string, root: SyntaxNode): 
           if (INLINE_FUNCTION.test(argument.text))
             argument.code = hash(squeeze(bare.slice(argument.start, argument.end)));
   const own = (callables: Callable[]) => callables.filter((callable) => callable.name !== '<init>');
+
   const methods = own([
     ...file.types.flatMap((type) => type.methods),
     ...file.implementations.flatMap((implementations) => implementations.methods),
   ]);
+
   const parts: Part[] = [...methods, ...file.functions, ...file.statics];
 
   parts.forEach((part) => sign(part));

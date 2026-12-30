@@ -55,6 +55,7 @@ const HALF = { titleHeight: 44, side: 14, titleTop: 6 };
 /** `tout` : les deux versions fondues, en couleurs. `avant` et `après` : une seule, sans couleur. */
 export type Side = 'tout' | 'avant' | 'après';
 const isFrame = (node: StepNode): node is Frame => 'frame' in node;
+
 const bodies = (node: StepNode): StepNode[] =>
   isFrame(node) ? node.parts.flatMap((part) => part.body) : node.body;
 
@@ -102,6 +103,7 @@ function unfolded(sequence: SequenceView): Set<number> {
   if (sequence.status === 'modifié') lead(sequence.call, []);
   let count = 0;
   let level: Step[] = [sequence.call];
+
   const inner = (nodes: StepNode[]): Step[] =>
     nodes.flatMap((node) => (isFrame(node) ? inner(bodies(node)) : [node]));
 
@@ -125,6 +127,7 @@ function unfolded(sequence: SequenceView): Set<number> {
 }
 
 const memory = new Map<string, Set<number>>();
+
 const openOf = (sequence: SequenceView) =>
   memory.get(sequence.key) ?? memory.set(sequence.key, unfolded(sequence)).get(sequence.key)!;
 
@@ -259,7 +262,7 @@ class SequenceLayout {
       messages: this.messages,
       frames: this.frames,
       boxes,
-      W: width,
+      width,
       height: this.y + WORLD.bottom,
       empty: !call,
     };
@@ -313,7 +316,7 @@ class SequenceLayout {
       return;
     }
 
-    const children = node.body.length > 0;
+    const hasChildren = node.body.length > 0;
     const on = this.open.has(node.id);
 
     this.y += 30;
@@ -326,8 +329,8 @@ class SequenceLayout {
       y: this.y,
       depth,
       end: 0,
-      hidden: children && !on ? stepsIn(node.body) : 0,
-      hasChildren: children,
+      hidden: hasChildren && !on ? stepsIn(node.body) : 0,
+      hasChildren,
       label: cut((node.async ? 'async ' : '') + node.text, MOST.message),
       result: node.ret && node.to !== from ? cut(node.ret, MOST.result) : '',
       back: 0,
@@ -335,7 +338,7 @@ class SequenceLayout {
 
     this.messages.push(message);
     this.y += 8;
-    if (children && on) node.body.forEach((otherNode) => this.walk(otherNode, node.to, depth + 1));
+    if (hasChildren && on) node.body.forEach((otherNode) => this.walk(otherNode, node.to, depth + 1));
     const away = message.sender !== message.recipient;
 
     this.y += message.result ? AFTER.result : away ? AFTER.back : AFTER.inPlace;
@@ -465,7 +468,7 @@ class Pane {
       light: this.light,
       follow: this.follow,
       zoom: (factor: number) => this.camera.zoom(factor),
-      fit: () => this.camera.fly(this.camera.view([0, 0, this.plan.W, this.plan.height], ZOOM.fit)),
+      fit: () => this.camera.fly(this.camera.view([0, 0, this.plan.width, this.plan.height], ZOOM.fit)),
       apply: () => this.camera.apply(),
     };
   }
@@ -487,12 +490,13 @@ class Pane {
     if (!this.element.clientWidth) return;
     const [top, right, , left] = this.padding();
     const room = this.element.clientWidth - left - right;
+
     const scale = Math.min(
       ZOOM.most,
-      Math.max(PHONE.matches ? ZOOM.leastPhone : ZOOM.least, room / this.plan.W),
+      Math.max(PHONE.matches ? ZOOM.leastPhone : ZOOM.least, room / this.plan.width),
     );
 
-    this.camera.set({ scale: scale, x: left + Math.max(0, (room - this.plan.W * scale) / 2), y: top });
+    this.camera.set({ scale, x: left + Math.max(0, (room - this.plan.width * scale) / 2), y: top });
   };
 
   /** Montre l'élément survolé de l'autre côté, en se déplaçant s'il est hors de vue. */
@@ -508,10 +512,12 @@ class Pane {
 
     const [otherTop, right, bottom, left] = this.padding();
     const top = otherTop + HEAD * this.camera.eye.scale;
+
     const [centerX, centerY] = [
       (rectangle.left + rectangle.right) / 2 - otherRectangle.left,
       (rectangle.top + rectangle.bottom) / 2 - otherRectangle.top,
     ];
+
     const deltaX =
       centerX < left + FOLLOW.side || centerX > otherRectangle.width - right - FOLLOW.side
         ? (otherRectangle.width - right + left) / 2 - centerX
@@ -542,7 +548,7 @@ class Pane {
 
   private aimCamera(): void {
     this.camera = camera(this.element, {
-      draw: ({ x, y, scale: scale }) => {
+      draw: ({ x, y, scale }) => {
         this.world.setAttribute('transform', `translate(${x} ${y}) scale(${scale})`);
 
         this.head?.setAttribute(
@@ -550,7 +556,7 @@ class Pane {
           `translate(0 ${Math.max(0, (this.padding()[0] - HEAD_GAP - y) / scale)})`,
         );
       },
-      world: () => this.plan && [0, 0, this.plan.W, this.plan.height],
+      world: () => this.plan && [0, 0, this.plan.width, this.plan.height],
       min: 0.12,
       max: 2.5,
       padding: this.padding,
@@ -604,22 +610,23 @@ class Pane {
   }
 
   /** Le retour d'un appel, sous sa flèche. */
-  private backShape(message: MessageRow, from: number, folder: number, length: number): SVGGElement {
-    const to = this.plan.x[message.recipient] - BAR.edge * folder;
+  private backShape(message: MessageRow, from: number, direction: number, length: number): SVGGElement {
+    const to = this.plan.x[message.recipient] - BAR.edge * direction;
 
     return svg(
       'g.retour',
       {},
       svg('title', {}, message.step.ret ? `Rend ${message.step.ret}` : 'Retour, sans valeur'),
-      svg('path.trait', { d: `M${to} ${message.back}H${from + 1 * folder}` }),
+      svg('path.trait', { d: `M${to} ${message.back}H${from + 1 * direction}` }),
       svg('path.fuite', {
-        d: `M${from + BACK.length * folder} ${message.back - BACK.half}L${from} ${message.back}l${BACK.length * folder} 5`,
+        d: `M${from + BACK.length * direction} ${message.back - BACK.half}L${from} ${message.back}l${BACK.length * direction} 5`,
       }),
       message.result
         ? svg(
             'text.rend',
             {
-              x: from + folder * Math.min(length / 2, width(message.result, TEXT.small) / 2 + LABEL.margin),
+              x:
+                from + direction * Math.min(length / 2, width(message.result, TEXT.small) / 2 + LABEL.margin),
               y: message.back - BACK.textUp,
             },
             message.result,
@@ -663,16 +670,18 @@ class Pane {
   }
 
   private messageShape(message: MessageRow): Element {
-    const folder = message.recipient >= message.sender ? 1 : -1;
+    const direction = message.recipient >= message.sender ? 1 : -1;
+
     const [from, to] = [
-      this.plan.x[message.sender] + BAR.edge * folder,
-      this.plan.x[message.recipient] - BAR.edge * folder,
+      this.plan.x[message.sender] + BAR.edge * direction,
+      this.plan.x[message.recipient] - BAR.edge * direction,
     ];
+
     const length = Math.abs(to - from);
 
     const middle =
       from +
-      folder *
+      direction *
         Math.min(
           length / 2,
           Math.max(
@@ -702,20 +711,20 @@ class Pane {
         width: Math.abs(to - from),
         height: 28,
       }),
-      svg('path.trait', { d: `M${from} ${message.y}H${to - BAR.edge * folder}` }),
-      svg('path.pointe', { d: `M${to} ${message.y}l${-ARROW_LENGTH * folder} -5.5v11z` }),
+      svg('path.trait', { d: `M${from} ${message.y}H${to - BAR.edge * direction}` }),
+      svg('path.pointe', { d: `M${to} ${message.y}l${-ARROW_LENGTH * direction} -5.5v11z` }),
       svg('text.nom', { x: middle, y: message.y - LABEL.up }, this.sign(message.step.status) + message.label),
-      message.back ? this.backShape(message, from, folder, length) : null,
+      message.back ? this.backShape(message, from, direction, length) : null,
     );
 
     return this.hold(element, ...this.mark(message));
   }
 
   private foldShape(message: MessageRow): Element {
-    const folder = message.recipient >= message.sender ? 1 : -1;
+    const direction = message.recipient >= message.sender ? 1 : -1;
     const text = message.hidden ? `+ ${message.hidden}` : '−';
     const otherWidth = Math.max(FOLD.least, width(text, TEXT.frame) + FOLD.margins);
-    const centerX = this.plan.x[message.recipient] + (FOLD.gap + otherWidth / 2) * folder;
+    const centerX = this.plan.x[message.recipient] + (FOLD.gap + otherWidth / 2) * direction;
 
     return svg(
       `g.pli.pick${message.hidden ? '.plein' : ''}`,
@@ -797,8 +806,8 @@ class Pane {
 
     const body = [
       svg('title', {}, lane.file ?? lane.name),
-      svg('rect.fond', { x: left, y: top, width: width, height: LANE_H, rx: 8 }),
-      svg('rect.teinte', { x: left, y: top, width: width, height: LANE_H, rx: 8 }),
+      svg('rect.fond', { x: left, y: top, width, height: LANE_H, rx: 8 }),
+      svg('rect.teinte', { x: left, y: top, width, height: LANE_H, rx: 8 }),
       svg(
         'text.nom',
         { x, y: top + (under ? LANE.nameAboveUnderY : LANE.nameY), 'text-anchor': anchor },
@@ -886,7 +895,7 @@ class Pane {
       svg('rect.cache-haut', {
         x: -COVER.side,
         y: -COVER.top,
-        width: this.plan.W + 2 * COVER.side,
+        width: this.plan.width + 2 * COVER.side,
         height: COVER.top + HEAD - HEAD_BAND,
       }),
       this.plan.boxes.map((box) => [

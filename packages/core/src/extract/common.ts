@@ -370,8 +370,8 @@ export const makeCall = (
   isNew = false,
 ): Call => ({
   name,
-  receiver: receiver,
-  argumentList: argumentList,
+  receiver,
+  argumentList,
   line: line(node),
   start: node.startIndex,
   end: node.endIndex,
@@ -382,8 +382,8 @@ export const annotation = (
   name: string,
   text: string,
   argumentList: Argument[] = [],
-  props: Record<string, Argument> = dictionary(),
-): Annotation => ({ name, text, argumentList: argumentList, properties: props });
+  properties: Record<string, Argument> = dictionary(),
+): Annotation => ({ name, text, argumentList, properties });
 
 export const makeField = (
   name: string,

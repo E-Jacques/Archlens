@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { snapshot } from './helpers.ts';
 
-const workspace = { 'package.json': '{"name":"r","workspaces":["*"]}' };
+const rootPackage = { 'package.json': '{"name":"r","workspaces":["*"]}' };
 const packageJson = (name: string) => `{"name":"${name}"}`;
 
 const links = (analysis: Awaited<ReturnType<typeof snapshot>>) =>
@@ -16,7 +16,7 @@ const links = (analysis: Awaited<ReturnType<typeof snapshot>>) =>
 
 test('HTTP : Express servi, fetch et axios appelants', async () => {
   const analysis = await snapshot({
-    ...workspace,
+    ...rootPackage,
     'api/package.json': packageJson('api'),
     'api/index.ts': `import express from 'express';\nconst app = express(); const r = express.Router();\nr.get('/:id', (q, s) => {}); app.use('/users', r); app.post('/login', (q, s) => {});`,
     'web/package.json': packageJson('web'),
@@ -50,7 +50,7 @@ test('HTTP entre langages : axum et reqwest, Spring et Feign', async () => {
 
 test('messages : Kafka Java vers KafkaJS, constante de topic résolue', async () => {
   const analysis = await snapshot({
-    ...workspace,
+    ...rootPackage,
     'pub/pom.xml': '<project><groupId>g</groupId><artifactId>pub</artifactId><version>1</version></project>',
     'pub/src/main/java/g/P.java':
       'import org.springframework.kafka.core.KafkaTemplate; class P { static final String TOPIC = "user.created"; private KafkaTemplate<String, String> kafka; void go() { kafka.send(TOPIC, "x"); } }',

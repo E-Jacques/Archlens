@@ -55,6 +55,7 @@ interface Unit {
 }
 const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 const CHOICE = /\b(if|switch|case|match|find|filter)\b|\?/;
+
 const promised = (type: TypeDeclaration) =>
   type.methods.filter((callable) => callable.isAbstract && callable.kind === 'method');
 
@@ -89,7 +90,7 @@ export class Shapes {
           if (!promised(type).some((callable) => argument.properties?.[callable.name])) return undefined;
 
           const variant: Variant = {
-            name: name,
+            name,
             loc: { file: file.path, line: object.line },
             range: [file.path, argument.start, argument.end],
           };
@@ -140,6 +141,7 @@ export class Shapes {
         for (const call of unit.callable.calls) {
           if (!call.receiver || !names.has(call.name)) continue;
           const target = this.#reach(call, unit);
+
           const type =
             target && [target.via, target.self, target.owner].find((type) => type && ids.has(type.id));
 
@@ -244,6 +246,7 @@ export class Shapes {
       const parts = Object.values(argument.properties ?? {}).flatMap((argument) =>
         this.#part(argument, file),
       );
+
       const contracts = [...new Set(parts.map((part) => part.contract.id))].sort();
 
       if (contracts.length > 1 && contracts.length === parts.length) {
@@ -289,9 +292,11 @@ export class Shapes {
 
     if (own) return [own];
     const imported = file.imports.find((imported) => imported.local === argument.text);
+
     const callable =
       imported &&
       this.#resolver.exported(this.#index.resolveTsImport(imported.source, file.path)?.file, imported.name);
+
     const far = callable?.value && this.#constants.get(`${callable.file.path}|${callable.value}`);
 
     return far ? [far] : [];
@@ -340,7 +345,7 @@ export class Shapes {
     const out = new Map<string, Front>();
 
     for (const [unit, to] of reached) {
-      recordFront({ unit: unit, to, callers, single, byFile, out });
+      recordFront({ unit, to, callers, single, byFile, out });
     }
 
     return [...out.values()];
@@ -380,7 +385,7 @@ interface RecordFrontInput {
   out: Map<string, Front>;
 }
 
-function recordFront({ unit: unit, to, callers, single, byFile, out }: RecordFrontInput): void {
+function recordFront({ unit, to, callers, single, byFile, out }: RecordFrontInput): void {
   if (
     unit.callable.visibility !== 'public' ||
     unit.callable.kind === 'module' ||
@@ -410,7 +415,7 @@ function recordFront({ unit: unit, to, callers, single, byFile, out }: RecordFro
   );
 
   if (!from.length) return;
-  const { key, front } = frontOf({ folders: folders, from, byFile, unit: unit, first });
+  const { key, front } = frontOf({ folders, from, byFile, unit, first });
 
   const old = out.get(key);
 
@@ -425,7 +430,7 @@ interface FrontOfInput {
   first: Map<string, SourceLocation>;
 }
 
-function frontOf({ folders: folders, from, byFile, unit: unit, first }: FrontOfInput) {
+function frontOf({ folders, from, byFile, unit, first }: FrontOfInput) {
   const names = shorten([...folders.keys()]);
 
   const around = [...folders.keys()]

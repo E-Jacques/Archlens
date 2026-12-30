@@ -36,7 +36,7 @@ const TYPE_PATH = /^[\w:]*\b[A-Z]\w*(::<.*>)?$/;
 const CONSTRUCTOR_NAME = /^(new|default|from|with_\w+|open|connect|create|builder)$/;
 const SOURCE_SUBFOLDER = /^src\/([^/]+)\//;
 const SHELL_FOLDER = /^(app|environments|test\w*|assets)$/;
-const SRC_PREFIX = /^src\//;
+const SOURCE_PREFIX = /^src\//;
 const RUST_EXTENSION = /\.rs$/;
 const RUST_MODULE_FILE = /\/mod$/;
 const CRATE_ROOT_FILE = /^(lib|main)$/;
@@ -61,7 +61,7 @@ export interface Resolved {
   complete: boolean;
 }
 
-interface RefStaticInput {
+interface ReferenceStaticInput {
   parts: string[];
   file: FileFacts;
   last: string;
@@ -124,7 +124,7 @@ export class Index {
     this.#mergeRustImplementations();
 
     for (const type of this.types) {
-      const parentType = [
+      const parentTypes = [
         ...new Set(
           [...type.extends, ...type.implements]
             .map((parentName) => this.resolve(head(parentName), type.file))
@@ -133,8 +133,8 @@ export class Index {
         ),
       ];
 
-      this.#supers.set(type.id, parentType);
-      for (const otherType of parentType)
+      this.#supers.set(type.id, parentTypes);
+      for (const otherType of parentTypes)
         (this.#subtypes.get(otherType.id) ?? this.#subtypes.set(otherType.id, []).get(otherType.id)!).push(
           type,
         );
@@ -281,6 +281,7 @@ export class Index {
           rust.filter((type) => type.project === file.project),
           imported.source,
         );
+
       const crate = this.projects.find(
         (project) => project.build === 'cargo' && project.name.replace(DASHES, '_') === first,
       );
@@ -303,6 +304,7 @@ export class Index {
     const sameModule = own.find((type) => type.module === file.module);
 
     if (sameModule) return sameModule;
+
     const globs = file.imports
       .filter((imported) => imported.name === '*')
       .map((imported) => imported.source.split('::').pop()!);
@@ -421,7 +423,7 @@ export class Index {
     ]) {
       const file = this.byPath.get(posix.normalize(character));
 
-      if (file) return { file: file, project: file.project };
+      if (file) return { file, project: file.project };
     }
 
     return undefined;
@@ -473,12 +475,12 @@ export class Index {
     );
 
     if (!packageName) return undefined;
-    const sub = source.slice(packageName.name.length + 1);
+    const subpath = source.slice(packageName.name.length + 1);
 
     return (
-      (sub
-        ? (this.#probe(posix.join(packageName.id, 'src', sub)) ??
-          this.#probe(posix.join(packageName.id, sub)))
+      (subpath
+        ? (this.#probe(posix.join(packageName.id, 'src', subpath)) ??
+          this.#probe(posix.join(packageName.id, subpath)))
         : (this.#probe(posix.join(packageName.id, 'src/index')) ??
           this.#probe(posix.join(packageName.id, 'index')))) ?? {
         project: packageName.id,
@@ -571,11 +573,11 @@ export class Index {
 
       if (hit)
         return (
-          hit.x.gives && {
-            text: hit.x.gives,
+          hit.callable.gives && {
+            text: hit.callable.gives,
             file: hit.file,
             type: own ? type : undefined,
-            takes: hit.x.parameters.map((parameter) => parameter.name),
+            takes: hit.callable.parameters.map((parameter) => parameter.name),
           }
         );
     }
@@ -587,15 +589,17 @@ export class Index {
 
     // `let x = f(x)` : une locale qui se référence elle-même bouclerait.
     if (local && !local.some((part) => 'reference' in part && part.reference === last))
-      return { text: local, file, callable: callable, type };
+      return { text: local, file, callable, type };
 
     const field = type?.fields.find((field) => field.name === last);
 
     if (field && (parts.length === 1 || parts.length !== reference.split(MEMBER_SEPARATOR).length)) {
       if (field.value) return { text: field.value, file, type };
+
       const annotation = field.annotations.find(
         (annotation) => annotation.name === 'Value' || annotation.name === 'ConfigProperty',
       );
+
       const argument = annotation?.properties.value ?? annotation?.properties.name;
 
       if (argument?.string)
@@ -608,15 +612,17 @@ export class Index {
       if (injected) return { text: injected, file };
     }
 
-    return this.refElsewhere(parts, file, reference, last);
+    return this.referenceElsewhere(parts, file, reference, last);
   }
 
   /** Champ injecté par constructeur : on suit l'annotation @Value du paramètre. */
   private injectedValue(type: TypeDeclaration, field: string): PartialText | undefined {
     for (const callable of type.methods.filter((callable) => callable.kind === 'constructor')) {
       const assignment = callable.assigns.find((assign) => assign.field === field);
+
       const parameter =
         assignment && callable.parameters.find((parameter) => parameter.name === assignment.value);
+
       const text = parameter?.annotations.find((annotation) => annotation.name === 'Value')?.properties.value
         ?.string;
 
@@ -629,21 +635,23 @@ export class Index {
   private functionNamed(reference: string, type: TypeDeclaration | undefined, file: FileFacts) {
     const match = THIS_FIELD.exec(reference);
     const own = match ? type?.methods.find((callable) => callable.name === match[1]) : undefined;
+
     const far =
       match || reference.includes('.')
         ? undefined
         : file.imports.find((imported) => imported.local === reference);
+
     const seen = new Set<string>();
 
     const find = (
       file: FileFacts | undefined,
       name: string,
-    ): { file: FileFacts; x: Callable } | undefined => {
+    ): { file: FileFacts; callable: Callable } | undefined => {
       if (!file || seen.has(file.path)) return undefined;
       seen.add(file.path);
       const callable = file.functions.find((reexported) => reexported.name === name);
 
-      if (callable) return { file: file, x: callable };
+      if (callable) return { file, callable };
 
       for (const imported of file.reexports)
         if (imported.source && (imported.local === name || imported.local === '*')) {
@@ -664,12 +672,17 @@ export class Index {
         ? undefined
         : find(file, reference);
 
-    const hit = own ? { file: file, x: own } : out;
+    const hit = own ? { file, callable: own } : out;
 
     return { hit, own };
   }
 
-  private refElsewhere(parts: string[], file: FileFacts, reference: string, last: string): Found | undefined {
+  private referenceElsewhere(
+    parts: string[],
+    file: FileFacts,
+    reference: string,
+    last: string,
+  ): Found | undefined {
     const qualified = parts.slice(-2).join('.');
     const own = file.constants[reference] ?? file.constants[qualified] ?? file.constants[last];
 
@@ -685,13 +698,14 @@ export class Index {
       const find = (file: FileFacts | undefined): { text: PartialText; file: FileFacts } | undefined => {
         if (!file || seen.has(file.path)) return undefined;
         seen.add(file.path);
+
         const text =
           file.constants[reference] ??
           file.constants[qualified] ??
           file.constants[imported.name] ??
           file.constants[last];
 
-        if (text) return { text: text, file: file };
+        if (text) return { text, file };
 
         for (const imported of file.reexports)
           if (imported.source) {
@@ -706,10 +720,10 @@ export class Index {
       return find(this.resolveTsImport(imported.source, file.path)?.file);
     }
 
-    return this.refStatic({ parts, file, last, root, imported: imported });
+    return this.referenceStatic({ parts, file, last, root, imported });
   }
 
-  private refStatic({ parts, file, last, root, imported: imported }: RefStaticInput): Found | undefined {
+  private referenceStatic({ parts, file, last, root, imported }: ReferenceStaticInput): Found | undefined {
     const owner = parts.length > 1 ? this.resolve(parts[parts.length - 2], file.path) : undefined;
     const ownerFile = owner && this.byPath.get(owner.file)!;
 
@@ -721,7 +735,7 @@ export class Index {
       const type = (this.#byName.get(classId) ?? []).find((type) => type.lang === 'java');
       const file = type && this.byPath.get(type.file)!;
 
-      if (file?.constants[last]) return { text: file.constants[last], file: file };
+      if (file?.constants[last]) return { text: file.constants[last], file };
     }
 
     if (file.lang === 'rust' && CONSTANT_NAME.test(last)) {
@@ -749,12 +763,11 @@ export class Index {
   *units(): Generator<{ file: FileFacts; callable: Callable; type?: TypeDeclaration }> {
     for (const file of this.files) {
       yield { file, callable: file.top };
-      for (const callable of file.functions) yield { file, callable: callable };
+      for (const callable of file.functions) yield { file, callable };
     }
 
     for (const type of this.types)
-      for (const callable of type.methods)
-        yield { file: this.homeOf(type, callable), callable: callable, type };
+      for (const callable of type.methods) yield { file: this.homeOf(type, callable), callable, type };
   }
 
   /** Types internes instanciés par une fonction, avec la ligne. */
@@ -774,7 +787,7 @@ export class Index {
         name = call.receiver;
       const type = name && this.resolve(head(name), file);
 
-      if (type) out.push({ type: type, line: call.line });
+      if (type) out.push({ type, line: call.line });
     }
 
     return out;
@@ -823,6 +836,7 @@ export class Index {
 }
 
 const ROOT = '(racine)';
+
 const inside = (file: FileFacts): string =>
   file.project === '.' ? file.path : file.path.slice(file.project.length + 1);
 
@@ -842,20 +856,25 @@ export function libraryApart(files: FileFacts[]): Set<string> {
   }
 
   return new Set(
-    [...folders].filter(([, folder]) => folder.has('lib') && folder.size > 1).map(([path]) => path),
+    [...folders]
+      .filter(([, subfolders]) => subfolders.has('lib') && subfolders.size > 1)
+      .map(([path]) => path),
   );
 }
 
 const GLUE = /^(src|lib|main|java|app|index|mod)$/;
 
 /** Dossier du fichier dans son module. `lib` : `src/lib` y côtoie d'autres dossiers, il en est donc un comme eux. */
-export function moduleName(file: FileFacts, project: Project, library = false): string {
+export function moduleName(file: FileFacts, project: Project, isApart = false): string {
   const relative = project.id === '.' ? file.path : file.path.slice(project.id.length + 1);
 
   if (file.lang === 'java') return file.packageName || '(défaut)';
 
   if (file.lang === 'rust') {
-    const path = relative.replace(SRC_PREFIX, '').replace(RUST_EXTENSION, '').replace(RUST_MODULE_FILE, '');
+    const path = relative
+      .replace(SOURCE_PREFIX, '')
+      .replace(RUST_EXTENSION, '')
+      .replace(RUST_MODULE_FILE, '');
 
     return CRATE_ROOT_FILE.test(path) ? 'crate' : path.replace(SLASHES, '::');
   }
@@ -866,7 +885,7 @@ export function moduleName(file: FileFacts, project: Project, library = false): 
   while (
     segment.length &&
     (GLUE.test(segment[0]) || segment[0] === '.') &&
-    !(library && segment[0] === 'lib')
+    !(isApart && segment[0] === 'lib')
   )
     segment.shift();
 

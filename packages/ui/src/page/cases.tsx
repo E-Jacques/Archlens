@@ -19,7 +19,7 @@ import {
   Statistic,
   TONES,
   Where,
-  type Kids,
+  type Children,
   type Pad,
 } from './parts.tsx';
 import { appPlan, EVENT, everywhere, linkId, reach, screenPlan, tellers } from './screen-plan.ts';
@@ -115,10 +115,7 @@ export function UseCases({ focus }: { focus?: string }) {
 
   if (screen)
     return (
-      <OneScreen
-        screen={screen}
-        pick={screen.nodes.some((subject) => subject.id === pick) ? pick : undefined}
-      />
+      <OneScreen screen={screen} pick={screen.nodes.some((node) => node.id === pick) ? pick : undefined} />
     );
 
   if (APPS.length && (!focus || focus.startsWith(APP_PREFIX) || focus.startsWith('scr:'))) {
@@ -140,7 +137,7 @@ const useLight = (id: string, key: string | undefined, to: () => unknown) =>
   }, [id, key, ui.paint]);
 
 // ---------------------------------------------------------------- Tous les écrans
-const ScreenLine = ({ screen: screen, status }: { screen: ScreenRow; status?: string }) => (
+const ScreenLine = ({ screen, status }: { screen: ScreenRow; status?: string }) => (
   <button class={`ligne${status ? ` ${TONES[status]}` : ''}`} onClick={() => openScreen(screen.key)}>
     {status ? <Sign of={status} /> : null}
     <span class="grow">
@@ -226,14 +223,10 @@ function AllScreens({ app, pick }: { app: string; pick?: string }) {
   const draw = appSurface(app, id, screens, by);
 
   useLight(id, current?.key, () => ({
-    nodes: new Set([
-      current!.key,
-      ...into.map((subject) => subject.screen.key),
-      ...out.map((subject) => subject.screen.key),
-    ]),
+    nodes: new Set([current!.key, ...into.map((way) => way.screen.key), ...out.map((way) => way.screen.key)]),
     edges: new Set([
-      ...into.map((subject) => linkId(subject.screen.key, current!.key)),
-      ...out.map((subject) => linkId(current!.key, subject.screen.key)),
+      ...into.map((way) => linkId(way.screen.key, current!.key)),
+      ...out.map((way) => linkId(current!.key, way.screen.key)),
     ]),
     chosen: current!.key,
   }));
@@ -275,7 +268,7 @@ interface PickedScreenProps {
   out: { screen: ScreenView; status: Status | undefined }[];
 }
 
-function PickedScreen({ app, current: current, into, out }: PickedScreenProps) {
+function PickedScreen({ app, current, into, out }: PickedScreenProps) {
   return (
     <>
       <div class="apercu" data-apercu="1">
@@ -349,7 +342,7 @@ function AppSummary({ app, screens, changed, near, rest }: AppSummaryProps) {
 
 // ---------------------------------------------------------------- Un écran
 const statusOf = (screen: ScreenView, use: UseView) =>
-  use.status ?? screen.nodes.find((subject) => subject.id === use.node)?.status;
+  use.status ?? screen.nodes.find((node) => node.id === use.node)?.status;
 
 interface UsesProps {
   screen: ScreenView;
@@ -358,8 +351,8 @@ interface UsesProps {
   pick?: string;
 }
 
-function Uses({ screen: screen, side, title, pick }: UsesProps) {
-  const by = new Map(screen.nodes.map((subject) => [subject.id, subject]));
+function Uses({ screen, side, title, pick }: UsesProps) {
+  const by = new Map(screen.nodes.map((node) => [node.id, node]));
   const of = screen.uses.filter((use) => by.get(use.node)?.side === side);
 
   return (
@@ -369,12 +362,12 @@ function Uses({ screen: screen, side, title, pick }: UsesProps) {
         <div class="pan">
           <Some of={of} max={200}>
             {(use) => {
-              const subject = by.get(use.node)!;
+              const node = by.get(use.node)!;
               const status = statusOf(screen, use);
               const here = use.node === pick;
 
               return (
-                <UseRow key={use.node} here={here} status={status} screen={screen} use={use} x={subject} />
+                <UseRow key={use.node} here={here} status={status} screen={screen} use={use} node={node} />
               );
             }}
           </Some>
@@ -391,10 +384,10 @@ interface UseRowProps {
   status: Status | undefined;
   screen: ScreenView;
   use: UseView;
-  x: ScreenNodeView;
+  node: ScreenNodeView;
 }
 
-function UseRow({ here, status: status, screen: screen, use: use, x: subject }: UseRowProps) {
+function UseRow({ here, status, screen, use, node }: UseRowProps) {
   return (
     <button
       class={`ligne${here ? ' ici' : ''}${status ? ` ${TONES[status]}` : ''}`}
@@ -403,12 +396,10 @@ function UseRow({ here, status: status, screen: screen, use: use, x: subject }: 
     >
       {status ? <Sign of={status} /> : null}
       <span class="grow">
-        <b>{subject.name}</b>
-        {subject.shows || subject.within ? (
+        <b>{node.name}</b>
+        {node.shows || node.within ? (
           <span class="soft">
-            {[subject.shows?.join(', '), subject.within && `dans ${subject.within}`]
-              .filter(Boolean)
-              .join(' ; ')}
+            {[node.shows?.join(', '), node.within && `dans ${node.within}`].filter(Boolean).join(' ; ')}
           </span>
         ) : null}
       </span>
@@ -416,20 +407,20 @@ function UseRow({ here, status: status, screen: screen, use: use, x: subject }: 
   );
 }
 
-function ChainRow({ screen: screen, x: subject }: { screen: ScreenView; x: ScreenNodeView }) {
+function ChainRow({ screen, node }: { screen: ScreenView; node: ScreenNodeView }) {
   return (
     <li>
       <button
-        class={`ligne${subject.status ? ` ${TONES[subject.status]}` : ''}`}
-        onClick={() => openScreen(screen.key, subject.id)}
+        class={`ligne${node.status ? ` ${TONES[node.status]}` : ''}`}
+        onClick={() => openScreen(screen.key, node.id)}
       >
-        {subject.status ? <Sign of={subject.status} /> : null}
+        {node.status ? <Sign of={node.status} /> : null}
         <span class="grow">
-          <b>{subject.name}</b>
+          <b>{node.name}</b>
           <span class="soft">
-            {subject.side === 'externe' && subject.note === 'API externe'
+            {node.side === 'externe' && node.note === 'API externe'
               ? 'API hors du dépôt'
-              : [subject.note, subject.within && `dans ${subject.within}`].filter(Boolean).join(', ')}
+              : [node.note, node.within && `dans ${node.within}`].filter(Boolean).join(', ')}
           </span>
         </span>
       </button>
@@ -439,8 +430,8 @@ function ChainRow({ screen: screen, x: subject }: { screen: ScreenView; x: Scree
 
 function ChainGroup({
   title,
-  screen: screen,
-  nodes: nodes,
+  screen,
+  nodes,
 }: {
   title: string;
   screen: ScreenView;
@@ -450,7 +441,7 @@ function ChainGroup({
     <Part title={title}>
       <ul class="chaine">
         <Some of={nodes} max={12}>
-          {(subject) => <ChainRow key={subject.id} screen={screen} x={subject} />}
+          {(node) => <ChainRow key={node.id} screen={screen} node={node} />}
         </Some>
       </ul>
     </Part>
@@ -488,9 +479,9 @@ const CHAIN: Record<'agit' | 'voit' | 'ailleurs', ChainPart[]> = {
 };
 
 /** Les blocs du chemin, du plus proche de l'utilisateur au plus lointain. */
-function Chain({ screen: screen, pick }: { screen: ScreenView; pick: ScreenNodeView }) {
+function Chain({ screen, pick }: { screen: ScreenView; pick: ScreenNodeView }) {
   const lit = reach(screen, pick.id);
-  const at = (subject: ScreenNodeView) => subject.id !== pick.id && lit.nodes.has(subject.id);
+  const at = (node: ScreenNodeView) => node.id !== pick.id && lit.nodes.has(node.id);
   const own = screen.edges.filter((edge) => lit.edges.has(edge.id));
   const sent = new Set(own.filter((edge) => edge.kind === 'action').map((edge) => edge.to));
   const read = new Set(own.filter((edge) => edge.kind === 'donnée').map((edge) => edge.from));
@@ -505,10 +496,8 @@ function Chain({ screen: screen, pick }: { screen: ScreenView; pick: ScreenNodeV
           title={part.title}
           screen={screen}
           nodes={screen.nodes.filter(
-            (subject) =>
-              at(subject) &&
-              part.side.includes(subject.side) &&
-              (!part.only || has[part.only].has(subject.id)),
+            (node) =>
+              at(node) && part.side.includes(node.side) && (!part.only || has[part.only].has(node.id)),
           )}
         />
       ))}
@@ -517,10 +506,11 @@ function Chain({ screen: screen, pick }: { screen: ScreenView; pick: ScreenNodeV
 }
 
 /** Tout ce qui change dans l'écran, ou sur le chemin choisi. */
-function Changed({ screen: screen, among }: { screen: ScreenView; among?: Set<string> }) {
-  const by = new Map(screen.nodes.map((subject) => [subject.id, subject]));
+function Changed({ screen, among }: { screen: ScreenView; among?: Set<string> }) {
+  const by = new Map(screen.nodes.map((node) => [node.id, node]));
+
   const nodes = screen.nodes.filter(
-    (subject) => (subject.status || subject.changes) && (!among || among.has(subject.id)),
+    (node) => (node.status || node.changes) && (!among || among.has(node.id)),
   );
 
   const ties = screen.edges.filter(
@@ -550,7 +540,7 @@ function Changed({ screen: screen, among }: { screen: ScreenView; among?: Set<st
       <h2>Ce qui change</h2>
       <div class="pan">
         <Some of={nodes} max={16}>
-          {(subject) => <ChangedNode key={subject.id} x={subject} screen={screen} />}
+          {(node) => <ChangedNode key={node.id} node={node} screen={screen} />}
         </Some>
         {ties.map((edge) => (
           <ChangedTie key={edge.id} edge={edge} screen={screen} by={by} />
@@ -563,17 +553,17 @@ function Changed({ screen: screen, among }: { screen: ScreenView; among?: Set<st
   );
 }
 
-function ChangedNode({ x: subject, screen: screen }: { x: ScreenNodeView; screen: ScreenView }) {
+function ChangedNode({ node, screen }: { node: ScreenNodeView; screen: ScreenView }) {
   return (
     <button
-      class={`ligne${subject.status ? ` ${TONES[subject.status]}` : ''}`}
-      onClick={() => openScreen(screen.key, subject.id)}
+      class={`ligne${node.status ? ` ${TONES[node.status]}` : ''}`}
+      onClick={() => openScreen(screen.key, node.id)}
     >
-      {subject.status ? <Sign of={subject.status} /> : null}
+      {node.status ? <Sign of={node.status} /> : null}
       <span class="grow">
-        <b>{subject.name}</b>
-        <span class="soft">{HEADS[subject.side]}</span>
-        {subject.changes?.map((change) => (
+        <b>{node.name}</b>
+        <span class="soft">{HEADS[node.side]}</span>
+        {node.changes?.map((change) => (
           <span key={change.text} class={`detail-change ${TONES[change.status]}`}>
             <Sign of={change.status} />
             <code>{change.text}</code>
@@ -585,8 +575,8 @@ function ChangedNode({ x: subject, screen: screen }: { x: ScreenNodeView; screen
 }
 
 function ChangedTie({
-  edge: edge,
-  screen: screen,
+  edge,
+  screen,
   by,
 }: {
   edge: ScreenEdgeView;
@@ -605,8 +595,8 @@ function ChangedTie({
 }
 
 function ChangedInner({
-  screen: screen,
-  use: use,
+  screen,
+  use,
   by,
 }: {
   screen: ScreenView;
@@ -630,8 +620,8 @@ function ChangedInner({
   );
 }
 
-function toClass(subject: { type?: string }) {
-  if (subject.type && types.has(subject.type)) go('modules', `c:${subject.type}`, 'classes');
+function toClass(typed: { type?: string }) {
+  if (typed.type && types.has(typed.type)) go('modules', `c:${typed.type}`, 'classes');
 }
 
 const HEADS: Record<ScreenNodeView['side'], string> = {
@@ -645,16 +635,16 @@ const HEADS: Record<ScreenNodeView['side'], string> = {
 
 /** Ce qu'une remarque viserait sous un bloc de la carte. */
 function targetIn(screen: ScreenView, key: string): string | undefined {
-  const subject = screen.nodes.find((node) => node.id === key);
+  const node = screen.nodes.find((node) => node.id === key);
 
-  if (!subject) return undefined;
-  if (subject.type) return typeKey(subject.type);
+  if (!node) return undefined;
+  if (node.type) return typeKey(node.type);
   const match = METHOD_NODE.exec(key);
 
   return match && types.has(match[1])
     ? `m:${match[1]}|${key[0] === 'h' ? `${match[2]}()` : match[2]}`
-    : subject.at && subject.side !== 'écran'
-      ? placeKey(subject.at, subject.name)
+    : node.at && node.side !== 'écran'
+      ? placeKey(node.at, node.name)
       : undefined;
 }
 
@@ -674,13 +664,13 @@ const screenSurface = (screen: ScreenView, id: string, only?: () => Lit) => (pad
     },
   });
 
-function OneScreen({ screen: screen, pick }: { screen: ScreenView; pick?: string }) {
-  const current = screen.nodes.find((subject) => subject.id === pick);
+function OneScreen({ screen, pick }: { screen: ScreenView; pick?: string }) {
+  const current = screen.nodes.find((node) => node.id === pick);
   const use = screen.uses.find((use) => use.node === pick);
   const ways = pick ? tellers(screen, pick) : [];
   const way = ways.find((use) => use.node === told) ?? ways[0];
   const sequence = way?.sequence;
-  const nameOf = (use: UseView) => screen.nodes.find((subject) => subject.id === use.node)!.name;
+  const nameOf = (use: UseView) => screen.nodes.find((node) => node.id === use.node)!.name;
   const suite = !!sequence && look === 'suite';
   const lone = !!current && (alone ?? screen.nodes.length > BIG);
   const id = suite ? `suite|${sequence.key}|${isSplit()}` : `scr|${screen.key}|${lone ? pick : ''}`;
@@ -692,13 +682,13 @@ function OneScreen({ screen: screen, pick }: { screen: ScreenView; pick?: string
     lone
       ? {
           ...lit(),
-          nodes: new Set(screen.nodes.map((subject) => subject.id)),
+          nodes: new Set(screen.nodes.map((node) => node.id)),
           edges: new Set(screen.edges.map((edge) => edge.id)),
         }
       : lit(),
   );
 
-  const top: Kids = (
+  const top: Children = (
     <ScreenActions
       screen={screen}
       sequence={sequence}
@@ -738,16 +728,7 @@ interface ScreenActionsProps {
   lone: boolean;
 }
 
-function ScreenActions({
-  screen: screen,
-  sequence: sequence,
-  suite,
-  ways,
-  way,
-  nameOf,
-  current: current,
-  lone,
-}: ScreenActionsProps) {
+function ScreenActions({ screen, sequence, suite, ways, way, nameOf, current, lone }: ScreenActionsProps) {
   return (
     <>
       <button class="btn" onClick={() => openApp(screen.app, screen.key)}>
@@ -809,7 +790,7 @@ function TracePicker({ suite, ways, way, nameOf }: TracePickerProps) {
 }
 
 function ScopeSwitch({
-  current: current,
+  current,
   suite,
   lone,
 }: {
@@ -833,7 +814,7 @@ function ScopeSwitch({
   ) : null;
 }
 
-function NodeHead({ screen: screen, current: current }: { screen: ScreenView; current: ScreenNodeView }) {
+function NodeHead({ screen, current }: { screen: ScreenView; current: ScreenNodeView }) {
   return (
     <>
       <Link onClick={() => openScreen(screen.key)}>{screen.title}</Link>
@@ -852,9 +833,9 @@ function NodeHead({ screen: screen, current: current }: { screen: ScreenView; cu
 }
 
 function ScreenHead({
-  current: current,
-  screen: screen,
-  status: status,
+  current,
+  screen,
+  status,
 }: {
   current: ScreenNodeView | undefined;
   screen: ScreenView;
@@ -892,7 +873,7 @@ interface PickedNodeProps {
   lit: () => Lit & { uses: ScreenView['uses'] };
 }
 
-function PickedNode({ current: current, ways, screen: screen, lit }: PickedNodeProps) {
+function PickedNode({ current, ways, screen, lit }: PickedNodeProps) {
   return (
     <>
       <NodeLinks current={current} />
@@ -916,7 +897,7 @@ function PickedNode({ current: current, ways, screen: screen, lit }: PickedNodeP
   );
 }
 
-function NodeLinks({ current: current }: { current: ScreenNodeView }) {
+function NodeLinks({ current }: { current: ScreenNodeView }) {
   return current.next || (current.type && types.has(current.type)) ? (
     <div class="puces">
       <Next to={current.next} />
@@ -930,13 +911,13 @@ function NodeLinks({ current: current }: { current: ScreenNodeView }) {
   ) : null;
 }
 
-function ShownValues({ current: current }: { current: ScreenNodeView }) {
+function ShownValues({ current }: { current: ScreenNodeView }) {
   return current.shows ? (
     <Part title={current.id === 'v:constantes' ? 'Lesquelles' : 'Ce qu’il en voit'}>
       <div class="puces">
-        {current.shows.map((subject) => (
-          <code key={subject} class="mot-code">
-            {subject}
+        {current.shows.map((shownKey) => (
+          <code key={shownKey} class="mot-code">
+            {shownKey}
           </code>
         ))}
       </div>
@@ -944,7 +925,7 @@ function ShownValues({ current: current }: { current: ScreenNodeView }) {
   ) : null;
 }
 
-function WholeScreen({ screen: screen }: { screen: ScreenView }) {
+function WholeScreen({ screen }: { screen: ScreenView }) {
   return (
     <>
       {REVIEW ? <Changed screen={screen} /> : null}

@@ -131,55 +131,57 @@ class ExchangeBook {
 
   private readonly change = (point: InterfaceRow) =>
     REVIEW?.interfaces.find(
-      (interfaceName) =>
-        interfaceName.status !== 'supprimée' &&
-        interfaceName.label === point.label &&
-        interfaceName.role === point.role &&
-        interfaceName.projectId === point.project,
+      (interfaceChange) =>
+        interfaceChange.status !== 'supprimée' &&
+        interfaceChange.label === point.label &&
+        interfaceChange.role === point.role &&
+        interfaceChange.projectId === point.project,
     );
 
   private addRemoved(): void {
-    for (const interfaceName of REVIEW?.interfaces.filter(
-      (interfaceName) =>
-        interfaceName.status === 'supprimée' &&
-        (interfaceName.role === 'server' || interfaceName.role === 'publish'),
+    for (const interfaceChange of REVIEW?.interfaces.filter(
+      (interfaceChange) =>
+        interfaceChange.status === 'supprimée' &&
+        (interfaceChange.role === 'server' || interfaceChange.role === 'publish'),
     ) ?? []) {
       if (
-        interfaceName.kind === 'message' &&
-        this.channels.get(interfaceName.channel!)?.some((point) => point.role === 'publish')
+        interfaceChange.kind === 'message' &&
+        this.channels.get(interfaceChange.channel!)?.some((point) => point.role === 'publish')
       )
         continue;
+
       const calls = VIEW.interfaces.filter(
-        (point) => point.label === interfaceName.label && point.role !== interfaceName.role,
+        (point) => point.label === interfaceChange.label && point.role !== interfaceChange.role,
       );
 
       calls.forEach((point) => this.taken.add(point));
-      const after = interfaceName.details
+
+      const after = interfaceChange.details
         .find((detail) => detail.startsWith(REPLACED_BY))
         ?.slice(REPLACED_BY.length);
 
       this.out.push({
-        key: `r|${interfaceName.label}|${interfaceName.projectId}`,
-        name: interfaceName.channel ?? interfaceName.label,
-        kind: interfaceName.kind,
-        from: [interfaceName.projectId],
+        key: `r|${interfaceChange.label}|${interfaceChange.projectId}`,
+        name: interfaceChange.channel ?? interfaceChange.label,
+        kind: interfaceChange.kind,
+        from: [interfaceChange.projectId],
         to: calls.length
           ? unique(calls.map((point) => point.project))
           : VIEW.projects
-              .filter((project) => interfaceName.consumers.includes(project.name))
+              .filter((project) => interfaceChange.consumers.includes(project.name))
               .map((project) => project.id),
-        state: interfaceName.breaking ? 'Rupture' : 'Retirée',
-        bad: interfaceName.breaking,
+        state: interfaceChange.breaking ? 'Rupture' : 'Retirée',
+        bad: interfaceChange.breaking,
         cut: true,
-        before: interfaceName.label,
+        before: interfaceChange.label,
         after: after ?? 'retirée',
-        text: interfaceName.breaking
+        text: interfaceChange.breaking
           ? after
             ? 'L’adresse a changé. Les appelants utilisent encore l’ancienne.'
             : 'Elle a disparu, et quelqu’un l’utilise encore.'
           : 'La branche la retire, personne ne l’utilisait ici.',
-        notes: interfaceName.details.filter((detail) => !detail.startsWith('remplacée')),
-        sites: [source(interfaceName), ...calls.map(source)],
+        notes: interfaceChange.details.filter((detail) => !detail.startsWith('remplacée')),
+        sites: [source(interfaceChange), ...calls.map(source)],
         shape: shaped(calls),
         expected: true,
       });
@@ -187,33 +189,33 @@ class ExchangeBook {
   }
 
   private addMessages(): void {
-    for (const [character, points] of this.channels) {
+    for (const [change, points] of this.channels) {
       const give = points.filter((point) => point.role === 'publish');
       const take = points.filter((point) => point.role === 'subscribe' && !this.taken.has(point));
 
       if (!give.length && !take.length) continue;
-      const foundCharacter = points.map(this.change).find(Boolean);
-      const moved = foundCharacter?.status === 'contrat modifié';
+      const changed = points.map(this.change).find(Boolean);
+      const moved = changed?.status === 'contrat modifié';
 
       const facts: MessageFacts = {
         sent: !!give.length,
         heard: !!take.length,
         moved,
         fresh: give.every((point) => this.change(point)?.status === 'ajoutée'),
-        touched: !!foundCharacter,
+        touched: !!changed,
       };
 
       this.out.push({
-        key: `m|${character}`,
-        name: character,
+        key: `m|${change}`,
+        name: change,
         kind: 'message',
         tech: points[0].tech,
         from: unique(give.map((point) => point.project)),
         to: unique(take.map((point) => point.project)),
         state: messageState(facts),
-        bad: !give.length || !!foundCharacter?.breaking,
+        bad: !give.length || !!changed?.breaking,
         text: messageText(facts),
-        notes: moved ? foundCharacter.details : [],
+        notes: moved ? changed.details : [],
         sites: [...give, ...take].map(source),
         shape: shaped(give),
       });
@@ -229,9 +231,9 @@ class ExchangeBook {
             .map((reference) => (reference.to === point.project ? reference.from : reference.to)),
         );
 
-        const character = this.change(point);
-        const moved = character?.status === 'contrat modifié';
-        const added = character?.status === 'ajoutée';
+        const change = this.change(point);
+        const moved = change?.status === 'contrat modifié';
+        const added = change?.status === 'ajoutée';
 
         this.out.push({
           key: `s|${point.key}`,
@@ -241,9 +243,9 @@ class ExchangeBook {
           from: [point.project],
           to,
           state: moved ? 'Contrat modifié' : added ? 'Nouvelle' : to.length ? 'Intact' : 'Sans appelant ici',
-          bad: !!character?.breaking,
+          bad: !!change?.breaking,
           text: servedText(moved, added, !!to.length),
-          notes: moved ? character.details : [],
+          notes: moved ? change.details : [],
           sites: [
             source(point),
             ...VIEW.interfaces
@@ -314,7 +316,7 @@ class ExchangeBook {
   private point(exchange: Omit<Exchange, 'point'>): number {
     return exchange.bad
       ? points.findIndex(
-          ({ f: finding }) =>
+          ({ finding }) =>
             EXCHANGE_RULE.test(finding.rule) &&
             finding.locs.some((location) =>
               exchange.sites.some(

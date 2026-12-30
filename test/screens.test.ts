@@ -145,6 +145,7 @@ test('diff : seul ce qui change dans un écran est marqué', async () => {
   };
 
   const [otherAnalysis, otherSnapshot] = [await snapshot(APP), await snapshot(next)];
+
   const all = screenViews(
     otherSnapshot,
     review(otherAnalysis, otherSnapshot, [{ path: page, status: 'modifié', added: 1, removed: 1 }]),
@@ -231,6 +232,7 @@ test('diff : un bloc dit quelle méthode change', async () => {
   };
 
   const [otherAnalysis, otherSnapshot] = [await snapshot(APP), await snapshot(next)];
+
   const [loans] = screenViews(
     otherSnapshot,
     review(otherAnalysis, otherSnapshot, [{ path: page, status: 'modifié', added: 2, removed: 1 }]),

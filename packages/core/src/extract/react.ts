@@ -148,15 +148,15 @@ interface Name {
 type Scope = Map<string, Name | string>;
 
 /** Le même texte, où chaque nom du composant devient un membre : `setOpen(true)` → `this.open.set(true)`. */
-function rewrite(text: string, names: Scope): string {
+function rewrite(text: string, scope: Scope): string {
   return text
     .replace(STRING_OR_NAME, (all, string: string | undefined, id: string, at: number) => {
-      if (string || !names.has(id)) return all;
+      if (string || !scope.has(id)) return all;
       const rest = text.slice(at + all.length);
 
       // La clé d'un objet n'est pas une lecture.
       if (OBJECT_KEY_COLON.test(rest) && OBJECT_POSITION.test(text.slice(0, at))) return all;
-      const named = names.get(id)!;
+      const named = scope.get(id)!;
 
       if (typeof named === 'string') return named || all;
 
@@ -166,9 +166,9 @@ function rewrite(text: string, names: Scope): string {
 }
 
 /** Réécrit les appels d'une fonction, sur place : leur position et leurs adresses restent. */
-function adopt(callable: Callable, names: Scope): Callable {
+function adopt(callable: Callable, scope: Scope): Callable {
   const mine = new Map(
-    [...names].filter(
+    [...scope].filter(
       ([key]) =>
         !callable.parameters.some((parameter) =>
           new RegExp(`(?<![\\w$.])${key.replace(DOLLARS, '\\$')}(?![\\w$])`).test(parameter.name),
@@ -222,14 +222,14 @@ function selectedPath(value: SyntaxNode, hook: string): string {
       ? children(field(pick!, 'parameters') ?? field(pick!, 'parameter'))[0]
       : undefined;
 
-  const selector = from ? bare(field(pick!, 'body')) : null;
+  const selected = from ? bare(field(pick!, 'body')) : null;
   const root = from && (field(from, 'pattern') ?? from).text;
 
   return (
-    (selector?.type === 'member_expression' &&
+    (selected?.type === 'member_expression' &&
       root &&
       new RegExp(`^${root}((?:\\??\\.[\\w$]+)+)$`)
-        .exec(compact(selector))?.[1]
+        .exec(compact(selected))?.[1]
         .replace(QUESTION_MARKS, '')) ||
     ''
   );
@@ -304,7 +304,7 @@ class ComponentReader {
         const name = field(node, 'name')!.text;
 
         this.names.set(name, this.member(name));
-        this.inner.push({ name: name, at: node, declaration: node });
+        this.inner.push({ name, at: node, declaration: node });
         continue;
       }
 
@@ -350,12 +350,12 @@ class ComponentReader {
     }
 
     if (to.type === 'object_pattern') {
-      const points = this.patterns(to);
-      const data = points.find((point) => point.key === 'data');
+      const bindings = this.patterns(to);
+      const data = bindings.find((point) => point.key === 'data');
       const id = this.fresh(data && data.local !== 'data' ? data.local : hook);
 
       this.add(id, type, node, value);
-      for (const point of points)
+      for (const point of bindings)
         this.names.set(point.local, { read: `this.${id}.${point.key}`, call: `this.${id}.${point.key}` });
 
       return;
@@ -512,12 +512,12 @@ class ComponentReader {
   private patterns(node: SyntaxNode | null): { key: string; local: string; node: SyntaxNode }[] {
     return children(node).flatMap((node) => {
       if (node.type === 'shorthand_property_identifier_pattern')
-        return [{ key: node.text, local: node.text, node: node }];
+        return [{ key: node.text, local: node.text, node }];
 
       if (node.type === 'object_assignment_pattern') {
         const target = field(node, 'left')!.text;
 
-        return [{ key: target, local: target, node: node }];
+        return [{ key: target, local: target, node }];
       }
 
       if (node.type === 'pair_pattern') {
@@ -527,7 +527,7 @@ class ComponentReader {
         if (value.type === 'object_pattern')
           return this.patterns(value).map((pattern) => ({ ...pattern, key: `${key}.${pattern.key}` }));
 
-        return [{ key, local: (field(value, 'left') ?? value).text, node: node }];
+        return [{ key, local: (field(value, 'left') ?? value).text, node }];
       }
 
       return [];
@@ -545,8 +545,8 @@ class ComponentReader {
 }
 
 /** Ce que le JSX d'un composant affiche, et ce qu'on peut y faire. */
-function markup(node: SyntaxNode, names: Scope, all: Callable, tools: Tools): Markup {
-  return new MarkupReader(node, names, all, tools).run();
+function markup(node: SyntaxNode, scope: Scope, all: Callable, tools: Tools): Markup {
+  return new MarkupReader(node, scope, all, tools).run();
 }
 
 interface ReadAttributeInput {
@@ -568,8 +568,8 @@ class MarkupReader {
   private readonly out: Markup = { actions: [], shows: [], children: [] };
   private readonly seen = new Map<number, boolean>();
 
-  constructor(node: SyntaxNode, names: Scope, all: Callable, tools: Tools) {
-    this.names = names;
+  constructor(node: SyntaxNode, scope: Scope, all: Callable, tools: Tools) {
+    this.names = scope;
     this.declaration = node;
     this.all = all;
     this.tools = tools;
@@ -608,7 +608,7 @@ class MarkupReader {
     };
   }
 
-  private attrsOf(node: SyntaxNode): { name: string; node: SyntaxNode }[] {
+  private attributesOf(node: SyntaxNode): { name: string; node: SyntaxNode }[] {
     return this.tagOf(node).attributes.map((node) => {
       const [otherNode, innerNode] = children(node);
 
@@ -669,10 +669,10 @@ class MarkupReader {
   }
 
   private attributeOf(node: SyntaxNode, ...keys: string[]): string {
-    const as = this.attrsOf(node);
+    const attributes = this.attributesOf(node);
 
     for (const key of keys) {
-      const text = this.literal(as.find((attribute) => attribute.name === key)?.node ?? null);
+      const text = this.literal(attributes.find((attribute) => attribute.name === key)?.node ?? null);
 
       if (text) return text;
     }
@@ -745,6 +745,7 @@ class MarkupReader {
       for (const name of identifiersIn(node)) own.delete(name);
     const bodyNode = field(bareNode, 'body')!;
     const code = rewrite(compact(bodyNode, MAX_BODY), own).replace(BRACED_BODY, '$1');
+
     const calls = this.all.calls.filter(
       (call) => call.start >= bodyNode.startIndex && call.end <= bodyNode.endIndex,
     );
@@ -839,14 +840,14 @@ class MarkupReader {
     scope: Scope,
   ): void {
     const { name } = this.tagOf(node);
-    const as = this.attrsOf(node);
+    const attributes = this.attributesOf(node);
     const child = UPPERCASE_START.test(name) ? name : undefined;
 
     if (child && !this.out.children.includes(child)) this.out.children.push(child);
     const label = this.said(node);
 
     const given = Object.fromEntries(
-      as.flatMap((attribute) => {
+      attributes.flatMap((attribute) => {
         const text = this.literal(attribute.node);
 
         return text ? [[attribute.name, text]] : [];
@@ -854,9 +855,9 @@ class MarkupReader {
     );
 
     const to = LINK_NAME.test(name)
-      ? as.find((attribute) => attribute.name === 'to' || attribute.name === 'href')
+      ? attributes.find((attribute) => attribute.name === 'to' || attribute.name === 'href')
       : name === 'a'
-        ? as.find(
+        ? attributes.find(
             (attribute) => attribute.name === 'href' && ABSOLUTE_PATH_VALUE.test(attribute.node?.text ?? ''),
           )
         : undefined;
@@ -874,24 +875,15 @@ class MarkupReader {
       });
     }
 
-    for (const attribute of as) {
-      this.readAttribute({ attribute: attribute, to, scope: scope, node: node, label, child, given, code });
+    for (const attribute of attributes) {
+      this.readAttribute({ attribute, to, scope, node, label, child, given, code });
     }
 
     for (const otherNode of children(node))
       if (!JSX_TAG.test(otherNode.type)) this.walk(otherNode, scope, label);
   }
 
-  private readAttribute({
-    attribute: attribute,
-    to,
-    scope: scope,
-    node: node,
-    label,
-    child,
-    given,
-    code,
-  }: ReadAttributeInput): void {
+  private readAttribute({ attribute, to, scope, node, label, child, given, code }: ReadAttributeInput): void {
     if (!attribute.node || attribute === to) return;
     const otherNode = bare(attribute.node)!;
 
@@ -982,7 +974,7 @@ export function zustand(
 
   const read = (node: SyntaxNode | null): void => {
     for (const otherNode of children(node)) {
-      readStoreProperty({ property: otherNode, tools, own, type: type, name, read });
+      readStoreProperty({ property: otherNode, tools, own, type, name, read });
     }
   };
 
@@ -1000,14 +992,7 @@ interface ReadStorePropertyInput {
   read: (node: SyntaxNode | null) => void;
 }
 
-function readStoreProperty({
-  property: node,
-  tools,
-  own,
-  type: type,
-  name,
-  read,
-}: ReadStorePropertyInput): void {
+function readStoreProperty({ property: node, tools, own, type, name, read }: ReadStorePropertyInput): void {
   const key =
     (field(node, 'key') ?? field(node, 'name'))?.text ??
     (node.type === 'shorthand_property_identifier' ? node.text : '');
@@ -1093,11 +1078,11 @@ export function routesOf(node: SyntaxNode, name: string, tools: Tools): Argument
     return undefined;
   }
 
-  const mark = (props: Record<string, Argument>, at: SyntaxNode): Argument => ({
+  const mark = (properties: Record<string, Argument>, at: SyntaxNode): Argument => ({
     text: '',
     start: at.startIndex,
     end: at.endIndex,
-    items: [{ text: '', start: at.startIndex, end: at.endIndex, properties: props }],
+    items: [{ text: '', start: at.startIndex, end: at.endIndex, properties }],
   });
 
   const otherNode = bare(field(node, 'function'));
@@ -1129,13 +1114,13 @@ const rowsOf = (nodes: SyntaxNode[], tools: Tools): Argument[] =>
     const node = otherNode.type === 'jsx_element' ? children(otherNode)[0] : otherNode;
 
     if (!ROUTE_SUFFIX.test(field(node, 'name')?.text ?? '')) return [];
-    const props: Record<string, Argument> = Object.create(null);
+    const properties: Record<string, Argument> = Object.create(null);
 
     for (const at of children(node).filter((node) => node.type === 'jsx_attribute')) {
       const [node, otherNode] = children(at);
       const innerNode = otherNode?.type === 'jsx_expression' ? children(otherNode)[0] : otherNode;
 
-      props[node.text] = innerNode
+      properties[node.text] = innerNode
         ? tools.readArgument(innerNode)
         : { text: 'true', start: at.startIndex, end: at.endIndex };
     }
@@ -1143,9 +1128,9 @@ const rowsOf = (nodes: SyntaxNode[], tools: Tools): Argument[] =>
     const deeper = rowsOf(inner, tools);
 
     if (deeper.length)
-      props.children = { text: '', start: otherNode.startIndex, end: otherNode.endIndex, items: deeper };
+      properties.children = { text: '', start: otherNode.startIndex, end: otherNode.endIndex, items: deeper };
 
-    return [{ text: '', start: otherNode.startIndex, end: otherNode.endIndex, properties: props }];
+    return [{ text: '', start: otherNode.startIndex, end: otherNode.endIndex, properties }];
   });
 
 /** `<Routes>…</Routes>` écrit dans un composant. */

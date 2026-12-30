@@ -115,7 +115,7 @@ export interface Delta {
   quiet: { path: string; why: string }[];
 }
 
-const DOC = /\.(mdx?|txt|rst|adoc)$|(^|\/)(LICENSE|NOTICE|AUTHORS|CODEOWNERS)$/i;
+const DOCUMENTATION = /\.(mdx?|txt|rst|adoc)$|(^|\/)(LICENSE|NOTICE|AUTHORS|CODEOWNERS)$/i;
 const MEDIA = /\.(png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|mp[34]|pdf)$/i;
 
 const LOCK =
@@ -127,7 +127,7 @@ const TOOLING =
 const whyQuiet = (path: string) =>
   isTest(path)
     ? 'test'
-    : DOC.test(path)
+    : DOCUMENTATION.test(path)
       ? 'documentation'
       : MEDIA.test(path)
         ? 'image ou média'
@@ -170,6 +170,7 @@ const marks = (callable: Callable) =>
 
 const same = (first: Callable, second: Callable) =>
   first.code === second.code && marks(first) === marks(second);
+
 const label = (callable: Callable) =>
   callable.kind === 'constructor' ? `new ${messageSignature(callable)}` : messageSignature(callable);
 
@@ -247,11 +248,11 @@ const flat = (parts: TypeParts) => [
 function typeParts(first: TypeDeclaration, second: TypeDeclaration): TypeParts {
   const [out, methods, fields, values]: Part[][] = [[], [], [], []];
 
-  const lists = (verb: string, firstText: string[], secondText: string[], out: Part[]) => {
-    for (const value of secondText)
-      if (!firstText.includes(value)) out.push({ status: 'ajouté', text: `${verb} ${value}`.trim() });
-    for (const value of firstText)
-      if (!secondText.includes(value)) out.push({ status: 'retiré', text: `${verb} ${value}`.trim() });
+  const lists = (verb: string, firstTexts: string[], secondTexts: string[], out: Part[]) => {
+    for (const value of secondTexts)
+      if (!firstTexts.includes(value)) out.push({ status: 'ajouté', text: `${verb} ${value}`.trim() });
+    for (const value of firstTexts)
+      if (!secondTexts.includes(value)) out.push({ status: 'retiré', text: `${verb} ${value}`.trim() });
   };
 
   lists('hérite de', first.extends, second.extends, out);
@@ -268,8 +269,10 @@ function typeParts(first: TypeDeclaration, second: TypeDeclaration): TypeParts {
   const [firstText, secondText] = [first, second].map((type) =>
     type.annotations.map((annotation) => annotation.text).join('\n'),
   );
+
   // L'annotation qui donne son rôle à la classe est déjà dite par ce rôle : on n'en parle que si rien d'autre ne change.
   const role = roleOf(second)?.by;
+
   const other = (type: TypeDeclaration) =>
     annotation(type).filter((value) => !role || !new RegExp(`^@?${role}\\b`).test(value));
 
@@ -318,12 +321,12 @@ function compareFields(first: TypeDeclaration, second: TypeDeclaration, fields: 
 
 /** Une classe ajoutée ou retirée montre tout ce qu'elle contient ; une classe modifiée, seulement ce qui bouge. */
 function classNode(type: TypeDeclaration, status?: Status, parts?: TypeParts): ClassNode {
-  const rows = (items: Part[]): Row[] =>
-    items.map((part) => ({ status: part.status, text: part.text.replace(VALUE_PREFIX, '') }));
+  const rows = (parts: Part[]): Row[] =>
+    parts.map((part) => ({ status: part.status, text: part.text.replace(VALUE_PREFIX, '') }));
 
   const whole = status === 'ajouté' || status === 'retiré';
   const [fields, methods] = [[...type.fields.map(show), ...type.variants], realMethods(type).map(label)];
-  const kept = (all: number, items: Part[]) => all - items.filter((part) => part.status !== 'retiré').length;
+  const kept = (all: number, parts: Part[]) => all - parts.filter((part) => part.status !== 'retiré').length;
 
   return {
     id: type.id,
@@ -497,25 +500,21 @@ class DeltaBuilder {
     }
 
     const before = this.touches.length + this.lost.length + this.fresh.length;
+
     const [file, otherFile] = [
       this.baseFiles.get(change.from ?? change.path),
       this.headFiles.get(change.path),
     ];
 
-    for (const functionName of functions(file?.functions ?? [], otherFile?.functions ?? [])) {
-      if (functionName.after && functionName.before) {
-        const part = functionPart(functionName);
+    for (const pair of functions(file?.functions ?? [], otherFile?.functions ?? [])) {
+      if (pair.after && pair.before) {
+        const part = functionPart(pair);
 
-        this.put(
-          change.path,
-          this.head,
-          functionName.before,
-          kindOf(functionName.before, change.path),
-          'modifié',
-          [{ ...part, notes: part.notes?.length ? part.notes : undefined }],
-        );
-      } else if (functionName.after) this.lost.push({ callable: functionName.after, path: file!.path });
-      else this.fresh.push({ callable: functionName.before!, path: otherFile!.path });
+        this.put(change.path, this.head, pair.before, kindOf(pair.before, change.path), 'modifié', [
+          { ...part, notes: part.notes?.length ? part.notes : undefined },
+        ]);
+      } else if (pair.after) this.lost.push({ callable: pair.after, path: file!.path });
+      else this.fresh.push({ callable: pair.before!, path: otherFile!.path });
     }
 
     this.readStatics(file, otherFile, change);
@@ -601,7 +600,7 @@ class DeltaBuilder {
 
   private matchMoved(): void {
     // Une fonction de même nom et de même code, ailleurs : elle a déménagé.
-    for (const { callable: callable, path } of this.fresh) {
+    for (const { callable, path } of this.fresh) {
       const index = this.lost.findIndex(
         (bit) =>
           bit.callable.name === callable.name &&
@@ -628,7 +627,7 @@ class DeltaBuilder {
       );
     }
 
-    for (const { callable: callable, path } of this.lost)
+    for (const { callable, path } of this.lost)
       this.put(path, this.base, callable, kindOf(callable, path), 'retiré', []);
   }
 
@@ -640,7 +639,7 @@ class DeltaBuilder {
       // Un appel vers un module du dépôt se voit déjà comme un lien.
       if (point.role === 'client' && this.linked(point, gone ? this.base : this.head)) continue;
 
-      const text = change.details.map((detail): Part => ({
+      const parts = change.details.map((detail): Part => ({
         status: detail.startsWith('+')
           ? 'ajouté'
           : detail.startsWith('−')
@@ -660,7 +659,7 @@ class DeltaBuilder {
         file: point.loc.file,
         line: point.loc.line,
         endLine: point.loc.line,
-        parts: text,
+        parts,
         dependents: change.consumers.length,
         alert:
           change.breaking && change.consumers.length
@@ -875,7 +874,9 @@ class DeltaBuilder {
       (link) =>
         link.from === point.project &&
         link.kind === point.kind &&
-        link.evidence.some((edge) => edge.file === point.loc.file && edge.line === point.loc.line),
+        link.evidence.some(
+          (location) => location.file === point.loc.file && location.line === point.loc.line,
+        ),
     );
   }
 

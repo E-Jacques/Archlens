@@ -61,6 +61,7 @@ export function systems(projects: Project[]): System[] {
     const kept = [...parts].filter(
       ([key, otherModules]) => key !== id && otherModules.length > 1 && otherModules.length < modules.length,
     );
+
     const gone = new Set(kept.flatMap(([, modules]) => modules));
     const rest = modules.filter((module) => !gone.has(module));
 
@@ -78,10 +79,10 @@ function withNames(by: Map<string, Project>, out: { id: string; modules: string[
   const label = (id: string) => by.get(id)?.name ?? id.split('/').pop()!;
   const count = new Map<string, number>();
 
-  for (const segments of out) count.set(label(segments.id), (count.get(label(segments.id)) ?? 0) + 1);
+  for (const system of out) count.set(label(system.id), (count.get(label(system.id)) ?? 0) + 1);
 
-  return out.map((segments) => ({
-    ...segments,
-    name: count.get(label(segments.id))! > 1 && segments.id !== '.' ? segments.id : label(segments.id),
+  return out.map((system) => ({
+    ...system,
+    name: count.get(label(system.id))! > 1 && system.id !== '.' ? system.id : label(system.id),
   }));
 }

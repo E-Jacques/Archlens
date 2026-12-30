@@ -81,7 +81,7 @@ class CommandFinder {
 
   /** Les cas d'une fonction qui lit elle-même les arguments du programme. */
   private findArgvCases(unit: Unit): void {
-    const { callable: callable } = unit;
+    const { callable } = unit;
 
     if (!callable.calls.some((call) => call.name === 'parseArgs') && !READS_ARGV.test(callable.body)) return;
 
@@ -136,7 +136,7 @@ class CommandFinder {
 
   /** `commands.registerCommand('archlens.revue', run)` */
   private findVsCode(unit: Unit, call: Call, launch: Launch): void {
-    const { file, callable: callable, type } = unit;
+    const { file, callable, type } = unit;
 
     if (!VS_CODE_REGISTER.test(call.name) || call.argumentList.length < 2 || !imports(file, VS_CODE_PACKAGE))
       return;
@@ -149,7 +149,7 @@ class CommandFinder {
   }
 
   /** `for (const [name, run] of Object.entries(commands))` : une commande par entrée de la table. */
-  private findVsCodeTable({ file, callable: callable }: Unit, id: string, placeholder: string): void {
+  private findVsCodeTable({ file, callable }: Unit, id: string, placeholder: string): void {
     const loop = callable.loops.find((loop) => loop.variables.includes(placeholder));
     const table = TABLE_LOOP.exec(loop?.over ?? '')?.[1];
 
@@ -222,4 +222,5 @@ class CommandFinder {
 
 const imports = (file: FileFacts, source: RegExp): boolean =>
   file.imports.some((imported) => source.test(imported.source));
+
 const lastSegment = (name: string): string => name.split('/').at(-1) ?? '';

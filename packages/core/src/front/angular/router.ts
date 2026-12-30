@@ -39,10 +39,10 @@ export const joined = (...parts: string[]) =>
     .filter((segment, index, parts) => segment && !(segment === '**' && parts[index - 1] === '**'))
     .join('/')}`;
 
-type Ref = { file: FileFacts; name: string };
+type TableReference = { file: FileFacts; name: string };
 
 /** `() => import('./x').then((m) => m.X)`, `routes`, `X` : le fichier et le nom visés. */
-function referenceOf(text: string, file: FileFacts, context: FrontContext): Ref | undefined {
+function referenceOf(text: string, file: FileFacts, context: FrontContext): TableReference | undefined {
   const far = LAZY_IMPORT.exec(text);
 
   if (far) {
@@ -64,7 +64,7 @@ function referenceOf(text: string, file: FileFacts, context: FrontContext): Ref 
 
 /** Table de routes, à travers les réexports. */
 function table(
-  reference: Ref | undefined,
+  reference: TableReference | undefined,
   context: FrontContext,
   seen = new Set<string>(),
 ): { file: FileFacts; name: string; rows: Argument } | undefined {
@@ -133,7 +133,7 @@ class RouteReader {
     const tables = this.context.index.files.flatMap((file) =>
       Object.entries(file.routes ?? {})
         .filter(([, argument]) => argument.items)
-        .map(([name]) => ({ file: file, name })),
+        .map(([name]) => ({ file, name })),
     );
 
     for (const table of tables) this.scan(table.file.routes![table.name], table.file);
@@ -167,6 +167,7 @@ class RouteReader {
 
         if (!innerArgument) continue;
         if (innerArgument.items) this.scan(innerArgument, file);
+
         const otherTable = innerArgument.items
           ? undefined
           : table(referenceOf(innerArgument.text, file, this.context), this.context);
@@ -263,13 +264,13 @@ class RouteReader {
       feeds: [...up.feeds, ...feeds],
     };
 
-    const children = this.childrenOf(properties, file);
+    const childTable = this.childrenOf(properties, file);
 
     const view = properties.component ?? properties.loadComponent;
 
     // Une route qui a des enfants n'est qu'un cadre autour de leurs écrans.
-    if (children) {
-      this.walk(children.rows, children.file, { ...here, title: up.title }, depth + 1);
+    if (childTable) {
+      this.walk(childTable.rows, childTable.file, { ...here, title: up.title }, depth + 1);
 
       return;
     }
@@ -291,9 +292,9 @@ class RouteReader {
       .filter((menu): menu is Route['feeds'][number] => !!menu.does);
 
     // `resources: orderResources` : une fonction rend un objet, une entrée par ressource.
-    const result = properties.resources && this.bodyOf(properties.resources.text, file);
+    const resources = properties.resources && this.bodyOf(properties.resources.text, file);
 
-    if (result) for (const [name, does] of split(result)) feeds.push({ name, does });
+    if (resources) for (const [name, does] of split(resources)) feeds.push({ name, does });
 
     return feeds;
   }

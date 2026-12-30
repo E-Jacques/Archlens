@@ -89,6 +89,7 @@ function callText(node: SyntaxNode): PartialText | undefined {
   const argumentList = children(field(node, 'arguments'));
 
   if (name === 'create' && object?.text === 'URI' && argumentList[0]) return string(argumentList[0]);
+
   const format =
     name === 'format' && object?.text === 'String' ? argumentList[0] : name === 'formatted' ? object : null;
 
@@ -131,18 +132,18 @@ function argument(node: SyntaxNode): Argument {
 
 function otherAnnotation(node: SyntaxNode): Annotation {
   const name = (field(node, 'name')?.text ?? '').split('.').pop()!;
-  const props: Record<string, Argument> = dictionary();
+  const properties: Record<string, Argument> = dictionary();
   const argumentList: Argument[] = [];
 
   for (const otherNode of children(field(node, 'arguments'))) {
     if (otherNode.type === 'element_value_pair')
-      props[field(otherNode, 'key')!.text] = argument(field(otherNode, 'value')!);
+      properties[field(otherNode, 'key')!.text] = argument(field(otherNode, 'value')!);
     else argumentList.push(argument(otherNode));
   }
 
-  if (argumentList[0]) props.value ??= argumentList[0];
+  if (argumentList[0]) properties.value ??= argumentList[0];
 
-  return annotation(name, compact(node), argumentList, props);
+  return annotation(name, compact(node), argumentList, properties);
 }
 
 interface Modifiers {
@@ -151,7 +152,7 @@ interface Modifiers {
   annotations: Annotation[];
 }
 
-function modules(node: SyntaxNode): Modifiers {
+function modifiersOf(node: SyntaxNode): Modifiers {
   const foundNode = children(node).find((node) => node.type === 'modifiers');
 
   const annotations = children(foundNode)
@@ -171,7 +172,7 @@ function modules(node: SyntaxNode): Modifiers {
         ? 'protected'
         : 'package';
 
-  return { visibility: visibility, words, annotations: annotations };
+  return { visibility, words, annotations };
 }
 
 const hooks: BodyHooks = {
@@ -216,6 +217,7 @@ const hooks: BodyHooks = {
           over: compact(field(node, 'value')),
           variables: [field(node, 'name')?.text ?? ''],
         });
+
         break;
       case 'variable_declarator':
         visitVariable(node, callable);
@@ -273,7 +275,7 @@ function visitCall(node: SyntaxNode, callable: Callable): void {
             ? [parametersNode.text]
             : children(parametersNode).map((node) => field(node, 'name')?.text ?? node.text);
 
-        callable.loops.push({ over: compact(object), variables: variables });
+        callable.loops.push({ over: compact(object), variables });
         if (each) callable.flows.push(eachFlow(node, compact(object), variables));
       } else if (node.type === 'method_reference') {
         callable.loops.push({ over: compact(object), variables: [children(node)[0]?.text ?? ''] });
@@ -289,7 +291,7 @@ function parameters(node: SyntaxNode | null): Parameter[] {
         {
           name: field(node, 'name')?.text ?? '',
           type: compact(field(node, 'type')),
-          annotations: modules(node).annotations,
+          annotations: modifiersOf(node).annotations,
         },
       ];
 
@@ -300,7 +302,7 @@ function parameters(node: SyntaxNode | null): Parameter[] {
         {
           name: field(nodes[1], 'name')?.text ?? '',
           type: `${nodes[0].text}[]`,
-          annotations: modules(node).annotations,
+          annotations: modifiersOf(node).annotations,
         },
       ];
     }
@@ -384,25 +386,25 @@ class JavaFile {
     const type: TypeDeclaration = emptyType(name, kind, 'java', this.path, node);
 
     if (outer) type.id = `${this.path}#${outer}.${name}`;
-    const modifiers = modules(node);
+    const modifiers = modifiersOf(node);
 
     type.annotations = modifiers.annotations;
     type.isAbstract = modifiers.words.has('abstract') || kind === 'interface';
     type.isExported = modifiers.visibility === 'public';
     type.typeParameters = typeParameters(node);
-    const parentType = field(node, 'superclass');
+    const superclass = field(node, 'superclass');
 
-    if (parentType) type.extends = children(parentType).map((node) => compact(node));
+    if (superclass) type.extends = children(superclass).map((node) => compact(node));
 
-    const contract = children(field(node, 'interfaces'))
+    const contracts = children(field(node, 'interfaces'))
       .flatMap(children)
       .map((node) => compact(node));
 
-    type.implements = contract;
-    const extension = children(node).find((node) => node.type === 'extends_interfaces');
+    type.implements = contracts;
+    const parentContracts = children(node).find((node) => node.type === 'extends_interfaces');
 
-    if (extension)
-      type.extends = children(extension)
+    if (parentContracts)
+      type.extends = children(parentContracts)
         .flatMap(children)
         .map((node) => compact(node));
     if (kind === 'record')
@@ -420,7 +422,7 @@ class JavaFile {
     initial.visibility = 'private';
 
     const member = (node: SyntaxNode) => {
-      return this.readMember({ node: node, outer, name, member, type: type, initializer: initial, kind });
+      return this.readMember({ node, outer, name, member, type, initializer: initial, kind });
     };
 
     children(field(node, 'body')).forEach(member);
@@ -428,15 +430,7 @@ class JavaFile {
     this.file.types.push(type);
   }
 
-  private readMember({
-    node: node,
-    outer,
-    name,
-    member,
-    type: type,
-    initializer: initial,
-    kind,
-  }: ReadMemberInput): void {
+  private readMember({ node, outer, name, member, type, initializer: initial, kind }: ReadMemberInput): void {
     if (KINDS[node.type]) return this.visitType(node, outer ? `${outer}.${name}` : name);
     if (node.type === 'enum_body_declarations') return children(node).forEach(member);
 
@@ -461,7 +455,7 @@ class JavaFile {
   }
 
   private readFields(node: SyntaxNode, type: TypeDeclaration, initial: Callable): void {
-    const fieldModifiers = modules(node);
+    const fieldModifiers = modifiersOf(node);
     const constant = node.type === 'constant_declaration';
 
     for (const otherNode of children(node).filter((node) => node.type === 'variable_declarator')) {
@@ -484,9 +478,10 @@ class JavaFile {
 }
 
 function readMethod(node: SyntaxNode, name: string, kind: string, type: TypeDeclaration): void {
-  const methodModifiers = modules(node);
+  const methodModifiers = modifiersOf(node);
   const constructors = node.type !== 'method_declaration';
   const body = field(node, 'body');
+
   const callable: Callable = emptyCallable(
     constructors ? name : field(node, 'name')!.text,
     constructors ? 'constructor' : 'method',
@@ -496,8 +491,10 @@ function readMethod(node: SyntaxNode, name: string, kind: string, type: TypeDecl
   callable.parameters = parameters(field(node, 'parameters'));
   callable.returnType = constructors ? undefined : compact(field(node, 'type'));
   callable.annotations = methodModifiers.annotations;
+
   callable.visibility =
     kind === 'interface' && methodModifiers.visibility === 'package' ? 'public' : methodModifiers.visibility;
+
   callable.isStatic = methodModifiers.words.has('static');
   callable.isAbstract = !body && !constructors;
   callable.body = body?.text ?? '';

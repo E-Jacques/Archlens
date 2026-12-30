@@ -254,22 +254,22 @@ class ArchitectureDetector {
       const own = this.index.files.filter((file) => file.project === project.id);
 
       if (own.length) this.scopes.push({ id: project.id, files: own, group: false });
-      const description = new Set([project.id]);
+      const descendants = new Set([project.id]);
 
       for (let grew = true; grew;) {
         grew = false;
 
         for (const project of this.index.projects)
-          if (project.parent && description.has(project.parent) && !description.has(project.id)) {
-            description.add(project.id);
+          if (project.parent && descendants.has(project.parent) && !descendants.has(project.id)) {
+            descendants.add(project.id);
             grew = true;
           }
       }
 
-      if (description.size > 1 && project.id !== '.')
+      if (descendants.size > 1 && project.id !== '.')
         this.scopes.push({
           id: project.id,
-          files: this.index.files.filter((file) => description.has(file.project)),
+          files: this.index.files.filter((file) => descendants.has(file.project)),
           group: true,
         });
     }
@@ -285,25 +285,25 @@ class ArchitectureDetector {
     if (this.covered(scope)) return;
     // --- Hexagonale / Clean
     let layers = HEXAGONAL;
-    let classId = this.classify(scope.files, HEXAGONAL);
-    const count = (name: string) => [...classId.values()].filter((layer) => layer.name === name).length;
-    const location = this.local(scope.files);
+    let otherLayerOf = this.classify(scope.files, HEXAGONAL);
+    const count = (name: string) => [...otherLayerOf.values()].filter((layer) => layer.name === name).length;
+    const segmentsOf = this.local(scope.files);
 
     if (count('Ports')) {
       layers = HEXAGONAL;
       for (const file of scope.files)
-        if (!classId.has(file) && location.get(file)!.some((segment) => TECH.test(segment)))
-          classId.set(file, HEXAGONAL[0]);
+        if (!otherLayerOf.has(file) && segmentsOf.get(file)!.some((segment) => TECH.test(segment)))
+          otherLayerOf.set(file, HEXAGONAL[0]);
     }
 
-    const inversions = this.findInversions(classId);
+    const inversions = this.findInversions(otherLayerOf);
 
-    const inner = scope.files.filter((file) => (classId.get(file)?.rank ?? OUTSIDE_LAYERS) === 0);
+    const inner = scope.files.filter((file) => (otherLayerOf.get(file)?.rank ?? OUTSIDE_LAYERS) === 0);
 
     const frameworkUse = this.frameworkUsesIn(scope);
 
     const hasUse = scope.files.some((file) =>
-      location.get(file)!.some((segment) => USE_CASE_FOLDER.test(segment)),
+      segmentsOf.get(file)!.some((segment) => USE_CASE_FOLDER.test(segment)),
     );
 
     if (
@@ -313,10 +313,10 @@ class ArchitectureDetector {
       !(
         hasUse &&
         !count('Ports') &&
-        !scope.files.some((file) => location.get(file)!.some((segment) => ADAPTER_FOLDER.test(segment)))
+        !scope.files.some((file) => segmentsOf.get(file)!.some((segment) => ADAPTER_FOLDER.test(segment)))
       )
     ) {
-      this.reportHexagonal({ scope: scope, layerOf: classId, layers, count, inversions, frameworkUse });
+      this.reportHexagonal({ scope, layerOf: otherLayerOf, layers, count, inversions, frameworkUse });
 
       scope.files.forEach((file) => this.styled.add(file.project));
 
@@ -333,10 +333,10 @@ class ArchitectureDetector {
       (hasUse || countAtRank(2) || inversions.length)
     ) {
       this.reportClean({
-        scope: scope,
-        layerOf: layerOf,
+        scope,
+        layerOf,
         hasUse,
-        countAtRank: countAtRank,
+        countAtRank,
         inversions,
         frameworkUse,
       });
@@ -373,7 +373,7 @@ class ArchitectureDetector {
                   fromLayer: zero,
                   toLayer: 'Framework',
                   message: 'Le cœur métier importe une bibliothèque technique.',
-                  locs: [this.fileLoc(file)],
+                  locs: [this.fileLocation(file)],
                 },
               ]
             : [];
@@ -389,19 +389,19 @@ class ArchitectureDetector {
         type.annotations.some((annotation) => pattern.test(annotation.name));
 
       if (type.kind === 'alias' || type.kind === 'enum') return undefined;
-      if (annotated(CONTROLLER_ANNOTATION) || CONTROLLER_NAME.test(type.name)) return Label[0];
+      if (annotated(CONTROLLER_ANNOTATION) || CONTROLLER_NAME.test(type.name)) return rules[0];
       if (
         annotated(REPOSITORY_ANNOTATION) ||
         REPOSITORY_NAME.test(type.name) ||
         type.extends.some((parentName) => REPOSITORY_BASE.test(head(parentName)))
       )
-        return Label[2];
-      if (annotated(SERVICE_ANNOTATION) || SERVICE_NAME.test(type.name)) return Label[1];
+        return rules[2];
+      if (annotated(SERVICE_ANNOTATION) || SERVICE_NAME.test(type.name)) return rules[1];
 
       return undefined;
     };
 
-    const Label: Layer[] = [
+    const rules: Layer[] = [
       { name: 'Présentation', rank: 2, pattern: NEVER },
       { name: 'Services', rank: 1, pattern: NEVER },
       { name: 'Accès aux données', rank: 0, pattern: NEVER },
@@ -419,14 +419,14 @@ class ArchitectureDetector {
     const countAtRank = (rank: number) => [...layerOf.values()].filter((layer) => layer.rank === rank).length;
 
     if (!scope.group && countAtRank(0) && countAtRank(1) && countAtRank(2)) {
-      this.reportThreeLayers(layerOf, scope, Label, countAtRank);
+      this.reportThreeLayers(layerOf, scope, rules, countAtRank);
     }
   }
 
   private reportThreeLayers(
     layerOf: Map<FileFacts, Layer>,
     scope: { id: string; files: FileFacts[]; group: boolean },
-    Label: Layer[],
+    rules: Layer[],
     countAtRank: (rank: number) => number,
   ): void {
     const bypass = this.edges.filter(
@@ -437,7 +437,7 @@ class ArchitectureDetector {
       'Architecture en couches',
       scope,
       layerOf,
-      Label,
+      rules,
       START.good + (Math.min(countAtRank(0), countAtRank(1), countAtRank(2)) > 1 ? CLUE.solid : 0),
       [
         `${countAtRank(2)} contrôleur(s), ${countAtRank(1)} service(s), ${countAtRank(0)} dépôt(s)`,
@@ -447,7 +447,7 @@ class ArchitectureDetector {
             ]
           : []),
       ],
-      this.where(Label, layerOf, {
+      this.where(rules, layerOf, {
         Présentation: 'Entrée HTTP, validation de forme',
         Services: 'Règle métier et transaction',
         'Accès aux données': 'Requête et persistance',
@@ -457,8 +457,8 @@ class ArchitectureDetector {
   }
 
   private reportHexagonal({
-    scope: scope,
-    layerOf: classId,
+    scope,
+    layerOf,
     layers,
     count,
     inversions,
@@ -467,7 +467,7 @@ class ArchitectureDetector {
     this.layered(
       'Architecture hexagonale',
       scope,
-      classId,
+      layerOf,
       layers,
       START.weak +
         (count('Ports') ? CLUE.heavy : 0) +
@@ -487,7 +487,7 @@ class ArchitectureDetector {
             ]
           : []),
       ],
-      this.where(layers, classId, {
+      this.where(layers, layerOf, {
         Domaine: 'Règle métier',
         Ports: 'Besoin externe exprimé par une interface',
         Application: 'Orchestration d’un cas d’usage',
@@ -497,16 +497,16 @@ class ArchitectureDetector {
         allow: (first, second) => first.rank <= 1 && second.rank <= 1,
         why: (first, second) =>
           `${first.name} ne doit pas connaître ${second.name} : la dépendance pointe vers l’extérieur.`,
-        extra: frameworkUse(classId, 'Domaine'),
+        extra: frameworkUse(layerOf, 'Domaine'),
       },
     );
   }
 
   private reportClean({
-    scope: scope,
-    layerOf: layerOf,
+    scope,
+    layerOf,
     hasUse,
-    countAtRank: countAtRank,
+    countAtRank,
     inversions,
     frameworkUse,
   }: ReportCleanInput): void {
@@ -546,10 +546,10 @@ class ArchitectureDetector {
     );
   }
 
-  private findInversions(classId: Map<FileFacts, Layer>): TypeDeclaration[] {
+  private findInversions(layerOf: Map<FileFacts, Layer>): TypeDeclaration[] {
     /** Preuve de l'inversion : une interface intérieure implémentée à l'extérieur. */
     const inversions = this.index.types.filter((type) => {
-      const layer = classId.get(this.index.byPath.get(type.file)!);
+      const layer = layerOf.get(this.index.byPath.get(type.file)!);
 
       return (
         type.isAbstract &&
@@ -557,7 +557,7 @@ class ArchitectureDetector {
         layer.rank < TECHNICAL_RANK &&
         this.index
           .allSubtypes(type)
-          .some((edgeType) => classId.get(this.index.byPath.get(edgeType.file)!)?.rank === TECHNICAL_RANK)
+          .some((edgeType) => layerOf.get(this.index.byPath.get(edgeType.file)!)?.rank === TECHNICAL_RANK)
       );
     });
 
@@ -600,6 +600,7 @@ class ArchitectureDetector {
 
   private detectFrontendRoles(scope: { files: FileFacts[]; id: string; group: boolean }): void {
     const segmentsOf = this.local(scope.files);
+
     const has = (pattern: RegExp) =>
       scope.files.filter((file) => segmentsOf.get(file)!.some((text) => pattern.test(text)));
 
@@ -630,10 +631,10 @@ class ArchitectureDetector {
         roles: [
           ...containers
             .slice(0, SHOWN.half)
-            .map((file) => ({ role: 'Conteneur', name: base(file), loc: this.fileLoc(file) })),
+            .map((file) => ({ role: 'Conteneur', name: base(file), loc: this.fileLocation(file) })),
           ...presentational
             .slice(0, SHOWN.several)
-            .map((file) => ({ role: 'Présentation', name: base(file), loc: this.fileLoc(file) })),
+            .map((file) => ({ role: 'Présentation', name: base(file), loc: this.fileLocation(file) })),
         ],
         evidence: [`${containers.length} conteneur(s) utilisent des composants de présentation`],
         usage: ['Accès aux données → conteneur ; affichage → composant recevant des props.'],
@@ -643,16 +644,16 @@ class ArchitectureDetector {
   private detectStores(scope: { files: FileFacts[]; id: string; group: boolean }): void {
     const slices = scope.files.flatMap((file) =>
       [file.top, ...file.functions].flatMap((callable) =>
-        callable.calls.filter((call) => STORE_FACTORY.test(call.name)).map((call) => ({ f: file, c: call })),
+        callable.calls.filter((call) => STORE_FACTORY.test(call.name)).map((call) => ({ file, call })),
       ),
     );
 
     if (slices.length)
       this.emit('Store unidirectionnel (Flux/Redux)', scope.id, this.projectLabel(scope.id), START.clear, {
-        roles: slices.slice(0, SHOWN.dozen).map(({ f: file, c: call }) => ({
+        roles: slices.slice(0, SHOWN.dozen).map(({ file, call }) => ({
           role: REDUX_FACTORY.test(call.name) && call.name !== 'combineReducers' ? 'Tranche d’état' : 'Store',
           name: `${base(file)} (${call.name})`,
-          loc: this.fileLoc(file, call.line),
+          loc: this.fileLocation(file, call.line),
         })),
         evidence: [`${slices.length} appel(s) de création de store ou de tranche`],
         usage: ['Nouvel état partagé : créer une tranche, puis l’ajouter au store racine.'],
@@ -668,7 +669,7 @@ class ArchitectureDetector {
 
     if (file)
       this.emit('Micro-frontends', scope.id, this.projectLabel(scope.id), START.clear, {
-        roles: [{ role: 'Composition', name: base(file), loc: this.fileLoc(file) }],
+        roles: [{ role: 'Composition', name: base(file), loc: this.fileLocation(file) }],
         evidence: ['fédération de modules ou single-spa configurée'],
         usage: ['Exposer un module par la configuration de fédération, jamais par import direct.'],
       });
@@ -896,7 +897,7 @@ class ArchitectureDetector {
   }
 
   private detectDomainModel(all: TypeDeclaration[], project: Project, name: string): void {
-    const aggregate = all.filter(
+    const aggregates = all.filter(
       (type) =>
         AGGREGATE_NAME.test(type.name) ||
         type.extends.some((parentName) => AGGREGATE_BASE.test(parentName)) ||
@@ -913,7 +914,7 @@ class ArchitectureDetector {
       type.extends.concat(type.implements).some((parentName) => DOMAIN_EVENT_BASE.test(head(parentName))),
     );
 
-    if (aggregate.length && (types.length || otherTypes.length || aggregate.length > 1))
+    if (aggregates.length && (types.length || otherTypes.length || aggregates.length > 1))
       this.emit(
         'DDD tactique',
         project.id,
@@ -921,12 +922,12 @@ class ArchitectureDetector {
         START.good + (types.length ? CLUE.light : 0) + (otherTypes.length ? CLUE.light : 0),
         {
           roles: [
-            ...aggregate.slice(0, SHOWN.several).map((type) => this.role('Agrégat', type)),
+            ...aggregates.slice(0, SHOWN.several).map((type) => this.role('Agrégat', type)),
             ...types.slice(0, SHOWN.several).map((type) => this.role('Objet-valeur', type)),
             ...otherTypes.slice(0, SHOWN.several).map((type) => this.role('Événement de domaine', type)),
           ],
           evidence: [
-            `${aggregate.length} agrégat(s), ${types.length} objet(s)-valeur, ${otherTypes.length} événement(s)`,
+            `${aggregates.length} agrégat(s), ${types.length} objet(s)-valeur, ${otherTypes.length} événement(s)`,
           ],
           usage: ['Modifier l’état uniquement par une méthode de l’agrégat, qui vérifie ses invariants.'],
         },
@@ -934,34 +935,34 @@ class ArchitectureDetector {
   }
 
   private detectResilience(all: TypeDeclaration[], project: Project, name: string): void {
-    const result = all.flatMap((type) =>
+    const protections = all.flatMap((type) =>
       type.methods.flatMap((method) =>
         method.annotations
           .filter((annotation) => RESILIENCE_ANNOTATION.test(annotation.name))
-          .map((annotation) => ({ t: type, m: method, argument: annotation.name })),
+          .map((annotation) => ({ type, method, argument: annotation.name })),
       ),
     );
 
-    const library = this.index.files.filter(
+    const libraryFiles = this.index.files.filter(
       (file) =>
         file.project === project.id &&
         file.imports.some((imported) => RESILIENCE_PACKAGE.test(imported.source)),
     );
 
-    if (result.length || library.length)
+    if (protections.length || libraryFiles.length)
       this.emit('Tolérance aux pannes', project.id, name, START.clear, {
         roles: [
-          ...result.slice(0, SHOWN.dozen).map((handler) => ({
+          ...protections.slice(0, SHOWN.dozen).map((handler) => ({
             role: handler.argument,
-            name: `${handler.t.name}.${handler.m.name}`,
-            typeId: handler.t.id,
-            loc: { file: handler.t.file, line: handler.m.line },
+            name: `${handler.type.name}.${handler.method.name}`,
+            typeId: handler.type.id,
+            loc: { file: handler.type.file, line: handler.method.line },
           })),
-          ...library
+          ...libraryFiles
             .slice(0, SHOWN.several)
-            .map((file) => ({ role: 'Politique', name: base(file), loc: this.fileLoc(file) })),
+            .map((file) => ({ role: 'Politique', name: base(file), loc: this.fileLocation(file) })),
         ],
-        evidence: [`${result.length + library.length} appel(s) protégé(s)`],
+        evidence: [`${protections.length + libraryFiles.length} appel(s) protégé(s)`],
         usage: ['Protéger tout nouvel appel distant de la même façon, avec un délai maximal.'],
       });
   }
@@ -1023,22 +1024,23 @@ class ArchitectureDetector {
   }
 
   private detectSpecification(all: TypeDeclaration[], project: Project): void {
-    const spec = all.filter((type) =>
+    const specifications = all.filter((type) =>
       type.methods.some((callable) => SPECIFICATION_METHOD.test(callable.name)),
     );
-    const specRoot = spec.find((type) => type.isAbstract);
 
-    if (specRoot)
-      this.emit('Specification', project.id, specRoot.name, START.explicit, {
+    const specificationRoot = specifications.find((type) => type.isAbstract);
+
+    if (specificationRoot)
+      this.emit('Specification', project.id, specificationRoot.name, START.explicit, {
         roles: [
-          this.role('Spécification', specRoot),
-          ...spec
-            .filter((type) => type !== specRoot)
+          this.role('Spécification', specificationRoot),
+          ...specifications
+            .filter((type) => type !== specificationRoot)
             .slice(0, SHOWN.dozen)
             .map((type) => this.role('Critère', type)),
         ],
         evidence: ['méthode `isSatisfiedBy`'],
-        usage: [`Nouveau critère : implémenter \`${specRoot.name}\` et combiner avec les autres.`],
+        usage: [`Nouveau critère : implémenter \`${specificationRoot.name}\` et combiner avec les autres.`],
       });
   }
 
@@ -1152,6 +1154,7 @@ class ArchitectureDetector {
           net.filter((link) => link.from === text && link.kind !== 'message').map((link) => link.to),
         ),
       ];
+
       const project = this.index.projects.find((project) => project.id === text)!;
       const named = BFF_NAME.test(project.name);
 
@@ -1187,20 +1190,20 @@ class ArchitectureDetector {
   }
 
   private detectEventDriven(net: ProjectLink[], root: '.'): void {
-    const message = net.filter((link) => link.kind === 'message');
+    const messageLinks = net.filter((link) => link.kind === 'message');
 
-    if (message.length)
+    if (messageLinks.length)
       this.emit(
         'Architecture événementielle',
         root,
         this.projectLabel(root),
         START.good +
-          Math.min(new Set(message.map((link) => link.channel)).size, MAX_CHANNELS_COUNTED) * CLUE.faint,
+          Math.min(new Set(messageLinks.map((link) => link.channel)).size, MAX_CHANNELS_COUNTED) * CLUE.faint,
         {
-          roles: [...new Set(message.flatMap((link) => [link.from, link.to]))].map((id) =>
+          roles: [...new Set(messageLinks.flatMap((link) => [link.from, link.to]))].map((id) =>
             this.projectRole(
-              message.some((link) => link.from === id)
-                ? message.some((link) => link.to === id)
+              messageLinks.some((link) => link.from === id)
+                ? messageLinks.some((link) => link.to === id)
                   ? 'Émetteur et abonné'
                   : 'Émetteur'
                 : 'Abonné',
@@ -1209,7 +1212,7 @@ class ArchitectureDetector {
           ),
           evidence: [
             ...new Set(
-              message.map(
+              messageLinks.map(
                 (link) =>
                   `${this.projectLabel(link.from)} → \`${link.label}\` → ${this.projectLabel(link.to)} (${link.tech})`,
               ),
@@ -1257,7 +1260,7 @@ class ArchitectureDetector {
     return confidenceOf(score);
   }
 
-  private fileLoc(file: FileFacts, line = 1): SourceLocation {
+  private fileLocation(file: FileFacts, line = 1): SourceLocation {
     return { file: file.path, line };
   }
 
@@ -1305,7 +1308,9 @@ class ArchitectureDetector {
       .slice(0, -1)
       .filter((segment) => !SOURCE_FOLDER.test(segment));
 
-    const file = otherFile.lang === 'rust' ? [relative.split('/').pop()!.replace(RUST_EXTENSION, '')] : [];
+    const ownSegment =
+      otherFile.lang === 'rust' ? [relative.split('/').pop()!.replace(RUST_EXTENSION, '')] : [];
+
     const chain: string[] = [];
 
     for (
@@ -1315,7 +1320,7 @@ class ArchitectureDetector {
     )
       chain.unshift(...otherProject.name.replace(NPM_SCOPE, '').split(WORD_SEPARATOR));
 
-    return [...chain, ...folders, ...file].map((text) => text.toLowerCase().replace(DASHES, '_'));
+    return [...chain, ...folders, ...ownSegment].map((text) => text.toLowerCase().replace(DASHES, '_'));
   }
 
   /** Retire le préfixe commun : `com.acme.api…` ne range rien si tout le monde le porte. */
@@ -1353,7 +1358,7 @@ class ArchitectureDetector {
   private layered(
     pattern: PatternName,
     scope: Scope,
-    classId: Map<FileFacts, Layer>,
+    layerOf: Map<FileFacts, Layer>,
     layers: Layer[],
     score: number,
     evidence: string[],
@@ -1361,18 +1366,20 @@ class ArchitectureDetector {
     rules: LayerRules,
   ): void {
     const filesOf = (layer: Layer) =>
-      [...classId].filter(([, otherLayer]) => otherLayer.name === layer.name).map(([file]) => file);
+      [...layerOf].filter(([, otherLayer]) => otherLayer.name === layer.name).map(([file]) => file);
+
     const present = [...layers]
       .sort((first, second) => second.rank - first.rank)
       .filter((layer) => filesOf(layer).length);
+
     const count = new Map<string, { from: string; to: string; count: number; forbidden: boolean }>();
     const otherViolations = new Map<string, LayerViolation>();
 
     for (const edge of this.edges) {
       this.recordDependency({
-        layerOf: classId,
-        edge: edge,
-        rules: rules,
+        layerOf,
+        edge,
+        rules,
         count,
         scope,
         violations: otherViolations,
@@ -1393,7 +1400,7 @@ class ArchitectureDetector {
       roles: present.map((layer) => ({
         role: 'Couche',
         name: layer.name,
-        loc: this.fileLoc(filesOf(layer)[0]),
+        loc: this.fileLocation(filesOf(layer)[0]),
       })),
       layers: present.map((layer) => {
         const files = filesOf(layer);
@@ -1409,18 +1416,12 @@ class ArchitectureDetector {
     });
   }
 
-  private recordDependency({
-    layerOf: classId,
-    edge: edge,
-    rules: rules,
-    count,
-    scope,
-    violations: violations,
-  }: RecordDependencyInput): void {
-    const [layer, otherLayer] = [classId.get(edge.from), edge.to && classId.get(edge.to)];
+  private recordDependency({ layerOf, edge, rules, count, scope, violations }: RecordDependencyInput): void {
+    const [layer, otherLayer] = [layerOf.get(edge.from), edge.to && layerOf.get(edge.to)];
 
     if (!layer || !otherLayer) return;
     const strict = layer.name === otherLayer.name ? rules.strict?.(edge.from, edge.to!, layer) : undefined;
+
     const bad =
       layer.name !== otherLayer.name && otherLayer.rank > layer.rank && !rules.allow?.(layer, otherLayer);
 
@@ -1435,25 +1436,26 @@ class ArchitectureDetector {
     }
 
     if (!bad && !strict) return;
+
     this.recordViolation({
-      edge: edge,
+      edge,
       scope,
-      violations: violations,
+      violations,
       source: layer,
       target: otherLayer,
       strict,
-      rules: rules,
+      rules,
     });
   }
 
   private recordViolation({
-    edge: edge,
+    edge,
     scope,
-    violations: violations,
+    violations,
     source: layer,
     target: otherLayer,
     strict,
-    rules: rules,
+    rules,
   }: RecordViolationInput): void {
     const [from, to] = [this.packageOf(edge.from, scope.group), this.packageOf(edge.to!, scope.group)];
 
@@ -1477,7 +1479,7 @@ class ArchitectureDetector {
         .get(`${fromLabel}>${toLabel}`)!;
 
     if (violation.locs.length < SHOWN.few)
-      violation.locs.push(this.fileLoc(edge.from, this.importLine(edge)));
+      violation.locs.push(this.fileLocation(edge.from, this.importLine(edge)));
   }
 
   private importLine(edge: FileEdge): number {
@@ -1498,11 +1500,11 @@ class ArchitectureDetector {
     return scope.group && scope.files.some((file) => this.styled.has(file.project));
   }
 
-  private where(layers: Layer[], classId: Map<FileFacts, Layer>, tips: Record<string, string>): string[] {
+  private where(layers: Layer[], layerOf: Map<FileFacts, Layer>, tips: Record<string, string>): string[] {
     return layers
       .filter((layer) => tips[layer.name])
       .map((layer) => {
-        const file = [...classId].find(([, otherLayer]) => otherLayer.name === layer.name)?.[0];
+        const file = [...layerOf].find(([, otherLayer]) => otherLayer.name === layer.name)?.[0];
 
         return file
           ? `${tips[layer.name]} → \`${file.module}\`${this.index.projects.length > 1 ? ` (${this.projectLabel(file.project)})` : ''}.`

@@ -37,7 +37,7 @@ const cell = (text: string) => text.replace(PIPES, '\\|').replace(NEW_LINES, ' '
 const table = (header: string[], rows: string[][]) => [
   `| ${header.join(' | ')} |`,
   `|${header.map(() => '---').join('|')}|`,
-  ...rows.map((role) => `| ${role.map(cell).join(' | ')} |`),
+  ...rows.map((row) => `| ${row.map(cell).join(' | ')} |`),
   '',
 ];
 
@@ -254,6 +254,7 @@ export function reviewMarkdown(review: Review): string {
   const read = review.files.filter(
     (change) => change.impact === 'structure' || (change.impact === 'build' && change.reasons.length),
   );
+
   const skim = review.files.filter((change) => !read.includes(change));
 
   const out = [
@@ -270,7 +271,7 @@ export function reviewMarkdown(review: Review): string {
   out.push('## Ce qui change', '', ...(facts.length ? facts : ['Aucun changement de structure.']), '');
   if (facts.length)
     out.push(
-      ...fence(modulesMap(snapshot, { review: review })),
+      ...fence(modulesMap(snapshot, { review })),
       '<sub>Vert : ajouté. Rouge pointillé : retiré.</sub>',
       '',
     );
@@ -444,14 +445,16 @@ function pushTypes(review: Review, out: string[], snapshot: Snapshot): void {
 export function explainMarkdown(snapshot: Snapshot, id: string): string {
   const type = snapshot.types.find((type) => type.id === id)!;
   const by = new Map(snapshot.types.map((type) => [type.id, type]));
+
   const incoming = snapshot.typeEdges
     .filter((edge) => edge.to === id)
     .map((edge) => ({ type: by.get(edge.from)!, kind: edge.kind }));
+
   const outgoing = snapshot.typeEdges
     .filter((edge) => edge.from === id)
     .map((edge) => ({ type: by.get(edge.to)!, kind: edge.kind }));
 
-  const Key = {
+  const VERBS = {
     extends: 'étend',
     implements: 'implémente',
     creates: 'crée',
@@ -459,7 +462,7 @@ export function explainMarkdown(snapshot: Snapshot, id: string): string {
     uses: 'utilise',
   };
 
-  const signature = (callable: Snapshot['types'][number]['methods'][number]) =>
+  const signatureOf = (callable: Snapshot['types'][number]['methods'][number]) =>
     `${callable.name}(${callable.parameters.map((parameter) => (parameter.type ? `${parameter.name}: ${parameter.type}` : parameter.name)).join(', ')})${callable.returnType ? `: ${callable.returnType}` : ''}`;
 
   const out = [
@@ -477,22 +480,24 @@ export function explainMarkdown(snapshot: Snapshot, id: string): string {
   const factories = type.methods.filter(
     (callable) => callable.isStatic && (callable.returnType ?? '').includes(type.name),
   );
+
   const implementations = incoming.filter(
     (neighbour) => neighbour.kind === 'extends' || neighbour.kind === 'implements',
   );
 
   pushUsage({
     out,
-    type: type,
-    implementations: implementations,
-    constructors: constructors,
-    factories: factories,
-    signatureOf: signature,
+    type,
+    implementations,
+    constructors,
+    factories,
+    signatureOf,
   });
+
   pushRoles(snapshot, id, out);
   pushInterfacesOf(snapshot, type, out);
 
-  pushNeighbours({ out, incoming: incoming, verbs: Key, outgoing: outgoing, snapshot: snapshot, type: type });
+  pushNeighbours({ out, incoming, verbs: VERBS, outgoing, snapshot, type });
 
   return out.join('\n');
 }
@@ -508,11 +513,11 @@ interface PushUsageInput {
 
 function pushUsage({
   out,
-  type: type,
-  implementations: implementations,
-  constructors: constructors,
-  factories: factories,
-  signatureOf: signature,
+  type,
+  implementations,
+  constructors,
+  factories,
+  signatureOf,
 }: PushUsageInput): void {
   out.push('## Comment l’utiliser', '');
   if (type.isAbstract)
@@ -523,20 +528,21 @@ function pushUsage({
     );
   else if (constructors.length + factories.length)
     out.push(
-      ...constructors.map((callable) => `- Construire : \`new ${signature(callable)}\``),
+      ...constructors.map((callable) => `- Construire : \`new ${signatureOf(callable)}\``),
       ...factories.map(
         (callable) =>
-          `- Construire : \`${type.name}${type.lang === 'rust' ? '::' : '.'}${signature(callable)}\``,
+          `- Construire : \`${type.name}${type.lang === 'rust' ? '::' : '.'}${signatureOf(callable)}\``,
       ),
     );
   if (!type.markup && type.annotations.some((annotation) => ROLE_ANNOTATION.test(annotation.name)))
     out.push('- Instance gérée par le conteneur d’injection : à recevoir par constructeur.');
-  const isPublic = type.methods.filter(
+
+  const publicMethods = type.methods.filter(
     (callable) =>
       callable.kind === 'method' && callable.visibility === 'public' && !factories.includes(callable),
   );
 
-  out.push(...isPublic.slice(0, MAX_METHODS).map((callable) => `- \`${signature(callable)}\``), '');
+  out.push(...publicMethods.slice(0, MAX_METHODS).map((callable) => `- \`${signatureOf(callable)}\``), '');
 }
 
 interface PushNeighboursInput {
@@ -550,11 +556,11 @@ interface PushNeighboursInput {
 
 function pushNeighbours({
   out,
-  incoming: incoming,
-  verbs: Key,
-  outgoing: outgoing,
-  snapshot: snapshot,
-  type: type,
+  incoming,
+  verbs: VERBS,
+  outgoing,
+  snapshot,
+  type,
 }: PushNeighboursInput): void {
   out.push(
     `## Utilisé par (${incoming.length})`,
@@ -562,7 +568,7 @@ function pushNeighbours({
     ...incoming
       .slice(0, MAX_NEIGHBOURS)
       .map(
-        (neighbour) => `- \`${neighbour.type.name}\` ${Key[neighbour.kind]} — ${location(neighbour.type)}`,
+        (neighbour) => `- \`${neighbour.type.name}\` ${VERBS[neighbour.kind]} — ${location(neighbour.type)}`,
       ),
     '',
     `## Dépend de (${outgoing.length})`,
@@ -570,7 +576,7 @@ function pushNeighbours({
     ...outgoing
       .slice(0, MAX_NEIGHBOURS)
       .map(
-        (neighbour) => `- ${Key[neighbour.kind]} \`${neighbour.type.name}\` — ${location(neighbour.type)}`,
+        (neighbour) => `- ${VERBS[neighbour.kind]} \`${neighbour.type.name}\` — ${location(neighbour.type)}`,
       ),
     '',
   );

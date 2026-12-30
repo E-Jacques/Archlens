@@ -59,23 +59,25 @@ function grouper(screens: ScreenView[]): (screen: ScreenView) => string {
   );
 
   if (modules.length > 2 && !top) return (screen) => projectName(screen.project);
+
   const first = (screen: ScreenView) =>
     screen.path.split('/').filter((segment) => segment && segment[0] !== ':')[0] ?? '';
-  const size = Map.groupBy(screens, first);
+
+  const bySegment = Map.groupBy(screens, first);
 
   // Le cadre porte tout ce que ses adresses ont en commun.
   const shared = (screens: ScreenView[]) => {
-    const points = screens.map((screen) => screen.path.split('/'));
-    const index = points[0].findIndex((item, index) => points.some((segments) => segments[index] !== item));
+    const paths = screens.map((screen) => screen.path.split('/'));
+    const index = paths[0].findIndex((item, index) => paths.some((segments) => segments[index] !== item));
 
-    return (index < 0 ? points[0] : points[0].slice(0, index)).join('/');
+    return (index < 0 ? paths[0] : paths[0].slice(0, index)).join('/');
   };
 
-  const name = new Map(
-    [...size].map(([key, screens]) => [key, screens.length > 1 && key ? shared(screens) : '']),
+  const nameOf = new Map(
+    [...bySegment].map(([key, screens]) => [key, screens.length > 1 && key ? shared(screens) : '']),
   );
 
-  return (screen) => name.get(first(screen))!;
+  return (screen) => nameOf.get(first(screen))!;
 }
 
 export const linkId = (from: string, to: string): string => `${from}>${to}`;
@@ -154,9 +156,11 @@ class AppPlanner {
     );
 
     this.group = grouper(this.screens);
+
     this.home = new Map(
       this.screens.map((screen) => [screen.key, this.group(screen) || `seul ${screen.key}`]),
     );
+
     this.lead = new Map([...this.home.values()].map((text) => [text, text]));
   }
 
@@ -181,7 +185,7 @@ class AppPlanner {
     for (const part of parts) {
       const [deltaX, deltaY] = [part.x - part.originX, part.y - part.originY];
 
-      for (const size of part.zones) plan.zones.push({ ...size, x: size.x + deltaX, y: size.y + deltaY });
+      for (const zone of part.zones) plan.zones.push({ ...zone, x: zone.x + deltaX, y: zone.y + deltaY });
       for (const arrow of part.arrows)
         plan.arrows.push({ ...arrow, points: arrow.points.map(([x, y]): Point => [x + deltaX, y + deltaY]) });
 
@@ -236,7 +240,7 @@ class AppPlanner {
     const grids: { id: string; at: [string, number, number][]; width: number; height: number }[] = [];
     const groups = Map.groupBy(list, (screen) => this.home.get(screen.key)!);
 
-    this.placeGroups({ groups, boxed, graph: graph, tied, grids });
+    this.placeGroups({ groups, boxed, graph, tied, grids });
 
     for (const opening of mine) graph.setEdge(opening.from, opening.to);
     dagre.layout(graph);
@@ -253,7 +257,7 @@ class AppPlanner {
     return this.bounded(zones, at, arrows);
   }
 
-  private placeGroups({ groups, boxed, graph: graph, tied, grids }: PlaceGroupsInput): void {
+  private placeGroups({ groups, boxed, graph, tied, grids }: PlaceGroupsInput): void {
     for (const [name, screens] of groups) {
       if (boxed) graph.setNode(`z:${name}`, {});
       const free = screens.filter((screen) => !tied.has(screen.key));
@@ -268,6 +272,7 @@ class AppPlanner {
 
       if (!free.length) continue;
       const cellWidth = Math.max(...free.map((screen) => this.size.get(screen.key)!.width));
+
       const columns = Math.max(
         1,
         Math.round(Math.sqrt((free.length * SCREEN.row * this.aspect) / (cellWidth + GAP))),
@@ -292,9 +297,9 @@ class AppPlanner {
 
   private bounded(zones: Zone[], at: Map<string, Point>, arrows: Arrow[]): AppPart {
     const all = [
-      ...zones.flatMap((size) => [
-        [size.x, size.y],
-        [size.x + size.width, size.y + size.height],
+      ...zones.flatMap((zone) => [
+        [zone.x, zone.y],
+        [zone.x + zone.width, zone.y + zone.height],
       ]),
       ...[...at].flatMap(([key, [x, y]]) => [
         [x, y],
@@ -351,17 +356,17 @@ class AppPlanner {
 
     for (const screen of list)
       if (tied.has(screen.key)) {
-        const note = graph.node(screen.key);
+        const position = graph.node(screen.key);
         const size = this.size.get(screen.key)!;
 
-        at.set(screen.key, [note.x - size.width / 2, note.y - size.height / 2]);
+        at.set(screen.key, [position.x - size.width / 2, position.y - size.height / 2]);
       }
 
     for (const grid of grids) {
-      const note = graph.node(grid.id);
+      const position = graph.node(grid.id);
 
       for (const [key, x, y] of grid.at)
-        at.set(key, [note.x - grid.width / 2 + x, note.y - grid.height / 2 + y]);
+        at.set(key, [position.x - grid.width / 2 + x, position.y - grid.height / 2 + y]);
     }
 
     return at;
@@ -517,7 +522,7 @@ export function screenPlan(screen: ScreenView, only?: Lit): Plan {
 
 class ScreenPlanner {
   private readonly screen: ScreenView;
-  private x!: number[];
+  private columnLefts!: number[];
   private readonly nodes: ScreenNodeView[];
   private readonly by: Map<string, ScreenNodeView>;
   private readonly edges: ScreenEdgeView[];
@@ -657,9 +662,13 @@ class ScreenPlanner {
       {
         name: this.screen.title,
         hex: true,
-        x: this.x[1] - FRAME.side,
+        x: this.columnLefts[1] - FRAME.side,
         y: top,
-        width: this.x[this.rows] + this.widths[this.rows] + FRAME.side - (this.x[1] - FRAME.side),
+        width:
+          this.columnLefts[this.rows] +
+          this.widths[this.rows] +
+          FRAME.side -
+          (this.columnLefts[1] - FRAME.side),
         height: bottom - top,
       },
     ];
@@ -674,7 +683,7 @@ class ScreenPlanner {
       name: this.label(node),
       subtitle: under(node),
       title: titleOf(node),
-      x: this.x[index],
+      x: this.columnLefts[index],
       y: cell.y - cell.height / 2,
       width: this.widths[index],
       height: cell.height,
@@ -685,13 +694,13 @@ class ScreenPlanner {
     };
   };
 
-  private readonly arrowOf = ({ edge: edge, chain, same, flip }: Way): Arrow => {
+  private readonly arrowOf = ({ edge, chain, same, flip }: Way): Arrow => {
     const [startY, endY] = [this.port.get(`${edge.id}|0`)!, this.port.get(`${edge.id}|1`)!];
     const startColumn = this.columnAt.get(chain[0])!;
     let points: Point[];
 
     if (same) {
-      const rightEdge = this.x[startColumn] + this.widths[startColumn];
+      const rightEdge = this.columnLefts[startColumn] + this.widths[startColumn];
 
       points = [
         [rightEdge, startY],
@@ -699,33 +708,35 @@ class ScreenPlanner {
       ];
     } else
       points = [
-        [this.x[startColumn] + this.widths[startColumn], startY],
+        [this.columnLefts[startColumn] + this.widths[startColumn], startY],
         ...chain.slice(1, -1).flatMap((cell): Point[] => {
           const index = this.columnAt.get(cell)!;
 
           return [
-            [this.x[index], cell.y],
-            [this.x[index] + this.widths[index], cell.y],
+            [this.columnLefts[index], cell.y],
+            [this.columnLefts[index] + this.widths[index], cell.y],
           ];
         }),
-        [this.x[this.columnAt.get(chain.at(-1)!)!], endY],
+        [this.columnLefts[this.columnAt.get(chain.at(-1)!)!], endY],
       ];
     // `flip` et le sens de lecture : la pointe va toujours du côté de `to`.
     if ((edge.kind === 'donnée') !== flip) points.reverse();
 
-    return { id: edge.id, points: points, dashed: edge.kind === 'donnée', flat: true, status: edge.status };
+    return { id: edge.id, points, dashed: edge.kind === 'donnée', flat: true, status: edge.status };
   };
 
   // Une flèche qui saute une colonne y garde une place, pour ne passer derrière aucun bloc.
-  private readonly thread = ({ edge: edge, from: first, to: second }: Outward): Way => {
-    let [cell, note] = [this.cell.get(first)!, this.cell.get(second)!];
+  private readonly thread = ({ edge, from: first, to: second }: Outward): Way => {
+    let [cell, otherCell] = [this.cell.get(first)!, this.cell.get(second)!];
+
     const [startColumn, endColumn] = [
       this.columnOf(this.by.get(first)!),
       this.columnOf(this.by.get(second)!),
     ];
+
     const flip = startColumn > endColumn;
 
-    if (flip) [cell, note] = [note, cell];
+    if (flip) [cell, otherCell] = [otherCell, cell];
     const chain = [cell];
 
     for (
@@ -751,14 +762,14 @@ class ScreenPlanner {
       chain.push(cell);
     }
 
-    chain.push(note);
+    chain.push(otherCell);
     if (startColumn !== endColumn)
       chain.slice(1).forEach((cell, index) => {
         chain[index].rights.push(cell);
         cell.lefts.push(chain[index]);
       });
 
-    return { edge: edge, chain, same: startColumn === endColumn, flip };
+    return { edge, chain, same: startColumn === endColumn, flip };
   };
 
   private rank(): void {
@@ -783,7 +794,7 @@ class ScreenPlanner {
     for (const node of this.nodes) {
       const cell: Cell = {
         id: node.id,
-        node: node,
+        node,
         height:
           (node.side === 'écran' ? BLOCK_H.screen : BLOCK_H.other) + (notesOf(node)?.length ?? 0) * NOTE,
         y: 0,
@@ -846,12 +857,12 @@ class ScreenPlanner {
   }
 
   private measure(): void {
-    this.x = [];
+    this.columnLefts = [];
 
     this.columns.forEach((_, index) =>
-      this.x.push(
+      this.columnLefts.push(
         index
-          ? this.x[index - 1] +
+          ? this.columnLefts[index - 1] +
               this.widths[index - 1] +
               (index === 1 || index === this.rows + 1
                 ? COLUMN_GAP.frame
@@ -867,12 +878,12 @@ class ScreenPlanner {
     const ends = this.ways.flatMap((way) =>
       way.same
         ? [
-            { cell: way.chain[0], side: 'r', to: way.chain[1], q: way, end: 0 },
-            { cell: way.chain[1], side: 'r', to: way.chain[0], q: way, end: 1 },
+            { cell: way.chain[0], side: 'r', to: way.chain[1], way, end: 0 },
+            { cell: way.chain[1], side: 'r', to: way.chain[0], way, end: 1 },
           ]
         : [
-            { cell: way.chain[0], side: 'r', to: way.chain[1], q: way, end: 0 },
-            { cell: way.chain.at(-1)!, side: 'l', to: way.chain.at(-2)!, q: way, end: 1 },
+            { cell: way.chain[0], side: 'r', to: way.chain[1], way, end: 0 },
+            { cell: way.chain.at(-1)!, side: 'l', to: way.chain.at(-2)!, way, end: 1 },
           ],
     );
 
@@ -881,7 +892,10 @@ class ScreenPlanner {
       const step = Math.min(PORT.most, (group[0].cell.height - PORT.margins) / group.length);
 
       group.forEach((port, index) =>
-        this.port.set(`${port.q.edge.id}|${port.end}`, port.cell.y + (index - (group.length - 1) / 2) * step),
+        this.port.set(
+          `${port.way.edge.id}|${port.end}`,
+          port.cell.y + (index - (group.length - 1) / 2) * step,
+        ),
       );
     }
   }
@@ -937,18 +951,18 @@ class ScreenPlanner {
   }
 
   private groupZone(column: number, part: number, name: string): Zone[] {
-    const own = this.columns[column].filter((note) => note.node && note.part === part);
+    const own = this.columns[column].filter((cell) => cell.node && cell.part === part);
 
     if (!own.length) return [];
-    const y = Math.min(...own.map((note) => note.y - note.height / 2)) - TOP;
+    const y = Math.min(...own.map((cell) => cell.y - cell.height / 2)) - TOP;
 
     return [
       {
         name,
-        x: this.x[column] - BOX,
+        x: this.columnLefts[column] - BOX,
         y,
         width: this.widths[column] + BOX * 2,
-        height: Math.max(...own.map((note) => note.y + note.height / 2)) + BOX - y,
+        height: Math.max(...own.map((cell) => cell.y + cell.height / 2)) + BOX - y,
       },
     ];
   }
@@ -979,9 +993,9 @@ export function reach(screen: ScreenView, id: string): Lit & { uses: ScreenView[
       const queue = [id];
       const seen = new Set(queue);
 
-      for (let note = queue.shift(); note !== undefined; note = queue.shift())
+      for (let current = queue.shift(); current !== undefined; current = queue.shift())
         for (const edge of own)
-          if ((ahead ? edge.from : edge.to) === note) {
+          if ((ahead ? edge.from : edge.to) === current) {
             edges.add(edge.id);
             const to = ahead ? edge.to : edge.from;
 

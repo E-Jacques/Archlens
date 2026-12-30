@@ -21,14 +21,14 @@ interface Goal {
 type Target = [number, number, number, number];
 
 /** Droite, bas, gauche, haut. Une case se note avec sa direction : `case * 4 + direction`. */
-const DIR = [
+const DIRECTIONS = [
   [1, 0],
   [0, 1],
   [-1, 0],
   [0, -1],
 ];
 
-const SIDES = DIR.length;
+const SIDES = DIRECTIONS.length;
 const [RIGHT, DOWN, LEFT, UP] = [0, 1, 2, 3];
 const opposite = (direction: number): number => (direction + 2) % SIDES;
 
@@ -225,9 +225,9 @@ class Router {
       const [index, otherIndex] = this.cell(x, y);
 
       out.push({
-        direction: direction,
-        column: index + DIR[direction][0] * CLEARANCE,
-        row: otherIndex + DIR[direction][1] * CLEARANCE,
+        direction,
+        column: index + DIRECTIONS[direction][0] * CLEARANCE,
+        row: otherIndex + DIRECTIONS[direction][1] * CLEARANCE,
         x,
         y,
         off,
@@ -246,13 +246,16 @@ class Router {
         rectangle.y + rectangle.height / 2 + offsetY,
         Math.abs(offset),
       );
+
       side(LEFT, rectangle.x, rectangle.y + rectangle.height / 2 + offsetY, Math.abs(offset));
+
       side(
         DOWN,
         rectangle.x + rectangle.width / 2 + offsetX,
         rectangle.y + rectangle.height,
         Math.abs(offset),
       );
+
       side(UP, rectangle.x + rectangle.width / 2 + offsetX, rectangle.y, Math.abs(offset));
     }
 
@@ -348,18 +351,20 @@ class Router {
 
     for (let entered = 0; entered < SIDES; entered++) {
       if (opposite(entered) === direction) continue;
-      const [x, y] = [index + DIR[entered][0], otherIndex + DIR[entered][1]];
+      const [x, y] = [index + DIRECTIONS[entered][0], otherIndex + DIRECTIONS[entered][1]];
 
       if (x < 0 || y < 0 || x >= this.columns || y >= this.rows) continue;
       const cell = y * this.columns + x;
 
       if (this.wall[cell] === INSIDE) continue;
+
       const cost =
         otherCost +
         1 +
         (entered === direction ? 0 : TURN_COST) +
         (this.wall[cell] ? BESIDE_COST : 0) +
         this.used[cell];
+
       const next = cell * SIDES + entered;
 
       if (cost < this.steps.costOf(next)) {
@@ -415,7 +420,7 @@ class Router {
 }
 
 /** Aligne le tronçon qui part de `i` sur sa porte, au pixel près. */
-function snapshot(points: Point[], index: number, offset: number, door: Door): void {
+function snapToDoor(points: Point[], index: number, offset: number, door: Door): void {
   const axis = door.direction % 2 ? 0 : 1;
   const along = axis ? door.y : door.x;
   const was = points[index][axis];
@@ -435,8 +440,8 @@ function joined(points: Point[], start: Door, goal: Door): Point[] {
     points.forEach((point) => (point[axis] = along));
     end = { ...goal, [axis ? 'y' : 'x']: along };
   } else {
-    snapshot(points, 0, 1, start);
-    snapshot(points, points.length - 1, -1, goal);
+    snapToDoor(points, 0, 1, start);
+    snapToDoor(points, points.length - 1, -1, goal);
   }
 
   return ([[start.x, start.y], ...points, [end.x, end.y]] as Point[]).filter(

@@ -32,7 +32,7 @@ const say = (answer: Answer) =>
   });
 
 async function view(options: Extract<Ask, { kind: 'analyse' }>): Promise<View> {
-  const { request: request, root, token } = options;
+  const { request, root, token } = options;
 
   const otherOptions = {
     lenient: true,
@@ -106,6 +106,7 @@ process.once('message', async (question: Ask) => {
       const otherView = await view(question);
 
       writeFileSync(question.to, html(otherView, { boot: question.boot }));
+
       await say({
         title: otherView.mode === 'review' ? `${otherView.head} → ${otherView.base}` : otherView.repo,
       });

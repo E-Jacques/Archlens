@@ -29,11 +29,21 @@ import {
   VIEW,
   type ModuleRow,
   type PatternRow,
-  type RefRow,
+  type ReferenceRow,
   type TypeRow,
 } from './data.ts';
 import { code, last, projectName, stackOf, statusOf, systemOf, touched } from './map.ts';
-import { Chooser, Diagram, Link, Page, Segmented, Statistic, Tag, TypeChips, type Kids } from './parts.tsx';
+import {
+  Chooser,
+  Diagram,
+  Link,
+  Page,
+  Segmented,
+  Statistic,
+  Tag,
+  TypeChips,
+  type Children,
+} from './parts.tsx';
 import { showType, TieList } from './sheets.tsx';
 import { go, ui } from './state.ts';
 import { describe, outer, system, ties, type System, type Tie } from './ties.ts';
@@ -87,7 +97,7 @@ export function Modules({ focus }: { focus?: string }) {
     if (at.key === 'm' ? !projects.has(at.id) : !system(at.id)) at = { key: 'm', id: first };
   }
 
-  const { key: key, id, pack, classId: classId } = at;
+  const { key, id, pack, classId } = at;
 
   return (
     <Page title="Modules" lead={<ModulesLead />}>
@@ -160,11 +170,11 @@ function openPathTo(key: string, id: string): void {
   if (key === 'm') {
     opened.add(`s:${systemOf.get(id)}`);
     for (
-      let packageView = projects.get(projects.get(id)!.parent!), index = 0;
-      packageView && index < MOST_ANCESTORS;
-      packageView = projects.get(packageView.parent!), index++
+      let ancestor = projects.get(projects.get(id)!.parent!), index = 0;
+      ancestor && index < MOST_ANCESTORS;
+      ancestor = projects.get(ancestor.parent!), index++
     )
-      opened.add(packageView.files ? `m:${packageView.id}` : `s:${packageView.id}`);
+      opened.add(ancestor.files ? `m:${ancestor.id}` : `s:${ancestor.id}`);
   }
 }
 
@@ -186,7 +196,7 @@ function TreeRow({
   at,
   depth,
   right,
-  hasChildren: otherChildren,
+  hasChildren,
   className: classId,
   act: action,
   title,
@@ -209,11 +219,11 @@ function TreeRow({
         class={`li ${classId}${at === here ? ' ici' : ''}`}
         style={`padding-left:${INDENT.first + depth * INDENT.step}px`}
         title={title}
-        aria-expanded={otherChildren ? on : undefined}
+        aria-expanded={hasChildren ? on : undefined}
         aria-current={at === here ? 'true' : undefined}
-        onClick={() => (otherChildren && at === here ? flip() : action())}
+        onClick={() => (hasChildren && at === here ? flip() : action())}
       >
-        {otherChildren ? (
+        {hasChildren ? (
           <span class={`chev${on ? '' : ' ferme'}`}>
             <Icon name="down" size={16} />
           </span>
@@ -227,7 +237,7 @@ function TreeRow({
 
 /** Les lignes de l'arbre : systèmes, modules, packages, classes. `s` : le texte du filtre. */
 class TreeRows {
-  private readonly out: Kids[] = [];
+  private readonly out: Children[] = [];
   private readonly search: string;
   private readonly here: string;
   private readonly redraw: () => void;
@@ -238,7 +248,7 @@ class TreeRows {
     this.redraw = redraw;
   }
 
-  all(): Kids[] {
+  all(): Children[] {
     for (const system of VIEW.systems)
       if (system.modules.some((module) => this.match(module))) this.system(system);
 
@@ -267,6 +277,7 @@ class TreeRows {
 
   private system(system: System): void {
     const key = `s:${system.id}`;
+
     const builds = unique(
       system.modules.map((module) => nice(projects.get(module)!.nx ? 'nx' : projects.get(module)!.build)),
     );
@@ -355,7 +366,7 @@ class TreeRows {
   }
 }
 
-function Tree({ at: { key: key, id } }: { at: Spot }) {
+function Tree({ at: { key, id } }: { at: Spot }) {
   const [text, setText] = useState('');
   const [, again] = useState(0);
   const nav = useRef<HTMLElement>(null);
@@ -447,7 +458,7 @@ function ReliesOn({ far, on, via }: { far: [string, string]; on: Tie[]; via: boo
   );
 }
 
-function ModuleDetail({ id, pack, classId: classId }: { id: string; pack?: string; classId?: string }) {
+function ModuleDetail({ id, pack, classId }: { id: string; pack?: string; classId?: string }) {
   const project = projects.get(id)!;
   const needle = statusOf(id);
   const parent = projects.get(project.parent!);
@@ -489,7 +500,7 @@ function ModuleDetail({ id, pack, classId: classId }: { id: string; pack?: strin
   );
 }
 
-function ModuleNames({ project: project, parent }: { project: ModuleRow; parent: ModuleRow | undefined }) {
+function ModuleNames({ project, parent }: { project: ModuleRow; parent: ModuleRow | undefined }) {
   return (
     <>
       {project.coords !== project.name ? (
@@ -517,17 +528,11 @@ interface ModuleFactsProps {
   project: ModuleRow;
   parent: ModuleRow | undefined;
   tags: string[];
-  references: RefRow[];
+  references: ReferenceRow[];
   patterns: PatternRow[];
 }
 
-function ModuleFacts({
-  project: project,
-  parent,
-  tags,
-  references: references,
-  patterns: patterns,
-}: ModuleFactsProps) {
+function ModuleFacts({ project, parent, tags, references, patterns }: ModuleFactsProps) {
   return (
     <details class="pan">
       <summary>Build, taille et patterns</summary>
@@ -562,7 +567,7 @@ function ModuleFacts({
   );
 }
 
-function DeclaredReferences({ references: references }: { references: RefRow[] }) {
+function DeclaredReferences({ references }: { references: ReferenceRow[] }) {
   return references.length ? (
     <>
       <dt>Références déclarées</dt>
@@ -578,7 +583,7 @@ function DeclaredReferences({ references: references }: { references: RefRow[] }
   ) : null;
 }
 
-function ModulePatterns({ patterns: patterns }: { patterns: PatternRow[] }) {
+function ModulePatterns({ patterns }: { patterns: PatternRow[] }) {
   return patterns.length ? (
     <>
       <dt>Patterns</dt>
@@ -594,7 +599,7 @@ function ModulePatterns({ patterns: patterns }: { patterns: PatternRow[] }) {
   ) : null;
 }
 
-function SystemDetail({ system: system }: { system: System }) {
+function SystemDetail({ system }: { system: System }) {
   const { by, on } = outer(system);
 
   return (
@@ -721,7 +726,7 @@ interface ClassPanelProps {
 }
 
 /** Panneau « Ses classes » : filtres, niveau de détail, diagramme cliquable. */
-function ClassPanel({ ids, pack, classId: classId, title = 'Ses classes' }: ClassPanelProps) {
+function ClassPanel({ ids, pack, classId, title = 'Ses classes' }: ClassPanelProps) {
   const [only, setOnly] = useState(classId);
 
   const whole = classesShown(ids, only);
@@ -808,17 +813,7 @@ interface ClassesDrawingProps {
   title: string;
 }
 
-function ClassesDrawing({
-  only,
-  part,
-  setOnly,
-  source: source,
-  max,
-  setMax,
-  many,
-  ids,
-  title,
-}: ClassesDrawingProps) {
+function ClassesDrawing({ only, part, setOnly, source, max, setMax, many, ids, title }: ClassesDrawingProps) {
   return (
     <div>
       {only && !part ? <FocusedClass id={only} leave={() => setOnly(undefined)} /> : null}
@@ -864,7 +859,7 @@ interface ToWorkshopProps {
   ids: string[];
 }
 
-function ToWorkshop({ source: source, title, many, ids }: ToWorkshopProps) {
+function ToWorkshop({ source, title, many, ids }: ToWorkshopProps) {
   return source.drawn.length ? (
     <Link
       onClick={() => {

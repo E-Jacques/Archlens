@@ -118,6 +118,7 @@ test('Facade : trois dossiers coordonnés, appelée par un autre module', async 
   const analysis = await snapshot(
     FRONT("import { all } from 'lib/src/all.ts';\nexport function main() { all(); }"),
   );
+
   const [pattern] = get(analysis, 'Facade');
 
   assert.equal(pattern.subject, 'all');

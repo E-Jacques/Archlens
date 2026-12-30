@@ -329,6 +329,7 @@ function useAim(at: RefObject<HTMLDivElement>) {
 
     from.current = undefined;
     setBox(undefined);
+
     const got = caught(
       origin.zone,
       small(box) ? [origin.x, origin.y, POINT_SIZE, POINT_SIZE] : box,
@@ -448,10 +449,10 @@ function WriterActions({ known, save, close }: WriterActionsProps) {
 function Writer() {
   const draft = writing!;
   const old = remarks().find((remark) => remark.id === draft.id);
-  const text = useRef<HTMLTextAreaElement>(null);
+  const textArea = useRef<HTMLTextAreaElement>(null);
 
   useLayoutEffect(() => {
-    text.current!.focus();
+    textArea.current!.focus();
   }, []);
 
   const close = () => {
@@ -461,9 +462,9 @@ function Writer() {
   };
 
   const save = () => {
-    const texte = text.current!.value.trim();
+    const texte = textArea.current!.value.trim();
 
-    if (!texte) return text.current!.focus();
+    if (!texte) return textArea.current!.focus();
 
     write(texte, draft.targets, old);
   };
@@ -479,7 +480,7 @@ function Writer() {
       <h2>Votre remarque</h2>
       <Aimed of={draft.targets} />
       <textarea
-        ref={text}
+        ref={textArea}
         rows={5}
         aria-label="Remarque"
         placeholder="Ce que vous attendez, ou votre question"
@@ -576,7 +577,7 @@ function Published({ urls }: { urls: string[] }) {
   );
 }
 
-function RemarkRow({ remark: remark, all }: { remark: Remark; all: Remark[] }) {
+function RemarkRow({ remark, all }: { remark: Remark; all: Remark[] }) {
   return (
     <li>
       <Aimed of={remark.elements} />

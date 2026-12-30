@@ -99,7 +99,7 @@ export function skin(source: string): string {
     .replace(REMOVED_STROKE, `stroke:${css('--mal')}`);
 }
 
-let sequence = 0;
+let drawnCount = 0;
 let queue: Promise<void> = Promise.resolve();
 
 export interface DiagramResult {
@@ -187,7 +187,7 @@ class DiagramView {
     this.catchWheel();
 
     this.camera = camera(this.view, {
-      draw: ({ x, y, scale: scale }) => {
+      draw: ({ x, y, scale }) => {
         if (this.svg) this.svg.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
       },
       world: () => {
@@ -251,18 +251,20 @@ class DiagramView {
       Math.min(...rectangles.map((rectangle) => rectangle.left)),
       Math.min(...rectangles.map((rectangle) => rectangle.top)),
     ];
+
     const [width, bottom] = [
       Math.max(...rectangles.map((rectangle) => rectangle.right)) - left,
       Math.max(...rectangles.map((rectangle) => rectangle.bottom)) - top,
     ];
+
     const factor = this.camera.eye.scale;
-    const node = 70;
+    const margin = 70;
 
     this.place(
-      (left - rectangle.left) / factor - node,
-      (top - rectangle.top) / factor - node,
-      width / factor + 2 * node,
-      bottom / factor + 2 * node,
+      (left - rectangle.left) / factor - margin,
+      (top - rectangle.top) / factor - margin,
+      width / factor + 2 * margin,
+      bottom / factor + 2 * margin,
       ZOOM.most,
     );
   };
@@ -351,7 +353,7 @@ class DiagramView {
       const scale = this.small();
 
       this.camera.set({
-        scale: scale,
+        scale,
         x: 8,
         y: Math.max(LEAST_TOP, (this.view.clientHeight - this.svg.viewBox.baseVal.height * scale) / 2),
       });
@@ -418,12 +420,13 @@ class DiagramView {
 
     this.edges = [...at]
       .map(([id, elements]) => {
-        const middle = id.replace(EDGE_ID_PREFIX, '').replace(EDGE_ID_SUFFIX, '');
+        const key = id.replace(EDGE_ID_PREFIX, '').replace(EDGE_ID_SUFFIX, '');
+
         const from = [...known].find(
-          (character) => middle.startsWith(character + '_') && known.has(middle.slice(character.length + 1)),
+          (character) => key.startsWith(character + '_') && known.has(key.slice(character.length + 1)),
         );
 
-        return from && { from, to: middle.slice(from.length + 1), elements };
+        return from && { from, to: key.slice(from.length + 1), elements };
       })
       .filter(Boolean) as DrawnEdge[];
 
@@ -500,6 +503,7 @@ class DiagramView {
   private showError(error: Error): void {
     if (this.onresult) return this.view.replaceChildren();
     this.view.style.height = 'auto';
+
     this.view.replaceChildren(
       html('div.err', html('strong', 'Ce diagramme ne se lit pas.'), html('pre', error.message)),
     );
@@ -509,7 +513,7 @@ class DiagramView {
   private draw(): void {
     queue = queue.then(async () => {
       if (!this.box.isConnected) return;
-      const id = `m${++sequence}`;
+      const id = `m${++drawnCount}`;
 
       try {
         await this.render(id);

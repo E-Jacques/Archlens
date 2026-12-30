@@ -11,7 +11,7 @@ const MOST_ROWS = 60;
 const MOST_RECENTS = 5;
 const MEGABYTE = 1e6;
 
-const REF_PREFIX = /^refs\/(heads|remotes)\//;
+const REFERENCE_PREFIX = /^refs\/(heads|remotes)\//;
 const WORD_SEPARATOR = /[\s/_-]+/;
 const ORIGIN_PREFIX = /^origin\//;
 const TOKEN = /^[\w-]+$/;
@@ -115,7 +115,7 @@ function Frame({ back, children }: { back?: [string, string]; children: Componen
 
 const Row = ({
   title,
-  subtitle: sub,
+  subtitle,
   badge,
   onClick,
 }: {
@@ -126,13 +126,13 @@ const Row = ({
 }) => (
   <button class="lien" onClick={onClick}>
     <b>{title}</b>
-    <span class="soft">{sub}</span>
+    <span class="soft">{subtitle}</span>
     {badge ? <span class="etiq">{badge}</span> : null}
   </button>
 );
 
 /** Un souci dit ce qui ne va pas, et ce qu'on peut faire. */
-const Problem = ({ trouble: trouble, retry }: { trouble: Trouble; retry?: () => void }) => (
+const Problem = ({ trouble, retry }: { trouble: Trouble; retry?: () => void }) => (
   <div class="souci" role="alert">
     <p>{trouble.message}</p>
     {retry ? (
@@ -225,13 +225,13 @@ const matches = (branch: FolderBranch, text: string) => {
   const name = plain(`${branch.name} ${branch.subject ?? ''}`);
 
   return plain(text)
-    .replace(REF_PREFIX, '')
+    .replace(REFERENCE_PREFIX, '')
     .split(WORD_SEPARATOR)
     .filter((part) => part && part !== 'origin')
     .every((part) => name.includes(part));
 };
 
-const bare = (text: string) => text.trim().replace(REF_PREFIX, '').replace(ORIGIN_PREFIX, '');
+const bare = (text: string) => text.trim().replace(REFERENCE_PREFIX, '').replace(ORIGIN_PREFIX, '');
 
 /** Les choix proposés pour ce qui est tapé : valeur, libellé et précision. */
 function branchRows(
@@ -369,14 +369,14 @@ interface BranchChoicesProps {
 function BranchChoices({ open, id, rows, value, choose }: BranchChoicesProps) {
   return open ? (
     <div class="liens liste-branches" id={`${id}-liste`}>
-      {rows.slice(0, MOST_ROWS).map(([otherValue, name, sub]) => (
+      {rows.slice(0, MOST_ROWS).map(([otherValue, name, subtitle]) => (
         <button
           key={otherValue}
           class={`lien${otherValue === value ? ' ici' : ''}`}
           onClick={() => choose(otherValue)}
         >
           <b>{name}</b>
-          <span class="soft">{sub}</span>
+          <span class="soft">{subtitle}</span>
         </button>
       ))}
       {rows.length ? null : (
@@ -419,11 +419,11 @@ function useFolder() {
     return () => document.removeEventListener('visibilitychange', again);
   }, []);
 
-  return { f: folder, base, setBase, head, setHead, retry: () => setAttempt(attempt + 1) };
+  return { folder, base, setBase, head, setHead, retry: () => setAttempt(attempt + 1) };
 }
 
 function FolderHome() {
-  const { f: folder, base, setBase, head, setHead, retry } = useFolder();
+  const { folder, base, setBase, head, setHead, retry } = useFolder();
 
   if (!folder)
     return (
@@ -452,7 +452,7 @@ function FolderHome() {
   );
 }
 
-function RequestPanel({ folder: folder }: { folder: Folder }) {
+function RequestPanel({ folder }: { folder: Folder }) {
   return (
     <section class="pan bloc-accueil">
       <h2>{folder.request.kind === 'branche' ? 'Ce qui change en ce moment' : 'Le dépôt'}</h2>
@@ -485,7 +485,7 @@ interface ComparePanelProps {
   same: boolean;
 }
 
-function ComparePanel({ folder: folder, head, setHead, base, setBase, same }: ComparePanelProps) {
+function ComparePanel({ folder, head, setHead, base, setBase, same }: ComparePanelProps) {
   return folder.branches.length ? (
     <section class="pan bloc-accueil">
       <h2>Comparer deux branches</h2>
@@ -527,7 +527,7 @@ function ComparePanel({ folder: folder, head, setHead, base, setBase, same }: Co
   ) : null;
 }
 
-function GitHubPanel({ folder: folder }: { folder: Folder }) {
+function GitHubPanel({ folder }: { folder: Folder }) {
   return (
     <section class="pan bloc-accueil">
       <h2>GitHub</h2>
@@ -885,7 +885,7 @@ function useOpening(request: Request, title: string) {
   return { at, name, failed, attempt, setAttempt };
 }
 
-function Run({ request: request, title, lead, back }: RunProps) {
+function Run({ request, title, lead, back }: RunProps) {
   const far = request.kind === 'distant';
 
   const steps = far

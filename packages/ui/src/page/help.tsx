@@ -6,10 +6,10 @@ import { Icon, type IconName } from '../lib/icons.tsx';
 import { capital } from '../lib/text.ts';
 import { IS_MAC, REVIEW } from './data.ts';
 import { GLOSSARY } from '../lib/glossary.ts';
-import { Modal, SIGNS, Statistic, TONES, type Kids } from './parts.tsx';
+import { Modal, SIGNS, Statistic, TONES, type Children } from './parts.tsx';
 import { repaint, ui } from './state.ts';
 
-const Mini = ({ class: classId = 'mini', children }: { class?: string; children: Kids }) => (
+const Mini = ({ class: classId = 'mini', children }: { class?: string; children: Children }) => (
   <svg class={classId} viewBox="-46 -46 92 78" width={92} height={74} aria-hidden="true">
     {children}
   </svg>
@@ -42,7 +42,7 @@ const Bridge = () => (
 
 const Swatch = ({ of }: { of: string }) => <span class={`echant ${TONES[of]}`}>{SIGNS[of]}</span>;
 
-const Bit = ({ art, title, children }: { art: Kids; title: string; children: string }) => (
+const Bit = ({ art, title, children }: { art: Children; title: string; children: string }) => (
   <div class="repere">
     {art}
     <p>

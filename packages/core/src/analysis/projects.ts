@@ -96,8 +96,10 @@ export interface Workspace {
 }
 
 const folderOf = (file: string) => posix.dirname(file);
+
 const joinId = (folder: string, relative: string) =>
   posix.normalize(posix.join(folder, relative)).replace(TRAILING_SLASH, '') || '.';
+
 const unique = <T>(items: T[]) => [...new Set(items)];
 
 export function flatten(
@@ -117,15 +119,15 @@ export function flatten(
 /** Retire commentaires et virgules finales sans toucher aux chaînes (tsconfig, eslintrc). */
 export function stripJsonc(text: string): string {
   return text
-    .replace(STRING_OR_COMMENT, (_, string) => string ?? '')
-    .replace(STRING_OR_TRAILING_COMMA, (_, string) => string ?? '');
+    .replace(STRING_OR_COMMENT, (_, literal) => literal ?? '')
+    .replace(STRING_OR_TRAILING_COMMA, (_, literal) => literal ?? '');
 }
 
 export function globToPattern(glob: string): RegExp {
   const text = glob.replace(CURRENT_FOLDER, '').replace(TRAILING_SLASH, '');
 
-  const pattern = escapeAll(text, GLOB_SPECIAL).replace(GLOB_WILDCARD, (membership) =>
-    membership.startsWith('**') ? '.*' : membership === '*' ? '[^/]*' : '[^/]',
+  const pattern = escapeAll(text, GLOB_SPECIAL).replace(GLOB_WILDCARD, (wildcard) =>
+    wildcard.startsWith('**') ? '.*' : wildcard === '*' ? '[^/]*' : '[^/]',
   );
 
   return new RegExp(`^${pattern}$`);
@@ -134,7 +136,7 @@ export function globToPattern(glob: string): RegExp {
 const tagOf = (xml: string, tag: string) => new RegExp(`<${tag}>\\s*([^<]*?)\\s*</${tag}>`).exec(xml)?.[1];
 
 const blocks = (xml: string, tag: string) =>
-  [...xml.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))].map((membership) => membership[1]);
+  [...xml.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))].map((match) => match[1]);
 
 const clean = (error: unknown) =>
   typeof error === 'string' && error.trim()
@@ -146,7 +148,7 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
   return new WorkspaceDetector(tree, files, warnings).run();
 }
 
-interface ResolveMavenRefsInput {
+interface ResolveMavenReferencesInput {
   substitute: (text?: string) => string;
   parentXml: string;
   folder: string;
@@ -194,6 +196,7 @@ class WorkspaceDetector {
     this.tree = tree;
     this.files = files;
     this.text = this.tree.readAll(this.files.filter((file) => WANTED.test(file) && !TEST_SOURCE.test(file)));
+
     this.ignored = gitignore(
       this.tree.readAll(this.files.filter((file) => posix.basename(file) === '.gitignore')),
     );
@@ -248,45 +251,52 @@ class WorkspaceDetector {
     const artifact = tagOf(own, 'artifactId') ?? posix.basename(folder);
     const group = tagOf(own, 'groupId') ?? tagOf(parentXml, 'groupId') ?? '';
 
-    const props: Record<string, string> = {
+    const properties: Record<string, string> = {
       'project.groupId': group,
       groupId: group,
       'project.artifactId': artifact,
       'project.parent.groupId': tagOf(parentXml, 'groupId') ?? group,
     };
 
-    for (const membership of (blocks(own, 'properties')[0] ?? '').matchAll(XML_LEAF))
-      props[membership[1]] = membership[2];
-    const sub = (text = '') => text.replace(MAVEN_PROPERTY, (membership, key) => props[key] ?? membership);
-    const project = this.define(folder, 'maven', file, sub(artifact), `${sub(group)}:${sub(artifact)}`);
+    for (const match of (blocks(own, 'properties')[0] ?? '').matchAll(XML_LEAF))
+      properties[match[1]] = match[2];
+    const substitute = (text = '') =>
+      text.replace(MAVEN_PROPERTY, (wildcard, key) => properties[key] ?? wildcard);
+    const project = this.define(
+      folder,
+      'maven',
+      file,
+      substitute(artifact),
+      `${substitute(group)}:${substitute(artifact)}`,
+    );
 
     this.maven.set(project.coords, folder);
     project.aggregator = tagOf(own, 'packaging') === 'pom';
     project.description ??= clean(tagOf(own, 'description'));
     // Maven 4 renomme <modules>/<module> en <subprojects>/<subproject>.
-    for (const membership of [...blocks(xml, 'module'), ...blocks(xml, 'subproject')])
+    for (const wildcard of [...blocks(xml, 'module'), ...blocks(xml, 'subproject')])
       this.joinMember(
         folder,
-        joinId(folder, membership.trim().replace(POM_SUFFIX, '')),
+        joinId(folder, wildcard.trim().replace(POM_SUFFIX, '')),
         'maven <modules>',
         file,
       );
 
     this.later.push(() => {
-      this.resolveMavenRefs({ substitute: sub, parentXml, folder: folder, file, xml });
+      this.resolveMavenReferences({ substitute, parentXml, folder, file, xml });
     });
   }
 
-  private resolveMavenRefs({
-    substitute: sub,
+  private resolveMavenReferences({
+    substitute,
     parentXml,
-    folder: folder,
+    folder,
     file,
     xml,
-  }: ResolveMavenRefsInput): void {
+  }: ResolveMavenReferencesInput): void {
     const lookup = (item: string) => {
-      const first = sub(tagOf(item, 'artifactId'));
-      const text = sub(tagOf(item, 'groupId'));
+      const first = substitute(tagOf(item, 'artifactId'));
+      const text = substitute(tagOf(item, 'groupId'));
 
       return this.maven.get(`${text}:${first}`);
     };
@@ -322,8 +332,8 @@ class WorkspaceDetector {
     root.aggregator = true;
 
     // include("a:b", ":c"), include 'a', 'b' — éventuellement sur plusieurs lignes.
-    for (const membership of source.matchAll(GRADLE_INCLUDE))
-      for (const match of membership[1].matchAll(GRADLE_QUOTED_PATH)) {
+    for (const otherMatch of source.matchAll(GRADLE_INCLUDE))
+      for (const match of otherMatch[1].matchAll(GRADLE_QUOTED_PATH)) {
         // Gradle crée aussi les projets intermédiaires : a:b implique a.
         const segment = match[1].split(':');
 
@@ -334,8 +344,7 @@ class WorkspaceDetector {
         }
       }
 
-    for (const membership of source.matchAll(GRADLE_PROJECT_FOLDER))
-      map.set(membership[1], joinId(folder, membership[2]));
+    for (const match of source.matchAll(GRADLE_PROJECT_FOLDER)) map.set(match[1], joinId(folder, match[2]));
 
     this.addGradleModules(map, file);
   }
@@ -380,6 +389,7 @@ class WorkspaceDetector {
         const map = root === undefined ? undefined : this.gradleRoots.get(root);
 
         if (!map) return;
+
         const camel = (text: string) =>
           text.replace(WORD_SEPARATOR, (_, reference) => reference.toUpperCase());
 
@@ -389,14 +399,14 @@ class WorkspaceDetector {
             .map(([gradlePath, id]) => [gradlePath.slice(1).split(':').map(camel).join('.'), id]),
         );
 
-        for (const membership of source.matchAll(GRADLE_PROJECT_DEPENDENCY))
-          this.addReference(folder, map.get(membership[2]), 'gradle', membership[1], file);
-        for (const membership of source.matchAll(GRADLE_ACCESSOR_DEPENDENCY))
+        for (const match of source.matchAll(GRADLE_PROJECT_DEPENDENCY))
+          this.addReference(folder, map.get(match[2]), 'gradle', match[1], file);
+        for (const match of source.matchAll(GRADLE_ACCESSOR_DEPENDENCY))
           this.addReference(
             folder,
-            accessor.get(membership[2].replace(GRADLE_ACCESSOR_SUFFIX, '')),
+            accessor.get(match[2].replace(GRADLE_ACCESSOR_SUFFIX, '')),
             'gradle',
-            membership[1],
+            match[1],
             file,
           );
       });
@@ -451,6 +461,7 @@ class WorkspaceDetector {
             for (const [name, value] of Object.entries<any>(table[key] ?? {})) {
               const inherited = value?.workspace === true;
               const dependency = inherited ? workspaceDependencies[name] : value;
+
               const to = dependency?.path
                 ? joinId(inherited ? workspaceFolder : folder, dependency.path)
                 : byName.get(dependency?.package ?? name);
@@ -489,6 +500,7 @@ class WorkspaceDetector {
 
   private readPackage(source: string, folder: string, file: string): void {
     const manifest = JSON.parse(source);
+
     const patterns: string[] = Array.isArray(manifest.workspaces)
       ? manifest.workspaces
       : (manifest.workspaces?.packages ?? []);
@@ -585,7 +597,7 @@ class WorkspaceDetector {
 
       if (compilerOptions.paths)
         this.tsPaths.push({
-          folder: folder,
+          folder,
           base: joinId(folder, compilerOptions.baseUrl ?? '.'),
           paths: compilerOptions.paths,
         });
@@ -610,11 +622,13 @@ class WorkspaceDetector {
     for (const project of this.projects) {
       if (project.id === '.') continue;
       const membership = this.membership.get(project.id);
+
       const above = this.projects.find(
         (otherProject) =>
           otherProject !== project &&
           (otherProject.id === '.' || project.id.startsWith(otherProject.id + '/')),
       )!;
+
       // Un module intermédiaire plus proche affine un rattachement par glob ou par nx.json, mais pas un <modules> Maven.
       const loose =
         membership &&
@@ -635,13 +649,14 @@ class WorkspaceDetector {
 
       if (file.endsWith('.properties')) {
         for (const line of source.split(NEW_LINE)) {
-          const membership = PROPERTY_LINE.exec(line);
+          const match = PROPERTY_LINE.exec(line);
 
-          if (membership) flat[membership[1]] = membership[2];
+          if (match) flat[match[1]] = match[2];
         }
       } else
         for (const parseAllDocument of parseAllDocuments(source))
           flat = { ...flatten(parseAllDocument.toJS()), ...flat };
+
       // Un profil ne remplace jamais la valeur par défaut.
       project.config = SPRING_PROFILE_FILE.test(file)
         ? { ...flat, ...project.config }
@@ -651,9 +666,9 @@ class WorkspaceDetector {
 
   private readCompose(): void {
     this.each(COMPOSE_FILE, (_file, source, folder) => {
-      const doc = parseAllDocuments(source)[0]?.toJS() as any;
+      const compose = parseAllDocuments(source)[0]?.toJS() as any;
 
-      for (const [service, definition] of Object.entries<any>(doc?.services ?? {})) {
+      for (const [service, definition] of Object.entries<any>(compose?.services ?? {})) {
         const context = typeof definition?.build === 'string' ? definition.build : definition?.build?.context;
 
         if (!context) continue;
@@ -716,6 +731,7 @@ class WorkspaceDetector {
     } else if (this.RANK[build] > this.RANK[project.build]) {
       // Plusieurs manifestes au même endroit (pom.xml + package.json d'outillage) : le système de build principal l'emporte.
       project.aliases.push(project.name);
+
       Object.assign(project, {
         build,
         manifest,
@@ -756,6 +772,7 @@ class WorkspaceDetector {
         parent === '.' ? id : id.startsWith(parent + '/') ? id.slice(parent.length + 1) : null;
 
       const yes = patterns.filter((pattern) => !pattern.startsWith('!')).map(globToPattern);
+
       const no = patterns
         .filter((pattern) => pattern.startsWith('!'))
         .map((pattern) => globToPattern(pattern.slice(1)));
@@ -776,7 +793,7 @@ class WorkspaceDetector {
   }
 
   private noComments(text: string): string {
-    return text.replace(STRING_OR_COMMENT, (_, string) => string ?? '');
+    return text.replace(STRING_OR_COMMENT, (_, literal) => literal ?? '');
   }
 
   private inNx(folder: string): boolean {

@@ -44,7 +44,7 @@ const bare = (text: string) => text.replace(BLANKS, ' ').trim();
 const cutAt = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 /** Rend un champ tel quel, le range, ou construit l'objet : rien à raconter. */
-function trivial({ callable: callable, owner, file }: Target): boolean {
+function trivial({ callable, owner, file }: Target): boolean {
   if (file.lang === 'rust' && owner && callable.isStatic && CONSTRUCTOR_NAME.test(callable.name)) return true;
   if (callable.calls.length || !callable.body || !owner) return false;
 
@@ -79,15 +79,17 @@ function nest(calls: Call[], flows: Flow[], lowest: number, highest: number): It
     items.push({
       start: flows[0].start,
       end: Math.max(...flows.map((flow) => flow.end)),
-      flows: flows,
+      flows,
       children: [],
     });
+
   items.sort(
     (first, second) =>
       first.start - second.start ||
       second.end - first.end ||
       (first.flows ? -1 : 0) - (second.flows ? -1 : 0),
   );
+
   const root: Item[] = [];
   const stack: Item[] = [];
 
@@ -281,12 +283,14 @@ class Sequencer {
   private readonly command = (command: Command): Sequence => {
     const { lane, classLane, fileLane, walk, shown, lanes, isCut } = traceOf(this);
     const from = lane({ id: 'a', name: command.actor, kind: 'acteur' });
+
     const scope: Target = {
       file: command.file,
       callable: command.callable,
       owner: command.type,
       self: command.type,
     };
+
     const named = command.handler && this.resolver.reference(command.handler, scope);
 
     const call = named
@@ -368,6 +372,7 @@ class Sequencer {
     const to = site.type ? classLane(site.type) : fileLane(site.file);
     const at = { file: site.file.path, line };
     const codes: string[] = [];
+
     const body = walk(
       { file: site.file, callable: site.callable, owner: site.type, self: site.type },
       to,
@@ -388,12 +393,14 @@ class Sequencer {
     tracer: Tracer,
   ): SequenceCall {
     const { classLane, fileLane, walk, shown } = tracer;
+
     const scope: Target = {
       file: otherSite.file,
       callable: otherSite.callable,
       owner: otherSite.type,
       self: otherSite.type,
     };
+
     const enter = (target: Target): SequenceCall => ({ ...shown(target, site), text: label });
 
     if (otherSite.target) return enter(otherSite.target);
@@ -544,9 +551,11 @@ class SequenceTracer {
 
   private readonly shown = (target: Target, at: SequenceCall['at']): SequenceCall => {
     this.steps++;
+
     const to = target.self
       ? this.classLane(target.self, target.via, target.callable.isAbstract)
       : this.fileLane(target.file);
+
     const codes = [target.callable.code ?? ''];
 
     const call: SequenceCall = {
@@ -593,7 +602,7 @@ class SequenceTracer {
     }
 
     const input = { at, here, codes, lowest: first, open };
-    const references = this.namedRefs(at, first, highest, open);
+    const references = this.namedReferences(at, first, highest, open);
 
     const emit = (items: Item[]): SequenceNode[] =>
       items.flatMap((item): SequenceNode[] => {
@@ -618,7 +627,7 @@ class SequenceTracer {
   };
 
   /** Ce que montre un appel : une interface, un écran, ou ce que fait la méthode appelée. */
-  private callNodes(call: Call, { at, here, codes, lowest: lowest, open }: Walk): SequenceNode[] {
+  private callNodes(call: Call, { at, here, codes, lowest, open }: Walk): SequenceNode[] {
     const location = { file: at.file.path, line: call.line };
     const point = this.sequencer.outgoing.get(call);
 
@@ -650,7 +659,7 @@ class SequenceTracer {
     return body;
   }
 
-  private namedRefs(at: Target, lowest: number, highest: number, open: boolean): Call[] {
+  private namedReferences(at: Target, lowest: number, highest: number, open: boolean): Call[] {
     const references: Call[] = [];
 
     for (const call of at.callable.calls) {

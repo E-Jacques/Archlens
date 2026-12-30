@@ -203,21 +203,21 @@ test('Java et Rust : corps changé, tests internes ignorés', async () => {
     ['modifié class A'],
   );
 
-  const resolver = (count: number, total: number) =>
+  const rowsText = (count: number, total: number) =>
     `pub struct S;\nimpl S {\n  pub fn a(&self) -> i32 { ${count} }\n}\n#[cfg(test)]\nmod tests {\n  #[test]\n  fn t() { assert_eq!(1, ${total}); }\n}\n`;
 
   const cargo = { 'Cargo.toml': '[package]\nname="x"' };
 
   assert.deepEqual(
     seen(
-      await compare({ ...cargo, 'src/lib.rs': resolver(1, 1) }, { ...cargo, 'src/lib.rs': resolver(2, 1) }),
+      await compare({ ...cargo, 'src/lib.rs': rowsText(1, 1) }, { ...cargo, 'src/lib.rs': rowsText(2, 1) }),
     ),
     ['modifié struct S'],
   );
 
   assert.deepEqual(
     seen(
-      await compare({ ...cargo, 'src/lib.rs': resolver(1, 1) }, { ...cargo, 'src/lib.rs': resolver(1, 2) }),
+      await compare({ ...cargo, 'src/lib.rs': rowsText(1, 1) }, { ...cargo, 'src/lib.rs': rowsText(1, 2) }),
     ),
     [],
   );
@@ -259,16 +259,16 @@ const relations = (delta: Delta) => {
 };
 
 test('diagramme de classes : membres et relations ont leur statut, le reste est compté', async () => {
-  const packageName = { 'package.json': '{"name":"x"}' };
+  const packageJson = { 'package.json': '{"name":"x"}' };
 
   const delta = await compare(
     {
-      ...packageName,
+      ...packageJson,
       'a.ts':
         'export interface Port { go(): void }\nexport class Tool { x = 1; }\nexport class Far { y = 1; }\nexport class Old implements Port { a = 1; go() { return; } }\nexport class Main { n = 1; run(t: Tool) { return t.x; } stay() { return 1; } }',
     },
     {
-      ...packageName,
+      ...packageJson,
       'a.ts':
         'export interface Port { go(): void }\nexport class Tool { x = 1; }\nexport class Far { y = 1; }\nexport class Neo implements Port { b = 1; go() { return; } }\nexport class Main { n = 1; tool?: Tool; run() { return this.tool?.x; } stay() { return 1; } }',
     },
@@ -288,6 +288,7 @@ test('diagramme de classes : membres et relations ont leur statut, le reste est 
   assert.deepEqual(rows(delta, 'Old'), ['retiré a', 'retiré go()']);
   assert.ok(rows(delta, 'Main').some((row) => /^ajouté tool\??: Tool/.test(row)));
   assert.ok(!rows(delta, 'Main').some((row) => /stay| n:/.test(row)));
+
   assert.deepEqual(delta.classes.nodes.find((classNode) => classNode.name === 'Main')!.still, {
     fields: 1,
     methods: 1,

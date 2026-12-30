@@ -146,6 +146,7 @@ class CameraView {
       (newest[1] - oldest[1]) / (newest[0] - oldest[0]),
       (newest[2] - oldest[2]) / (newest[0] - oldest[0]),
     ];
+
     const fast = Math.hypot(speedX, speedY);
 
     if (fast > 2) {
@@ -174,31 +175,29 @@ class CameraView {
 
   private readonly zoom = (factor: number, centerX?: number, centerY?: number, milliseconds = 220): void => {
     const [width, viewHeight] = this.size();
-    const [eventName, right, bottom, left] = this.padding();
+    const [top, right, bottom, left] = this.padding();
 
     this.fly(
-      this.at(
-        factor,
-        centerX ?? (width + left - right) / 2,
-        centerY ?? (viewHeight + eventName - bottom) / 2,
-      ),
+      this.at(factor, centerX ?? (width + left - right) / 2, centerY ?? (viewHeight + top - bottom) / 2),
       milliseconds,
     );
   };
 
   private readonly view = (box: Box, top = 1.25): Eye => {
     const [width, viewHeight] = this.size();
-    const [eventName, right, bottom, left] = this.padding();
+    const [otherTop, right, bottom, left] = this.padding();
+
     const [roomWidth, roomHeight] = [
       Math.max(LEAST_ROOM, width - left - right),
-      Math.max(LEAST_ROOM, viewHeight - eventName - bottom),
+      Math.max(LEAST_ROOM, viewHeight - otherTop - bottom),
     ];
+
     const scale = Math.min(top, this.max, roomWidth / box[2], roomHeight / box[3]);
 
     return {
-      scale: scale,
+      scale,
       x: left + (roomWidth - box[2] * scale) / 2 - box[0] * scale,
-      y: eventName + (roomHeight - box[3] * scale) / 2 - box[1] * scale,
+      y: otherTop + (roomHeight - box[3] * scale) / 2 - box[1] * scale,
     };
   };
 
@@ -209,11 +208,13 @@ class CameraView {
     const from = { ...this.eye };
     const startedAt = performance.now();
     const [width, viewHeight] = this.size();
+
     // Le centre glisse et l'échelle suit une progression géométrique : le mouvement paraît régulier.
     const middle = (eye: Eye): Point => [
       (width / 2 - eye.x) / eye.scale,
       (viewHeight / 2 - eye.y) / eye.scale,
     ];
+
     const [point, otherPoint] = [middle(from), middle(to)];
 
     const tick = (now: number) => {
@@ -231,7 +232,7 @@ class CameraView {
         progress === 1
           ? to
           : {
-              scale: scale,
+              scale,
               x: width / 2 - (point[0] + (otherPoint[0] - point[0]) * ratio) * scale,
               y: viewHeight / 2 - (point[1] + (otherPoint[1] - point[1]) * ratio) * scale,
             },
@@ -256,7 +257,7 @@ class CameraView {
     // On peut pousser la carte au bord, jamais la perdre.
     const box = this.world?.();
     const [width, viewHeight] = this.size();
-    const [eventName, right, bottom, left] = this.padding();
+    const [top, right, bottom, left] = this.padding();
     const middle = 70;
 
     if (box && width) {
@@ -267,7 +268,7 @@ class CameraView {
 
       this.eye.y = Math.min(
         viewHeight - bottom - middle - box[1] * this.eye.scale,
-        Math.max(eventName + middle - (box[1] + box[3]) * this.eye.scale, this.eye.y),
+        Math.max(top + middle - (box[1] + box[3]) * this.eye.scale, this.eye.y),
       );
     }
 
@@ -282,6 +283,7 @@ class CameraView {
         event.preventDefault();
         this.moved = true;
         this.glided = true;
+
         const delta = Math.max(
           -WHEEL.most,
           Math.min(WHEEL.most, event.deltaY * (event.deltaMode ? WHEEL.line : 1)),
@@ -357,6 +359,7 @@ class CameraView {
       x: eye.x + (point[0] - otherPoint[0]) / 2,
       y: eye.y + (point[1] - otherPoint[1]) / 2,
     });
+
     this.trace = [];
   }
 
@@ -438,7 +441,7 @@ class CameraView {
     const scale = Math.min(this.max, Math.max(this.low(), this.eye.scale * factor));
 
     return {
-      scale: scale,
+      scale,
       x: centerX - ((centerX - this.eye.x) * scale) / this.eye.scale,
       y: centerY - ((centerY - this.eye.y) * scale) / this.eye.scale,
     };
@@ -529,7 +532,7 @@ class DrawerPanel {
 
   private readonly drop = (): void => {
     if (!this.grab) return;
-    const { speed: speed } = this.grab;
+    const { speed } = this.grab;
 
     this.grab = undefined;
     this.element.classList.remove('glisse');
