@@ -710,15 +710,6 @@ function OverviewTools({ uml, branch }: { uml: boolean; branch: boolean }) {
 function OverviewHead({ branch }: { branch: boolean }) {
   return (
     <div class="apercu" data-apercu="1">
-      {VIEW.pr && branch ? (
-        <p class="pr">
-          <a href={VIEW.pr.url} target="_blank" rel="noopener">
-            {`#${VIEW.pr.number}`}
-            <Icon name="out" size={15} />
-          </a>
-          {` ${VIEW.pr.title}`}
-        </p>
-      ) : null}
       {branch ? (
         <>
           <p class={`verdict${REVIEW!.verdict.level === 'fluide' ? '' : ' mal'}`}>
