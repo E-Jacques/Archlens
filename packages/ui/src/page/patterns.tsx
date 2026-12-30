@@ -1,6 +1,6 @@
 import { useRef, useState } from 'preact/hooks';
 import { Ico } from '../lib/icons.tsx';
-import { PHONE } from '../lib/nav.js';
+import { PHONE } from '../lib/nav.ts';
 import { Term } from '../lib/pop.tsx';
 import { n, plain, uniq } from '../lib/text.ts';
 import { R, V, type PatternRow } from './data.ts';

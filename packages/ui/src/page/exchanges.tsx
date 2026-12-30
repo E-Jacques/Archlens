@@ -1,11 +1,11 @@
 import { useRef, useState } from 'preact/hooks';
 import { Ico } from '../lib/icons.tsx';
-import { PHONE } from '../lib/nav.js';
+import { PHONE } from '../lib/nav.ts';
 import { Term } from '../lib/pop.tsx';
 import { lastOf, plain } from '../lib/text.ts';
 import { V } from './data.ts';
 import { exchanges, KINDS, type Exchange } from './exchanges-model.ts';
-import { pname } from './map.js';
+import { pname } from './map.ts';
 import { Chip, Chooser, Link, Page, Segmented, Where } from './parts.tsx';
 import { address, closeSheet, go, repaint, ui } from './state.ts';
 

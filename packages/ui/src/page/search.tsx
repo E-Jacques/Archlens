@@ -2,10 +2,10 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { copy } from '../lib/actions.ts';
 import { Ico } from '../lib/icons.tsx';
 import { capital, plain } from '../lib/text.ts';
-import { KIND } from './classes.js';
+import { KIND } from './classes.ts';
 import { points, R, V } from './data.ts';
 import { exchanges, KINDS } from './exchanges-model.ts';
-import { code, pname, systemOf, systems } from './map.js';
+import { code, pname, systemOf, systems } from './map.ts';
 import { Modal } from './parts.tsx';
 import { showProject, showSystem, showType } from './sheets.tsx';
 import { go, openVisit, repaint, reviewComment, toggleTheme, ui } from './state.ts';
@@ -14,7 +14,7 @@ import { TABS } from './tabs.ts';
 interface Entry { kind: string; label: string; sub?: string; run: () => void }
 type Hit = Entry & { right: string; hay: string; name: string; caps: string };
 let cache: Hit[] | undefined;
-const kinds = KIND as Record<string, string>;
+const kinds = KIND;
 const index = (): Hit[] => (cache ??= ([
   ...TABS.map((t) => ({ kind: 'Vue', label: t.label, run: () => go(t.id) })),
   ...(points.length ? [{ kind: 'Vue', label: 'Revue guidée', run: openVisit }] : []),

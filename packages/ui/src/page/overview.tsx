@@ -5,23 +5,22 @@ import { Ico, type IconName } from '../lib/icons.tsx';
 import { capital, lastOf, n } from '../lib/text.ts';
 import { toast } from '../lib/actions.ts';
 import { D, points, R, ROLE, SEV, V, type DeltaLink, type FindingRow, type Relation, type Touch } from './data.ts';
-import { alarmed, deltaMap, kindLabel, mname, SEEN, touchedMods, touches, touchesFor, touchesOf } from './delta.js';
+import { alarmed, deltaMap, kindLabel, mname, SEEN, touchedMods, touches, touchesFor, touchesOf } from './delta.ts';
 import { exchanges } from './exchanges-model.ts';
-import { code, repoMap, stackOf } from './map.js';
-import { typesOf } from './classes.js';
+import { code, repoMap, stackOf, type RepoMapOptions } from './map.ts';
+import { typesOf } from './classes.ts';
 import { Link, Locs, MapScreen, Rich, Segmented, Severity, SIGNS, Tag, TONES, type Kids, type Pad } from './parts.tsx';
 import { showChanges, showLink, showProject, showRelation, showSystem, showTouch, showType } from './sheets.tsx';
 import { go, inClasses, judged, openVisit, repaint, saved, setView, toClasses, toRead, ui, VERDICT, verdictOf, type Surface } from './state.ts';
-import { classOf, umlClasses } from './uml.js';
+import { classOf, umlClasses } from './uml.ts';
 
 const VERDICT_ICON: Record<string, IconName> = { bloquant: 'critique', 'à discuter': 'haute', fluide: 'ok' };
-const seen = SEEN as unknown as Record<string, [string, string]>;
+const seen = SEEN;
 const minor = V.findings.filter((f) => SEV.indexOf(f.severity) >= 3);
 
-interface DeltaOptions { pad: Pad; uml?: boolean; only?: string; keep?: object; frame?: Scope; onpick: (t: Touch) => void; onmodule: (id: string) => void; onlink: (l: never) => void }
-export const drawDelta = deltaMap as unknown as (o: DeltaOptions) => Surface;
-const drawRepo = repoMap as unknown as (o: object) => Surface;
-export const repoSurface = (more: object = {}) => (pad: Pad): Surface => drawRepo({ relief: ui.view === 'relief', pad, onmodule: showProject, onsystem: showSystem, onflow: (k: string) => go('echanges', k), onfinding: (i: number) => { const at = points.findIndex((p) => p.i === i); if (at >= 0) go('revue', String(at + 1)); }, ...more });
+export const drawDelta = deltaMap;
+const drawRepo = repoMap;
+export const repoSurface = (more: RepoMapOptions = {}) => (pad: Pad): Surface => drawRepo({ relief: ui.view === 'relief', pad, onmodule: showProject, onsystem: showSystem, onflow: (k: string) => go('echanges', k), onfinding: (i: number) => { const at = points.findIndex((p) => p.i === i); if (at >= 0) go('revue', String(at + 1)); }, ...more });
 export const ViewSwitch = () => <Segmented options={[['relief', 'Relief'], ['plan', 'Vue du dessus']]} value={ui.view} onPick={setView} label="Affichage de la carte" />;
 
 export interface Scope { ids: string[]; modules: string[] }
@@ -171,7 +170,7 @@ export function Overview() {
   const uml = inClasses();
   const done = judged();
   const empty = branch && (!D!.modules.length || (uml && !umlClasses(ui.umlOf).length));
-  const draw = !branch ? repoSurface({ quiet: !!R }) : empty ? noChange : (pad: Pad) => drawDelta({ pad, uml, only: ui.umlOf, keep: uml ? ui.umlAt : ui.mapAt, onpick: pickOnly, onmodule: (id) => showChanges(id), onlink: (l: DeltaLink | Relation) => (uml ? showRelation(l as Relation) : showLink(l as DeltaLink)) });
+  const draw = !branch ? repoSurface({ quiet: !!R }) : empty ? noChange : (pad: Pad) => drawDelta({ pad, uml, only: ui.umlOf, keep: uml ? ui.umlAt : ui.mapAt, onpick: pickOnly, onmodule: (id) => showChanges(id), onlink: (l) => (uml ? showRelation(l as Relation) : showLink(l as DeltaLink)) });
   const top = (
     <>
       {R ? <Segmented options={[['carte', 'Carte'], ['classes', 'Classes'], ['depot', 'Dépôt entier']]} value={ui.repoOnly ? 'depot' : ui.look} label="Que regarder" onPick={(v) => { ui.repoOnly = v === 'depot'; if (!ui.repoOnly) ui.look = v; if (v !== 'classes') ui.umlOf = undefined; repaint(); }} /> : null}

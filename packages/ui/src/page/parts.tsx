@@ -4,19 +4,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { copy, isDark } from '../lib/actions.ts';
 import { HOST } from '../lib/host.ts';
 import { Ico, type IconName } from '../lib/icons.tsx';
-import { drawer, PHONE } from '../lib/nav.js';
+import { drawer, PHONE, type Drawer, type Pad, type Stage } from '../lib/nav.ts';
 import { Term } from '../lib/pop.tsx';
 import { capital } from '../lib/text.ts';
 import { projects, SEV, type Loc, type TypeRow, types } from './data.ts';
-import { diagram } from './diagram.js';
+import { diagram, type DiagramOptions } from './diagram.ts';
 import { AUTO, AUTO_RE } from '../lib/glossary.ts';
-import { pname } from './map.js';
-import { SIGN, TONE } from './delta.js';
+import { pname } from './map.ts';
+import { SIGN, TONE } from './delta.ts';
 import { showProject, showType } from './sheets.tsx';
-import { openSheet, ui, type Drawer, type Surface } from './state.ts';
+import { openSheet, ui, type Surface } from './state.ts';
 
-export const TONES = TONE as Record<string, string>;
-export const SIGNS = SIGN as Record<string, string>;
+export const TONES = TONE;
+export const SIGNS = SIGN;
 export type Kids = ComponentChildren;
 
 export const Severity = ({ of, big }: { of: string; big?: boolean }) => <p class={`grav ${SEV.indexOf(of) > 2 ? 'soft' : 'mal'}`}><Ico name={of as IconName} size={big ? 24 : 20} />{capital(of)}</p>;
@@ -63,9 +63,8 @@ export const TypeChips = ({ of, max = 14 }: { of: TypeRow[]; max?: number }) => 
 export const typeRow = (id: string): TypeRow | undefined => types.get(id);
 export const project = (id: string) => projects.get(id);
 
-interface DiagramOptions { name?: string; targets?: Record<string, string>; onpick?: (id: string) => void; lit?: string[]; around?: boolean; zoomLit?: boolean; max?: number; legend?: Node; decorate?: (el: Element, a: string, b?: string) => void; onresult?: (r: DiagramResult) => void }
-export interface DiagramResult { svg?: SVGSVGElement; nodes?: number; edges?: number; error?: Error }
-const draw = diagram as (src: string, o: DiagramOptions) => HTMLElement;
+export type { DiagramResult } from './diagram.ts';
+const draw = diagram;
 /** Un diagramme Mermaid. Il se redessine quand la source ou le thème change. */
 export function Diagram({ src, ...o }: { src: string } & DiagramOptions) {
   const at = useRef<HTMLDivElement>(null);
@@ -74,11 +73,11 @@ export function Diagram({ src, ...o }: { src: string } & DiagramOptions) {
 }
 
 /** La poignée d'un panneau est posée par `drawer`, qui la pilote. */
-export function useDrawer(at: string, into: (d: Drawer | undefined) => void, o: { onchange?: () => void; onclose?: () => void } = {}) {
+export function useDrawer(at: Stage, into: (d: Drawer | undefined) => void, o: { onchange?: () => void; onclose?: () => void } = {}) {
   const el = useRef<HTMLElement>(null);
   const knob = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
-    const d = (drawer as (el: HTMLElement, o: object) => Drawer)(el.current!, { at, ...o });
+    const d = drawer(el.current!, { at, ...o });
     knob.current!.append(d.knob);
     into(d);
     return () => { into(undefined); d.knob.remove(); };
@@ -86,9 +85,9 @@ export function useDrawer(at: string, into: (d: Drawer | undefined) => void, o: 
   return { el, knob: <span style="display:contents" ref={knob} /> };
 }
 
-export type Pad = () => [number, number, number, number];
+export type { Pad };
 /** La carte partout, un panneau à côté ou en bas. `id` : la surface n'est redessinée que s'il change. `top` : commandes posées en haut. */
-export function MapScreen({ id, draw, top, panel, panelClass = '', label, at = 'aperçu' }: { id: string; draw: (pad: Pad) => Surface; top: Kids; panel: Kids; panelClass?: string; label?: string; at?: string }) {
+export function MapScreen({ id, draw, top, panel, panelClass = '', label, at = 'aperçu' }: { id: string; draw: (pad: Pad) => Surface; top: Kids; panel: Kids; panelClass?: string; label?: string; at?: Stage }) {
   const zone = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const { el, knob } = useDrawer(at, (d) => { ui.panel = d; }, { onchange: () => ui.map?.shift?.() });

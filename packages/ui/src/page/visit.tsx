@@ -5,7 +5,8 @@ import { Ico } from '../lib/icons.tsx';
 import { n } from '../lib/text.ts';
 import { D, points, R } from './data.ts';
 import { GLOSSARY } from '../lib/glossary.ts';
-import { systemOf } from './map.js';
+import { systemOf } from './map.ts';
+import type { DeltaOptions } from './delta.ts';
 import { drawDelta, repoSurface, scope, ViewSwitch } from './overview.tsx';
 import { Chip, Link, Locs, MapScreen, Page, Rich, Severity, type Pad } from './parts.tsx';
 import { showChanges, showLink, showTouch } from './sheets.tsx';
@@ -24,7 +25,7 @@ export function Visit() {
   const known = f.modules.filter((m) => systemOf.has(m));
   const v = verdictOf(f);
   const area = D && scope(f);
-  const draw = area ? (pad: Pad) => drawDelta({ pad, frame: area, onpick: (t) => showTouch(t.id), onmodule: (id) => showChanges(id), onlink: showLink }) : repoSurface({ frame: known.length ? { finding: i } : undefined });
+  const draw = area ? (pad: Pad) => drawDelta({ pad, frame: area, onpick: (t) => showTouch(t.id), onmodule: (id) => showChanges(id), onlink: showLink as DeltaOptions['onlink'] }) : repoSurface({ frame: known.length ? { finding: i } : undefined });
   const panel = (
     <>
       <div class="apercu" data-apercu="1">

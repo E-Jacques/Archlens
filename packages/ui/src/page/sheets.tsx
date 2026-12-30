@@ -3,22 +3,22 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Ico, type IconName } from '../lib/icons.tsx';
 import { capital, lastOf, n, uniq } from '../lib/text.ts';
 import { Term } from '../lib/pop.tsx';
-import { inE, KIND, outE, packagesOf, typesOf, VERB } from './classes.js';
-import { D, packages, points, projects, R, types, V, type DeltaLink, type Relation, type Touch, type TypeRow } from './data.ts';
+import { inE, KIND, outE, packagesOf, typesOf, VERB } from './classes.ts';
+import { D, packages, points, projects, R, types, V, type DeltaLink, type Relation, type Touch, type TypeEdge, type TypeRow } from './data.ts';
 import { memberKey, typeKey } from './remarks.tsx';
 import { membersOf, type Member } from './members.ts';
-import { kindLabel, linesOf, mname, touchedMods, touches, touchesFor, touchesOf } from './delta.js';
-import { last, pname, stackOf, statusOf, systemOf, systems } from './map.js';
+import { kindLabel, linesOf, mname, touchedMods, touches, touchesFor, touchesOf } from './delta.ts';
+import { last, pname, stackOf, statusOf, systemOf, systems } from './map.ts';
 import { pick, pickOnly, TouchRow } from './overview.tsx';
 import { Link, Part, Sign, SIGNS, Some, Stat, Tag, TONES, TypeChips, useDrawer, Where, type Kids } from './parts.tsx';
 import { backSheet, closeSheet, go, inClasses, openSheet, persist, repaint, saved, screen, toClasses, toRead, ui } from './state.ts';
 import { describe, outer, system, ties, type Tie } from './ties.ts';
-import { classOf, umlClasses, VERBED } from './uml.js';
+import { classOf, umlClasses, VERBED } from './uml.ts';
 
 type Point = (typeof points)[number];
-const verb = VERB as unknown as Record<string, [string, string]>;
-const verbed = VERBED as Record<string, string>;
-const kinds = KIND as Record<string, string>;
+const verb = VERB;
+const verbed = VERBED;
+const kinds = KIND;
 
 /** Le panneau de droite, ou du bas sur un téléphone. Il reste dans la page, caché quand rien n'est ouvert. */
 export function SheetPane() {
@@ -85,8 +85,8 @@ function TouchSheet({ t }: { t: Touch }) {
   const { id } = t;
   const es = D!.edges.filter((e) => e.from === id || e.to === id);
   const near = points.filter(({ f }) => touchesFor(f, true).includes(t));
-  const users = (uniq(((inE.get(id) ?? []) as string[][]).map((e) => e[0])).filter((x) => x !== id).map((x) => types.get(x)).filter(Boolean)) as TypeRow[];
-  const lines = linesOf(t) as { text: string }[];
+  const users = (uniq((inE.get(id) ?? []).map((e) => e[0])).filter((x) => x !== id).map((x) => types.get(x)).filter(Boolean)) as TypeRow[];
+  const lines = linesOf(t);
   return (
     <>
       <Header><Stat of={t.status} /><h2 class="nom">{t.name}</h2><p class="soft">{`${capital(kindLabel(t))} de `}<Link onClick={() => showChanges(t.project)}>{mname(t.project)}</Link>{t.package ? `, package ${last(t.package)}` : ''}</p>{t.from ? <p class="soft">{`Vient de ${t.from}`}</p> : null}</Header>
@@ -194,7 +194,7 @@ function SystemSheet({ s }: { s: NonNullable<ReturnType<typeof system>> }) {
 export function showType(id: string, move = false): void { const t = types.get(id); if (t) openSheet({ select: move ? id : undefined, body: () => <TypeSheet t={t} /> }, move); }
 const Members = ({ title, of, id }: { title: string; of: Member[]; id: string }) => (of.length ? <Part title={title}><ul class="membres">{of.map((m, i) => <li key={i} data-cible={memberKey(id, m.text)} class={m.status ? TONES[m.status] : undefined}>{m.status ? <Sign of={m.status} /> : null}<span class="grow"><code>{m.text}</code>{m.notes?.map((x) => <span key={x} class="soft">{x}</span>)}</span></li>)}</ul></Part> : null);
 function TypeSheet({ t }: { t: TypeRow }) {
-  const links = (es: string[][] | undefined, i: number, side: 0 | 1) => Object.entries(Object.groupBy(es ?? [], (e) => e[2])).map(([k, xs]) => <div key={`${side}${k}`} class="paquet"><span class="soft">{verb[k][side]}</span><TypeChips of={uniq(xs!.map((e) => e[i])).map((x) => types.get(x)).filter(Boolean) as TypeRow[]} max={10} /></div>);
+  const links = (es: TypeEdge[] | undefined, i: number, side: 0 | 1) => Object.entries(Object.groupBy(es ?? [], (e) => e[2])).map(([k, xs]) => <div key={`${side}${k}`} class="paquet"><span class="soft">{verb[k][side]}</span><TypeChips of={uniq(xs!.map((e) => e[i])).map((x) => types.get(x)).filter(Boolean) as TypeRow[]} max={10} /></div>);
   const home = `${t.project}::${t.package}`; const own = membersOf(t);
   const edges = (D?.edges ?? []).filter((e) => e.from === t.id || e.to === t.id);
   return (

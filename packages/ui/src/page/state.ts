@@ -2,13 +2,13 @@ import type { ComponentChildren } from 'preact';
 import type { Remark } from '@archlens/core/remarks.ts';
 import { flipTheme, store } from '../lib/actions.ts';
 import { closePop } from '../lib/pop.tsx';
-import { PHONE } from '../lib/nav.js';
+import { PHONE, type Drawer } from '../lib/nav.ts';
 import { points, R, V, type FindingRow } from './data.ts';
-import { initMermaid } from './diagram.js';
-import { LARGE } from './map.js';
+import { initMermaid } from './diagram.ts';
+import { LARGE } from './map.ts';
 
 /** Une surface dessinée (carte ou diagramme UML) et ce qu'on peut lui demander. */
-export interface Surface extends HTMLElement {
+export type Surface = (HTMLElement | SVGSVGElement) & {
   zoom(f: number): void;
   fit(): void;
   light(target?: unknown): void;
@@ -20,8 +20,7 @@ export interface Surface extends HTMLElement {
   keep?(): void;
   /** Ce qu'on peut commenter sur un dessin sans éléments HTML, en pixels de la fenêtre. */
   spots?(): { key: string; box: [number, number, number, number] }[];
-}
-export interface Drawer { knob: HTMLElement; to(stage: string): void; settle(): void; readonly stage: string; cover(): number }
+};
 /** Une fiche ouverte. `select` : élément à montrer sur la carte quand on y revient. */
 interface Sheet { body: () => ComponentChildren; select?: string; spot?: string; full?: boolean }
 

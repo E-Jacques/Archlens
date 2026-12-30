@@ -4,12 +4,12 @@ import { useState } from 'preact/hooks';
 import { Ico } from '../lib/icons.tsx';
 import { n, plain, uniq } from '../lib/text.ts';
 import { R, types, V, type SequenceRow } from './data.ts';
-import { pname } from './map.js';
+import { pname } from './map.ts';
 import { MapScreen, Part, Segmented, Sign, Some, Stat, TONES, Where, type Kids, type Pad } from './parts.tsx';
 import { sequenceSurface, stepsIn } from './sequence.ts';
 import { showProject, showType } from './sheets.tsx';
 import { go, openSheet, repaint, toClasses, ui } from './state.ts';
-import { classOf } from './uml.js';
+import { classOf } from './uml.ts';
 
 let split = false;
 

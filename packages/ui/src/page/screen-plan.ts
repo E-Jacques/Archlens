@@ -1,12 +1,11 @@
 // Où placer les blocs : la carte de tous les écrans d'une application, puis la carte d'un écran.
 import type { ScreenNodeView, ScreenView } from '@archlens/core/review/screens.ts';
+import type { Dagre } from '../lib/dagre.ts';
 import { uniq } from '../lib/text.ts';
 import { NOTE, wide, type Arrow, type Block, type Lit, type Plan, type Point, type Zone } from './board.ts';
-import { arrange } from './delta.js';
-import { pname } from './map.js';
+import { arrange } from './delta.ts';
+import { pname } from './map.ts';
 
-interface Dagre { graphlib: { Graph: new (o: object) => DGraph }; layout(g: DGraph): void }
-interface DGraph { setGraph(o: object): void; setDefaultEdgeLabel(f: () => object): void; setNode(id: string, o: object): void; setParent(id: string, to: string): void; setEdge(a: string, b: string, o?: object): void; node(id: string): { x: number; y: number }; edge(a: string, b: string): { points: { x: number; y: number }[] } }
 declare const dagre: Dagre;
 
 // ---------------------------------------------------------------- Tous les écrans
