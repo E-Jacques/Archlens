@@ -15,9 +15,9 @@ export interface GitHubFile {
 export interface Job {
   repo: string;
   /** Archive du commit à lire, et nom de sa branche. */
-  head: { gz: ReadableStream<Uint8Array>; label: string };
+  head: { archive: ReadableStream<Uint8Array>; label: string };
   /** Absent : on présente le dépôt, sans comparaison. L'archive est celle de l'ancêtre commun. */
-  base?: { gz: ReadableStream<Uint8Array>; label: string };
+  base?: { archive: ReadableStream<Uint8Array>; label: string };
   files?: GitHubFile[];
   /** Nombre de fichiers annoncé par GitHub, qui n'en détaille que 3000. */
   total?: number;
@@ -44,8 +44,8 @@ export const toChanges = (files: GitHubFile[]): RawChange[] =>
 /** Le même calcul que `archlens review`, à partir de ce que GitHub donne à lire. */
 export async function run(job: Job, onProgress?: InspectOptions['onProgress']): Promise<View> {
   const [base, head] = await Promise.all([
-    job.base && ArchiveTree.read(job.base.gz, job.repo, job.base.label),
-    ArchiveTree.read(job.head.gz, job.repo, job.head.label),
+    job.base && ArchiveTree.read(job.base.archive, job.repo, job.base.label),
+    ArchiveTree.read(job.head.archive, job.repo, job.head.label),
   ]);
 
   const warnings: string[] = [];

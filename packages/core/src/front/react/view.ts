@@ -16,21 +16,21 @@ const GESTURE: Record<string, string> = { submit: 'Valider le formulaire', scrol
 export const reactView: ViewAdapter = {
   entering: /^useEffect$/,
   read(view: TypeDecl, cx: Ctx): View {
-    const ui = view.ui;
+    const ui = view.markup;
 
-    if (!ui) return { acts: [], shows: [], children: [] };
+    if (!ui) return { actions: [], shows: [], children: [] };
     const at = (line: number) => ({ file: view.file, line });
 
     const find = (name: string) => {
-      const t = cx.ix.resolve(name, view.file);
+      const t = cx.index.resolve(name, view.file);
 
-      return t?.ui ? t : undefined;
+      return t?.markup ? t : undefined;
     };
 
     return {
       children: [...new Set(ui.children.map(find).filter((t) => t !== undefined))],
       shows: ui.shows.map((s) => ({ code: s.code, at: at(s.line) })),
-      acts: ui.acts.map((a): Act => {
+      actions: ui.actions.map((a): Act => {
         const from = a.child ? find(a.child) : undefined;
         const part = a.child ? words(a.child) : '';
 
@@ -46,7 +46,7 @@ export const reactView: ViewAdapter = {
           ...(a.to ? { to: a.to } : {}),
           ...(a.event === 'lien' ? { link: a.code || 'lien' } : {}),
           ...(a.does ? { does: a.does } : {}),
-          ...(from ? { from, emits: a.prop, given: a.given } : {}),
+          ...(from ? { from, emits: a.property, given: a.given } : {}),
         };
       }),
     };

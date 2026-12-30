@@ -25,7 +25,7 @@ const CONTROL_BLOCK =
 export interface Tag {
   tag: string;
   attrs: [string, string][];
-  kids: Piece[];
+  children: Piece[];
   line: number;
 }
 export interface Text {
@@ -34,8 +34,8 @@ export interface Text {
 }
 export interface Block {
   block: string;
-  expr: string;
-  kids: Piece[];
+  expression: string;
+  children: Piece[];
   line: number;
 }
 export type Piece = Tag | Text | Block;
@@ -69,27 +69,27 @@ export function parseTemplate(s: string): Piece[] {
 }
 
 class TemplateParser {
-  private readonly s: string;
+  private readonly source: string;
   private readonly root: Piece[] = [];
-  private readonly stack: { kids: Piece[]; tag?: string }[];
-  private i = 0;
+  private readonly stack: { children: Piece[]; tag?: string }[];
+  private position = 0;
   private line = 1;
   private text = '';
   private from = 1;
 
   constructor(s: string) {
-    this.s = s;
-    this.stack = [{ kids: this.root }];
+    this.source = s;
+    this.stack = [{ children: this.root }];
   }
 
   run(): Piece[] {
-    while (this.i < this.s.length) {
-      const next = this.s[this.i];
+    while (this.position < this.source.length) {
+      const next = this.source[this.position];
 
-      if (this.s.startsWith('<!--', this.i)) this.skipComment();
-      else if (this.s.startsWith('{{', this.i)) this.readInterpolation();
-      else if (this.s.startsWith('</', this.i)) this.closeTag();
-      else if (next === '<' && LETTER.test(this.s[this.i + 1] ?? '')) this.readTag();
+      if (this.source.startsWith('<!--', this.position)) this.skipComment();
+      else if (this.source.startsWith('{{', this.position)) this.readInterpolation();
+      else if (this.source.startsWith('</', this.position)) this.closeTag();
+      else if (next === '<' && LETTER.test(this.source[this.position + 1] ?? '')) this.readTag();
       else if (next === '@' && this.readControl()) continue;
       else if (next === '}' && this.stack.length > 1 && !this.stack.at(-1)!.tag) this.closeBlock();
       else this.addText(next);
@@ -101,46 +101,49 @@ class TemplateParser {
   }
 
   private skipComment(): void {
-    const e = this.s.indexOf('-->', this.i);
+    const e = this.source.indexOf('-->', this.position);
 
-    this.go(e < 0 ? this.s.length : e + COMMENT_END.length);
+    this.go(e < 0 ? this.source.length : e + COMMENT_END.length);
   }
 
   private readInterpolation(): void {
-    const e = this.s.indexOf('}}', this.i);
-    const to = e < 0 ? this.s.length : e + 2;
+    const e = this.source.indexOf('}}', this.position);
+    const to = e < 0 ? this.source.length : e + 2;
 
     if (!this.text.trim()) this.from = this.line;
-    this.text += this.s.slice(this.i, to);
+    this.text += this.source.slice(this.position, to);
     this.go(to);
   }
 
   private closeTag(): void {
     this.flush();
-    const e = this.s.indexOf('>', this.i);
-    const name = this.s.slice(this.i + 2, e).trim();
+    const e = this.source.indexOf('>', this.position);
+    const name = this.source.slice(this.position + 2, e).trim();
     const k = this.stack.findLastIndex((x) => x.tag === name);
 
     if (k > 0) this.stack.length = k;
-    this.go(e < 0 ? this.s.length : e + 1);
+    this.go(e < 0 ? this.source.length : e + 1);
   }
 
   private closeBlock(): void {
     this.flush();
     this.stack.pop();
-    this.go(this.i + 1);
+    this.go(this.position + 1);
   }
 
   private addText(c: string): void {
     if (!this.text.trim()) this.from = this.line;
     this.text += c;
-    this.go(this.i + 1);
+    this.go(this.position + 1);
   }
 
   /** `@let x = …;` ou `@if (…) {` : vrai si l'un des deux a été lu. */
   private readControl(): boolean {
-    const declaration = LET_DECLARATION.exec(this.s.slice(this.i, this.i + LONG_WINDOW));
-    const block = declaration ? null : CONTROL_BLOCK.exec(this.s.slice(this.i, this.i + BLOCK_WINDOW));
+    const declaration = LET_DECLARATION.exec(this.source.slice(this.position, this.position + LONG_WINDOW));
+
+    const block = declaration
+      ? null
+      : CONTROL_BLOCK.exec(this.source.slice(this.position, this.position + BLOCK_WINDOW));
 
     if (declaration) this.readLet(declaration);
     else if (block) this.openBlock(block);
@@ -151,10 +154,10 @@ class TemplateParser {
   private readLet(m: RegExpExecArray): void {
     this.flush();
     const at = this.line;
-    let e = this.i + m[0].length;
+    let e = this.position + m[0].length;
 
-    for (let d = 0, q = ''; e < this.s.length; e++) {
-      const c = this.s[e];
+    for (let d = 0, q = ''; e < this.source.length; e++) {
+      const c = this.source[e];
 
       if (q) {
         if (c === q) q = '';
@@ -166,8 +169,8 @@ class TemplateParser {
 
     this.put({
       block: 'let',
-      expr: `${m[2]}=${this.s.slice(this.i + m[0].length, e).trim()}`,
-      kids: [],
+      expression: `${m[2]}=${this.source.slice(this.position + m[0].length, e).trim()}`,
+      children: [],
       line: at,
     });
 
@@ -177,13 +180,13 @@ class TemplateParser {
   private openBlock(b: RegExpExecArray): void {
     this.flush();
     const at = this.line;
-    let e = this.i + b[0].length;
+    let e = this.position + b[0].length;
     let expr = '';
 
-    if (this.s[e] === '(') {
-      const to = closing(this.s, e);
+    if (this.source[e] === '(') {
+      const to = closing(this.source, e);
 
-      expr = this.s
+      expr = this.source
         .slice(e + 1, to - 1)
         .replace(BLANKS, ' ')
         .trim();
@@ -191,73 +194,73 @@ class TemplateParser {
       e = to;
     }
 
-    const open = this.s.indexOf('{', e);
-    const block: Block = { block: b[1], expr, kids: [], line: at };
+    const open = this.source.indexOf('{', e);
+    const block: Block = { block: b[1], expression: expr, children: [], line: at };
 
     this.put(block);
-    this.go(open < 0 ? this.s.length : open + 1);
-    this.stack.push({ kids: block.kids });
+    this.go(open < 0 ? this.source.length : open + 1);
+    this.stack.push({ children: block.children });
   }
 
   private readTag(): void {
     this.flush();
     const at = this.line;
-    const name = TAG_NAME.exec(this.s.slice(this.i + 1, this.i + TAG_WINDOW))![0];
+    const name = TAG_NAME.exec(this.source.slice(this.position + 1, this.position + TAG_WINDOW))![0];
 
-    this.go(this.i + 1 + name.length);
+    this.go(this.position + 1 + name.length);
     const { attrs, own } = this.readAttributes();
 
-    this.go(this.i + 1);
-    const t: Tag = { tag: name, attrs, kids: [], line: at };
+    this.go(this.position + 1);
+    const t: Tag = { tag: name, attrs, children: [], line: at };
 
     this.put(t);
 
     if (RAW_TEXT_TAG.test(name) && !own) {
-      const e = this.s.indexOf(`</${name}`, this.i);
+      const e = this.source.indexOf(`</${name}`, this.position);
 
-      this.go(e < 0 ? this.s.length : this.s.indexOf('>', e) + 1);
+      this.go(e < 0 ? this.source.length : this.source.indexOf('>', e) + 1);
 
       return;
     }
 
-    if (!own && !VOID.test(name)) this.stack.push({ kids: t.kids, tag: name });
+    if (!own && !VOID.test(name)) this.stack.push({ children: t.children, tag: name });
   }
 
   private readAttributes() {
     const attrs: [string, string][] = [];
     let own = false;
 
-    while (this.i < this.s.length && this.s[this.i] !== '>') {
-      if (this.s[this.i] === '/' && this.s[this.i + 1] === '>') {
+    while (this.position < this.source.length && this.source[this.position] !== '>') {
+      if (this.source[this.position] === '/' && this.source[this.position + 1] === '>') {
         own = true;
-        this.go(this.i + 1);
+        this.go(this.position + 1);
         break;
       }
 
-      const m = ATTRIBUTE_NAME.exec(this.s.slice(this.i, this.i + LONG_WINDOW));
+      const m = ATTRIBUTE_NAME.exec(this.source.slice(this.position, this.position + LONG_WINDOW));
 
       if (!m) {
-        this.go(this.i + 1);
+        this.go(this.position + 1);
         continue;
       }
 
-      this.go(this.i + m[0].length);
-      const eq = ATTRIBUTE_EQUALS.exec(this.s.slice(this.i, this.i + EQUALS_WINDOW));
+      this.go(this.position + m[0].length);
+      const eq = ATTRIBUTE_EQUALS.exec(this.source.slice(this.position, this.position + EQUALS_WINDOW));
       let v = '';
 
       if (eq) {
-        this.go(this.i + eq[0].length);
-        const q = this.s[this.i];
+        this.go(this.position + eq[0].length);
+        const q = this.source[this.position];
 
         if (q === '"' || q === "'") {
-          const e = this.s.indexOf(q, this.i + 1);
-          const to = e < 0 ? this.s.length : e;
+          const e = this.source.indexOf(q, this.position + 1);
+          const to = e < 0 ? this.source.length : e;
 
-          v = this.s.slice(this.i + 1, to);
+          v = this.source.slice(this.position + 1, to);
           this.go(to + 1);
         } else {
-          v = BARE_VALUE.exec(this.s.slice(this.i, this.i + LONG_WINDOW))![0];
-          this.go(this.i + Math.max(1, v.length));
+          v = BARE_VALUE.exec(this.source.slice(this.position, this.position + LONG_WINDOW))![0];
+          this.go(this.position + Math.max(1, v.length));
         }
       }
 
@@ -268,11 +271,11 @@ class TemplateParser {
   }
 
   private put(p: Piece): number {
-    return this.stack.at(-1)!.kids.push(p);
+    return this.stack.at(-1)!.children.push(p);
   }
 
   private go(to: number): void {
-    for (; this.i < to; this.i++) if (this.s[this.i] === '\n') this.line++;
+    for (; this.position < to; this.position++) if (this.source[this.position] === '\n') this.line++;
   }
 
   private flush(): void {

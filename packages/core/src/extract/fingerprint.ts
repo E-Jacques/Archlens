@@ -109,7 +109,7 @@ export function fingerprint(f: FileFacts, source: string, root: N): void {
   for (const u of units)
     for (const c of u.calls)
       if (ROUTE_METHOD.test(c.name))
-        for (const a of c.args.flatMap((x) => [x, ...Object.values(x.props ?? {})]))
+        for (const a of c.argumentList.flatMap((x) => [x, ...Object.values(x.properties ?? {})]))
           if (INLINE_FUNCTION.test(a.text)) a.code = hash(squeeze(bare.slice(a.start, a.end)));
   const own = (ms: Fn[]) => ms.filter((m) => m.name !== '<init>');
   const methods = own([...f.types.flatMap((t) => t.methods), ...f.impls.flatMap((i) => i.methods)]);

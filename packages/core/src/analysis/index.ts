@@ -58,14 +58,14 @@ interface RefStaticInput {
   file: FileFacts;
   last: string;
   root: string;
-  imp: Import | undefined;
+  imported: Import | undefined;
 }
 
 /** Texte trouvé, et l'endroit d'où il se lit. */
 interface Found {
-  s: Str;
+  text: Str;
   file: FileFacts;
-  fn?: Fn;
+  callable?: Fn;
   type?: TypeDecl;
   takes?: string[];
 }
@@ -77,7 +77,7 @@ export class Index {
   readonly types: TypeDecl[] = [];
   readonly byId = new Map<string, TypeDecl>();
   readonly projects: Project[];
-  readonly ws: Workspace;
+  readonly workspace: Workspace;
   readonly #byName = new Map<string, TypeDecl[]>();
   readonly #cache = new Map<string, TypeDecl | undefined>();
   readonly #supers = new Map<string, TypeDecl[]>();
@@ -90,7 +90,7 @@ export class Index {
 
   constructor(files: FileFacts[], ws: Workspace) {
     this.files = files;
-    this.ws = ws;
+    this.workspace = ws;
     this.projects = ws.projects;
     this.byPath = new Map(files.map((f) => [f.path, f]));
     for (const d of ws.declared as DeclaredRef[])
@@ -136,14 +136,14 @@ export class Index {
 
         for (const m of im.methods) {
           // Self désigne le type implémenté.
-          if (m.ret) m.ret = m.ret.replace(SELF_TYPE, t.name);
+          if (m.returnType) m.returnType = m.returnType.replace(SELF_TYPE, t.name);
 
           for (const c of m.calls) {
             if (c.isNew && c.name === 'Self') c.name = t.name;
-            if (c.recv === 'Self') c.recv = t.name;
+            if (c.receiver === 'Self') c.receiver = t.name;
           }
 
-          for (const p of m.params) p.type = p.type.replace(SELF_TYPE, t.name);
+          for (const p of m.parameters) p.type = p.type.replace(SELF_TYPE, t.name);
         }
 
         t.methods.push(...im.methods);
@@ -162,13 +162,13 @@ export class Index {
   /** Fichier où une méthode est écrite. */
   homeOf = (t: TypeDecl, fn: Fn): FileFacts => this.#home.get(fn) ?? this.byPath.get(t.file)!;
   supers = (t: TypeDecl): TypeDecl[] => this.#supers.get(t.id) ?? [];
-  subs = (t: TypeDecl): TypeDecl[] => this.#subs.get(t.id) ?? [];
+  subtypesOf = (t: TypeDecl): TypeDecl[] => this.#subs.get(t.id) ?? [];
 
   allSubs(t: TypeDecl): TypeDecl[] {
     const seen = new Set<TypeDecl>();
 
     const walk = (x: TypeDecl) =>
-      this.subs(x).forEach((s) => {
+      this.subtypesOf(x).forEach((s) => {
         if (!seen.has(s) && s !== t) {
           seen.add(s);
           walk(s);
@@ -290,7 +290,7 @@ export class Index {
   private lookupJava(named: TypeDecl[], f: FileFacts, imp: Import | undefined): TypeDecl | undefined {
     const inPkg = (pkg: string) =>
       this.#nearest(
-        named.filter((t) => this.byPath.get(t.file)!.pkg === pkg),
+        named.filter((t) => this.byPath.get(t.file)!.packageName === pkg),
         f.project,
       );
 
@@ -302,15 +302,15 @@ export class Index {
         real.filter(
           (t) =>
             t.lang === 'java' &&
-            (this.byPath.get(t.file)!.pkg === imp.source ||
-              imp.source.startsWith(`${this.byPath.get(t.file)!.pkg}.`)),
+            (this.byPath.get(t.file)!.packageName === imp.source ||
+              imp.source.startsWith(`${this.byPath.get(t.file)!.packageName}.`)),
         ),
         f.project,
       );
     }
 
-    if (f.pkg !== undefined) {
-      const same = inPkg(f.pkg);
+    if (f.packageName !== undefined) {
+      const same = inPkg(f.packageName);
 
       if (same) return same;
     }
@@ -397,9 +397,9 @@ export class Index {
   resolveTsImport(source: string, from: string): { file?: FileFacts; project: string } | undefined {
     if (source.startsWith('.')) return this.#probe(P.join(P.dirname(from), source));
 
-    const scopes = this.ws.tsPaths
-      .filter((t: TsPaths) => t.dir === '.' || from.startsWith(t.dir + '/'))
-      .sort((a, b) => b.dir.length - a.dir.length);
+    const scopes = this.workspace.tsPaths
+      .filter((t: TsPaths) => t.folder === '.' || from.startsWith(t.folder + '/'))
+      .sort((a, b) => b.folder.length - a.folder.length);
 
     for (const s of scopes)
       for (const [pat, targets] of Object.entries(s.paths)) {
@@ -445,28 +445,28 @@ export class Index {
   }
 
   /** Évalue une chaîne : constantes, variables locales, `${spring}`, défauts de variables d'environnement. */
-  str(s: Str | undefined, file: FileFacts, fn?: Fn, type?: TypeDecl, depth = 0): Resolved {
+  evaluate(s: Str | undefined, file: FileFacts, fn?: Fn, type?: TypeDecl, depth = 0): Resolved {
     const out: Resolved = { value: '', hints: [], lead: [], complete: !!s };
 
     for (const part of s ?? []) {
       let r: Resolved | undefined;
 
-      if ('lit' in part) r = this.#placeholders(part.lit, file.project, depth);
+      if ('literal' in part) r = this.#placeholders(part.literal, file.project, depth);
       else if (depth < MAX_REEXPORT_DEPTH) {
-        const last = part.ref.replace(CALL_PARENTHESES, '').split(MEMBER_SEPARATOR).pop()!;
-        const found = this.#ref(part.ref, file, fn, type);
+        const last = part.reference.replace(CALL_PARENTHESES, '').split(MEMBER_SEPARATOR).pop()!;
+        const found = this.#ref(part.reference, file, fn, type);
 
         // `this.path(id, '/login')` : les paramètres prennent la valeur donnée.
         const s = found?.takes
-          ? found.s.flatMap((x): Str => {
-              const i = 'ref' in x ? found!.takes!.indexOf(x.ref) : -1;
+          ? found.text.flatMap((x): Str => {
+              const i = 'reference' in x ? found!.takes!.indexOf(x.reference) : -1;
 
-              return i < 0 ? [x] : (part.args?.[i] ?? []);
+              return i < 0 ? [x] : (part.argumentList?.[i] ?? []);
             })
-          : found?.s;
+          : found?.text;
 
-        if (found) r = this.str(s, found.file, found.fn, found.type, depth + 1);
-        else if (part.dflt) r = this.str(part.dflt, file, fn, type, depth + 1);
+        if (found) r = this.evaluate(s, found.file, found.callable, found.type, depth + 1);
+        else if (part.fallback) r = this.evaluate(part.fallback, file, fn, type, depth + 1);
         const hint = last.replace(PRIVATE_MARK, '');
 
         if (r) r = { ...r, hints: [...r.hints, hint], lead: [...(r.lead ?? r.hints), hint] };
@@ -518,10 +518,10 @@ export class Index {
       if (hit)
         return (
           hit.x.gives && {
-            s: hit.x.gives,
-            file: hit.f,
+            text: hit.x.gives,
+            file: hit.file,
             type: own ? type : undefined,
-            takes: hit.x.params.map((p) => p.name),
+            takes: hit.x.parameters.map((p) => p.name),
           }
         );
     }
@@ -529,26 +529,27 @@ export class Index {
     const parts = ref.replace(SELF_PREFIX, '').split(MEMBER_SEPARATOR);
     const last = parts[parts.length - 1];
 
-    const local = parts.length === 1 ? fn?.locals[last]?.str : undefined;
+    const local = parts.length === 1 ? fn?.locals[last]?.string : undefined;
 
     // `let x = f(x)` : une locale qui se référence elle-même bouclerait.
-    if (local && !local.some((p) => 'ref' in p && p.ref === last)) return { s: local, file, fn, type };
+    if (local && !local.some((p) => 'reference' in p && p.reference === last))
+      return { text: local, file, callable: fn, type };
 
     const field = type?.fields.find((x) => x.name === last);
 
     if (field && (parts.length === 1 || parts.length !== ref.split(MEMBER_SEPARATOR).length)) {
-      if (field.value) return { s: field.value, file, type };
+      if (field.value) return { text: field.value, file, type };
       const v = field.annotations.find((a) => a.name === 'Value' || a.name === 'ConfigProperty');
-      const arg = v?.props.value ?? v?.props.name;
+      const arg = v?.properties.value ?? v?.properties.name;
 
-      if (arg?.str)
+      if (arg?.string)
         return v!.name === 'Value'
-          ? { s: arg.str, file }
-          : { s: [{ lit: `\${${(arg.str[0] as any).lit}}` }], file };
+          ? { text: arg.string, file }
+          : { text: [{ literal: `\${${(arg.string[0] as any).literal}}` }], file };
 
       const injected = this.injectedValue(type!, last);
 
-      if (injected) return { s: injected, file };
+      if (injected) return { text: injected, file };
     }
 
     return this.refElsewhere(parts, file, ref, last);
@@ -558,8 +559,8 @@ export class Index {
   private injectedValue(type: TypeDecl, field: string): Str | undefined {
     for (const c of type.methods.filter((m) => m.kind === 'constructor')) {
       const a = c.assigns.find((x) => x.field === field);
-      const p = a && c.params.find((x) => x.name === a.value);
-      const pv = p?.annotations.find((x) => x.name === 'Value')?.props.value?.str;
+      const p = a && c.parameters.find((x) => x.name === a.value);
+      const pv = p?.annotations.find((x) => x.name === 'Value')?.properties.value?.string;
 
       if (pv) return pv;
     }
@@ -573,12 +574,12 @@ export class Index {
     const far = m || ref.includes('.') ? undefined : file.imports.find((i) => i.local === ref);
     const seen = new Set<string>();
 
-    const find = (f: FileFacts | undefined, name: string): { f: FileFacts; x: Fn } | undefined => {
+    const find = (f: FileFacts | undefined, name: string): { file: FileFacts; x: Fn } | undefined => {
       if (!f || seen.has(f.path)) return undefined;
       seen.add(f.path);
       const x = f.functions.find((y) => y.name === name);
 
-      if (x) return { f, x };
+      if (x) return { file: f, x };
 
       for (const r of f.reexports)
         if (r.source && (r.local === name || r.local === '*')) {
@@ -596,7 +597,7 @@ export class Index {
         ? undefined
         : find(file, ref);
 
-    const hit = own ? { f: file, x: own } : out;
+    const hit = own ? { file: file, x: own } : out;
 
     return { hit, own };
   }
@@ -605,7 +606,8 @@ export class Index {
     const qualified = parts.slice(-2).join('.');
     const own = file.constants[ref] ?? file.constants[qualified] ?? file.constants[last];
 
-    if (own && !(own.length === 1 && 'ref' in own[0] && own[0].ref === ref)) return { s: own, file };
+    if (own && !(own.length === 1 && 'reference' in own[0] && own[0].reference === ref))
+      return { text: own, file };
     // Constante d'un autre fichier : via l'import, sinon via le type qui la qualifie.
     const root = parts[0];
     const imp = file.imports.find((i) => i.local === root);
@@ -613,12 +615,12 @@ export class Index {
     if (imp && file.lang === 'typescript') {
       const seen = new Set<string>();
 
-      const find = (f: FileFacts | undefined): { s: Str; file: FileFacts } | undefined => {
+      const find = (f: FileFacts | undefined): { text: Str; file: FileFacts } | undefined => {
         if (!f || seen.has(f.path)) return undefined;
         seen.add(f.path);
         const s = f.constants[ref] ?? f.constants[qualified] ?? f.constants[imp.name] ?? f.constants[last];
 
-        if (s) return { s, file: f };
+        if (s) return { text: s, file: f };
 
         for (const r of f.reexports)
           if (r.source) {
@@ -633,14 +635,14 @@ export class Index {
       return find(this.resolveTsImport(imp.source, file.path)?.file);
     }
 
-    return this.refStatic({ parts, file, last, root, imp });
+    return this.refStatic({ parts, file, last, root, imported: imp });
   }
 
-  private refStatic({ parts, file, last, root, imp }: RefStaticInput): Found | undefined {
+  private refStatic({ parts, file, last, root, imported: imp }: RefStaticInput): Found | undefined {
     const owner = parts.length > 1 ? this.resolve(parts[parts.length - 2], file.path) : undefined;
     const ownerFile = owner && this.byPath.get(owner.file)!;
 
-    if (ownerFile?.constants[last]) return { s: ownerFile.constants[last], file: ownerFile, type: owner };
+    if (ownerFile?.constants[last]) return { text: ownerFile.constants[last], file: ownerFile, type: owner };
     const staticImp = file.imports.find((i) => i.local === last);
 
     if (file.lang === 'java' && staticImp) {
@@ -648,7 +650,7 @@ export class Index {
       const t = (this.#byName.get(cls) ?? []).find((x) => x.lang === 'java');
       const tf = t && this.byPath.get(t.file)!;
 
-      if (tf?.constants[last]) return { s: tf.constants[last], file: tf };
+      if (tf?.constants[last]) return { text: tf.constants[last], file: tf };
     }
 
     if (file.lang === 'rust' && CONSTANT_NAME.test(last)) {
@@ -663,21 +665,21 @@ export class Index {
             this.projects.find((p) => p.id === f.project)!.name.replace(DASHES, '_') === crate),
       );
 
-      if (c.length === 1) return { s: c[0].constants[last], file: c[0] };
+      if (c.length === 1) return { text: c[0].constants[last], file: c[0] };
     }
 
     return undefined;
   }
 
   /** Toutes les unités de code, avec leur type porteur. */
-  *units(): Generator<{ file: FileFacts; fn: Fn; type?: TypeDecl }> {
+  *units(): Generator<{ file: FileFacts; callable: Fn; type?: TypeDecl }> {
     for (const file of this.files) {
-      yield { file, fn: file.top };
-      for (const fn of file.functions) yield { file, fn };
+      yield { file, callable: file.top };
+      for (const fn of file.functions) yield { file, callable: fn };
     }
 
     for (const type of this.types)
-      for (const fn of type.methods) yield { file: this.homeOf(type, fn), fn, type };
+      for (const fn of type.methods) yield { file: this.homeOf(type, fn), callable: fn, type };
   }
 
   /** Types internes instanciés par une fonction, avec la ligne. */
@@ -688,8 +690,13 @@ export class Index {
       let n: string | undefined;
 
       if (c.isNew) n = c.name;
-      else if (c.recv && TYPE_PATH.test(c.recv) && file.endsWith('.rs') && CONSTRUCTOR_NAME.test(c.name))
-        n = c.recv;
+      else if (
+        c.receiver &&
+        TYPE_PATH.test(c.receiver) &&
+        file.endsWith('.rs') &&
+        CONSTRUCTOR_NAME.test(c.name)
+      )
+        n = c.receiver;
       const t = n && this.resolve(head(n), file);
 
       if (t) out.push({ type: t, line: c.line });
@@ -723,9 +730,9 @@ export class Index {
 
       for (const m of t.methods) {
         for (const c of this.creates(m, t.file)) add(t, c.type, 'creates');
-        for (const x of [m.ret, ...m.params.map((p) => p.type)])
+        for (const x of [m.returnType, ...m.parameters.map((p) => p.type)])
           for (const i of idents(x)) add(t, r(i), 'uses');
-        for (const i of m.refs) add(t, r(i), 'uses');
+        for (const i of m.references) add(t, r(i), 'uses');
       }
     }
 
@@ -760,7 +767,7 @@ const GLUE = /^(src|lib|main|java|app|index|mod)$/;
 export function moduleName(f: FileFacts, project: Project, lib = false): string {
   const rel = project.id === '.' ? f.path : f.path.slice(project.id.length + 1);
 
-  if (f.lang === 'java') return f.pkg || '(défaut)';
+  if (f.lang === 'java') return f.packageName || '(défaut)';
 
   if (f.lang === 'rust') {
     const p = rel.replace(SRC_PREFIX, '').replace(RUST_EXTENSION, '').replace(MOD_FILE, '');

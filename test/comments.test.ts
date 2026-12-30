@@ -21,5 +21,5 @@ export class A { run(/* ici */ a: string, /** là */ b?: number): void {} }`,
   assert.equal(of('Options').fields.length, 1);
   assert.ok(!JSON.stringify(s.types).includes('/*'), 'aucun commentaire dans les types');
   assert.ok(JSON.stringify(of('Options')).includes('http://a/b'), 'une adresse n’est pas un commentaire');
-  assert.equal(of('A').methods[0].params.length, 2);
+  assert.equal(of('A').methods[0].parameters.length, 2);
 });

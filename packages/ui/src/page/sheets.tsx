@@ -126,13 +126,13 @@ function SheetTop({ knob }: { knob: VNode }) {
 
 // ---------------------------------------------------------------- Lignes
 interface TieRowProps {
-  t: Tie;
+  tie: Tie;
   side: 'from' | 'to';
   act: (id: string) => void;
   via?: 'from' | 'to';
 }
 
-function TieRow({ t, side, act, via }: TieRowProps) {
+function TieRow({ tie: t, side, act, via }: TieRowProps) {
   return (
     <button class={`lien${t.alert ? ' pb' : ''}`} onClick={() => act(t[side])}>
       <b>{pname(t[side])}</b>
@@ -167,7 +167,7 @@ export const TieList = ({
   <div class="liens">
     {of.length ? (
       <Some of={of} max={max}>
-        {(t, i) => <TieRow key={i} t={t} side={side} act={act} via={via} />}
+        {(t, i) => <TieRow key={i} tie={t} side={side} act={act} via={via} />}
       </Some>
     ) : (
       <p class="soft">{none}</p>
@@ -175,7 +175,7 @@ export const TieList = ({
   </div>
 );
 
-const PointRow = ({ p }: { p: Point }) => (
+const PointRow = ({ entry: p }: { entry: Point }) => (
   <button class="lien pb" onClick={() => go('revue', String(points.indexOf(p) + 1))}>
     <span class="mal">
       <Ico name={p.f.severity as IconName} size={18} />
@@ -188,7 +188,7 @@ const Alerts = ({ of }: { of: Point[] }) =>
   of.length ? (
     <Part title="À examiner">
       {of.slice(0, MOST.patterns).map((p) => (
-        <PointRow key={p.i} p={p} />
+        <PointRow key={p.i} entry={p} />
       ))}
     </Part>
   ) : null;
@@ -268,7 +268,7 @@ function OnGitHub({ path }: { path: string }) {
   ) : null;
 }
 
-const LinkRow = ({ l, out }: { l: DeltaLink; out?: boolean }) => (
+const LinkRow = ({ link: l, out }: { link: DeltaLink; out?: boolean }) => (
   <button class={`lien ${TONES[l.status]}`} onClick={() => showLink(l)}>
     <Sign of={l.status} />
     <b>{mname(l[out ? 'to' : 'from'])}</b>
@@ -286,10 +286,10 @@ const Header = ({ children }: { children: Kids }) => <header>{children}</header>
 
 // ---------------------------------------------------------------- Changements
 export function showTouch(id: string, move = false): void {
-  if (touches.has(id)) openSheet({ select: id, body: () => <TouchSheet t={touches.get(id)!} /> }, move);
+  if (touches.has(id)) openSheet({ select: id, body: () => <TouchSheet touch={touches.get(id)!} /> }, move);
 }
 
-function TouchSheet({ t }: { t: Touch }) {
+function TouchSheet({ touch: t }: { touch: Touch }) {
   const { id } = t;
   const es = D!.edges.filter((e) => e.from === id || e.to === id);
   const near = points.filter(({ f }) => touchesFor(f, true).includes(t));
@@ -303,11 +303,11 @@ function TouchSheet({ t }: { t: Touch }) {
 
   return (
     <>
-      <TouchHead t={t} />
+      <TouchHead touch={t} />
       {t.alert ? <p class="encadre-mal">{t.alert}</p> : null}
       <Alerts of={near} />
-      <TouchParts t={t} lines={lines} />
-      <TouchLinks es={es} id={id} />
+      <TouchParts touch={t} lines={lines} />
+      <TouchLinks edges={es} id={id} />
       {users.length ? (
         <Part title={`Qui s’en sert (${users.length})`}>
           <TypeChips of={users} max={10} />
@@ -320,12 +320,12 @@ function TouchSheet({ t }: { t: Touch }) {
       <div class="locs">
         <Where at={t} />
       </div>
-      <TouchActions id={id} t={t} />
+      <TouchActions id={id} touch={t} />
     </>
   );
 }
 
-function TouchHead({ t }: { t: Touch }) {
+function TouchHead({ touch: t }: { touch: Touch }) {
   return (
     <Header>
       <Stat of={t.status} />
@@ -340,7 +340,7 @@ function TouchHead({ t }: { t: Touch }) {
   );
 }
 
-function TouchParts({ t, lines }: { t: Touch; lines: TouchPart[] }) {
+function TouchParts({ touch: t, lines }: { touch: Touch; lines: TouchPart[] }) {
   return t.parts.length ? (
     <Part title="Ce qui change">
       <ul class="parts">
@@ -365,10 +365,10 @@ function TouchParts({ t, lines }: { t: Touch; lines: TouchPart[] }) {
 }
 
 function TouchLinks({
-  es,
+  edges: es,
   id,
 }: {
-  es: { from: string; to: string; kind: string; status: Status }[];
+  edges: { from: string; to: string; kind: string; status: Status }[];
   id: string;
 }) {
   return es.length ? (
@@ -395,7 +395,7 @@ function TouchLinks({
   ) : null;
 }
 
-function TouchActions({ id, t }: { id: string; t: Touch }) {
+function TouchActions({ id, touch: t }: { id: string; touch: Touch }) {
   return (
     <div class="puces">
       {classOf.has(id) && !(inClasses() && screen() === 'synthese') ? (
@@ -436,9 +436,9 @@ function ChangesSheet({ id }: { id: string }) {
         </p>
       </Header>
       <Alerts of={about([id])} />
-      <ModuleChanges xs={xs} />
+      <ModuleChanges touches={xs} />
       <LinksOut outs={outs} />
-      <LinksIn ins={ins} />
+      <LinksIn incoming={ins} />
       {umlClasses(id).length && !(inClasses() && ui.umlOf === id) ? (
         <button class="btn" onClick={() => toClasses(id)}>
           <Ico name="classes" />
@@ -454,12 +454,12 @@ function ChangesSheet({ id }: { id: string }) {
   );
 }
 
-function ModuleChanges({ xs }: { xs: Touch[] }) {
+function ModuleChanges({ touches: xs }: { touches: Touch[] }) {
   return xs.length ? (
     <Part title="Ce qui change">
       <div>
         {xs.map((t) => (
-          <TouchRow key={t.id} t={t} />
+          <TouchRow key={t.id} touch={t} />
         ))}
       </div>
     </Part>
@@ -471,19 +471,19 @@ function LinksOut({ outs }: { outs: TouchedLink[] }) {
     <Part title="Vers d’autres modules">
       <div class="liens">
         {outs.map((l, i) => (
-          <LinkRow key={i} l={l} out />
+          <LinkRow key={i} link={l} out />
         ))}
       </div>
     </Part>
   ) : null;
 }
 
-function LinksIn({ ins }: { ins: TouchedLink[] }) {
+function LinksIn({ incoming: ins }: { incoming: TouchedLink[] }) {
   return ins.length ? (
     <Part title="Depuis d’autres modules">
       <div class="liens">
         {ins.map((l, i) => (
-          <LinkRow key={i} l={l} />
+          <LinkRow key={i} link={l} />
         ))}
       </div>
     </Part>
@@ -502,7 +502,7 @@ const WERE: Record<string, string> = {
 export function showRelation(r: Relation): void {
   const [a, b] = [classOf.get(r.from)!, classOf.get(r.to)!];
 
-  const One = ({ c }: { c: typeof a }) => (
+  const One = ({ classNode: c }: { classNode: typeof a }) => (
     <button
       class="puce"
       onClick={() => {
@@ -528,8 +528,8 @@ export function showRelation(r: Relation): void {
           <p class="soft">{`Elle relie deux modules : ${mname(a.project)} et ${mname(b.project)}.`}</p>
         ) : null}
         <div class="puces">
-          <One c={a} />
-          <One c={b} />
+          <One classNode={a} />
+          <One classNode={b} />
         </div>
       </>
     ),
@@ -629,8 +629,8 @@ function ProjectSheet({ id }: { id: string }) {
         />
       </Part>
       <Files ids={[id]} />
-      <ProjectClasses pk={pk} id={id} />
-      <ProjectPatterns pats={pats} />
+      <ProjectClasses packages={pk} id={id} />
+      <ProjectPatterns patterns={pats} />
     </>
   );
 }
@@ -649,10 +649,10 @@ function ProjectUses({ id }: { id: string }) {
 }
 
 function ProjectClasses({
-  pk,
+  packages: pk,
   id,
 }: {
-  pk: {
+  packages: {
     diagram: string | undefined;
     id: string;
     project: string;
@@ -685,7 +685,7 @@ function ProjectClasses({
   ) : null;
 }
 
-function ProjectPatterns({ pats }: { pats: PatternRow[] }) {
+function ProjectPatterns({ patterns: pats }: { patterns: PatternRow[] }) {
   return pats.length ? (
     <Part title="Patterns reconnus">
       <div class="puces">
@@ -702,10 +702,10 @@ function ProjectPatterns({ pats }: { pats: PatternRow[] }) {
 export function showSystem(id: string): void {
   const s = system(id);
 
-  if (s) openSheet({ body: () => <SystemSheet s={s} /> });
+  if (s) openSheet({ body: () => <SystemSheet system={s} /> });
 }
 
-function SystemSheet({ s }: { s: NonNullable<ReturnType<typeof system>> }) {
+function SystemSheet({ system: s }: { system: NonNullable<ReturnType<typeof system>> }) {
   const { by, on } = outer(s);
   const count = s.modules.flatMap(typesOf).length;
 
@@ -750,7 +750,7 @@ function SystemSheet({ s }: { s: NonNullable<ReturnType<typeof system>> }) {
 export function showType(id: string, move = false): void {
   const t = types.get(id);
 
-  if (t) openSheet({ select: move ? id : undefined, body: () => <TypeSheet t={t} /> }, move);
+  if (t) openSheet({ select: move ? id : undefined, body: () => <TypeSheet node={t} /> }, move);
 }
 
 const Members = ({ title, of, id }: { title: string; of: Member[]; id: string }) =>
@@ -790,17 +790,17 @@ const linkRows = (es: TypeEdge[] | undefined, i: number, side: 0 | 1) =>
     </div>
   ));
 
-function TypeSheet({ t }: { t: TypeRow }) {
+function TypeSheet({ node: t }: { node: TypeRow }) {
   const home = `${t.project}::${t.package}`;
   const own = membersOf(t);
   const edges = (D?.edges ?? []).filter((e) => e.from === t.id || e.to === t.id);
 
   return (
     <>
-      <TypeHead t={t} />
+      <TypeHead node={t} />
       <OwnChanges own={own} />
-      <TypeLinks edges={edges} t={t} />
-      <TypePatterns t={t} />
+      <TypeLinks edges={edges} node={t} />
+      <TypePatterns node={t} />
       {outE.has(t.id) || inE.has(t.id) ? (
         <Part title="Ses liens">
           {linkRows(outE.get(t.id), 1, 0)}
@@ -819,7 +819,7 @@ function TypeSheet({ t }: { t: TypeRow }) {
   );
 }
 
-function TypeHead({ t }: { t: TypeRow }) {
+function TypeHead({ node: t }: { node: TypeRow }) {
   return (
     <Header>
       <p class="soft">
@@ -862,10 +862,10 @@ function OwnChanges({ own }: { own: { fields: Member[]; methods: Member[]; rest:
 
 function TypeLinks({
   edges,
-  t,
+  node: t,
 }: {
   edges: { from: string; to: string; kind: string; status: Status }[];
-  t: TypeRow;
+  node: TypeRow;
 }) {
   return edges.length ? (
     <Part title="Liens qui changent">
@@ -890,7 +890,7 @@ function TypeLinks({
   ) : null;
 }
 
-function TypePatterns({ t }: { t: TypeRow }) {
+function TypePatterns({ node: t }: { node: TypeRow }) {
   return V.patterns
     .filter((p) => !p.missing && p.roles.some((r) => r.typeId === t.id))
     .map((p) => (

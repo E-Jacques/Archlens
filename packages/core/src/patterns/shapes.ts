@@ -50,7 +50,7 @@ export interface Front {
 
 interface Unit {
   file: FileFacts;
-  fn: Fn;
+  callable: Fn;
   type?: TypeDecl;
 }
 const dirOf = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf('/')));
@@ -58,21 +58,25 @@ const CHOICE = /\b(if|switch|case|match|find|filter)\b|\?/;
 const promised = (t: TypeDecl) => t.methods.filter((m) => m.isAbstract && m.kind === 'method');
 
 const label = (u: Unit) =>
-  u.type ? `${u.type.name}.${u.fn.name}` : u.fn.kind === 'module' ? u.file.path.split('/').pop()! : u.fn.name;
+  u.type
+    ? `${u.type.name}.${u.callable.name}`
+    : u.callable.kind === 'module'
+      ? u.file.path.split('/').pop()!
+      : u.callable.name;
 
-const at = (u: Unit): Loc => ({ file: u.file.path, line: u.fn.line });
+const at = (u: Unit): Loc => ({ file: u.file.path, line: u.callable.line });
 
 export class Shapes {
-  readonly #ix: Index;
-  readonly #rs: Resolver;
+  readonly #index: Index;
+  readonly #resolver: Resolver;
   readonly #objects = new Map<string, Variant[]>();
   /** Constante qui réalise un contrat : fichier et nom → contrat. */
   readonly #consts = new Map<string, { contract: TypeDecl; variant: Variant }>();
   #users?: Map<string, User[]>;
 
   constructor(ix: Index) {
-    this.#ix = ix;
-    this.#rs = new Resolver(ix);
+    this.#index = ix;
+    this.#resolver = new Resolver(ix);
 
     for (const file of ix.files)
       for (const [name, o] of Object.entries(file.objects ?? {})) {
@@ -81,7 +85,7 @@ export class Shapes {
         if (!t || !promised(t).length) continue;
 
         const keep = (n: string, a: Arg) => {
-          if (!promised(t).some((m) => a.props?.[m.name])) return undefined;
+          if (!promised(t).some((m) => a.properties?.[m.name])) return undefined;
 
           const v: Variant = {
             name: n,
@@ -100,7 +104,7 @@ export class Shapes {
         // Une table de variantes : `const RULES: Rule[] = [{ check() {} }, …]`.
         else if (OBJECT_TABLE_TYPE.test(o.type))
           for (const [k, a] of o.value.items?.map((a, i): [string, Arg] => [`${name}[${i}]`, a]) ??
-            Object.entries(o.value.props ?? {}).map(([k, a]): [string, Arg] => [`${name}.${k}`, a]))
+            Object.entries(o.value.properties ?? {}).map(([k, a]): [string, Arg] => [`${name}.${k}`, a]))
             keep(k, a);
       }
   }
@@ -114,22 +118,22 @@ export class Shapes {
     if (!this.#users) {
       this.#users = new Map();
 
-      const open = this.#ix.types.filter(
+      const open = this.#index.types.filter(
         (x) =>
           promised(x).length &&
-          this.#ix.allSubs(x).filter((y) => !y.isAbstract).length + this.objectsOf(x).length > 1,
+          this.#index.allSubs(x).filter((y) => !y.isAbstract).length + this.objectsOf(x).length > 1,
       );
 
       const ids = new Set(open.map((x) => x.id));
       const names = new Set(open.flatMap((x) => promised(x).map((m) => m.name)));
 
-      for (const u of this.#ix.units())
-        for (const c of u.fn.calls) {
-          if (!c.recv || !names.has(c.name)) continue;
+      for (const u of this.#index.units())
+        for (const c of u.callable.calls) {
+          if (!c.receiver || !names.has(c.name)) continue;
           const r = this.#reach(c, u);
           const s = r && [r.via, r.self, r.owner].find((x) => x && ids.has(x.id));
 
-          if (!s || (u.type && (u.type === s || this.#ix.isSub(u.type, s)))) continue;
+          if (!s || (u.type && (u.type === s || this.#index.isSub(u.type, s)))) continue;
           // Une variante qui s'appelle elle-même ne se sert pas du contrat.
           if (
             this.objectsOf(s).some(
@@ -143,7 +147,7 @@ export class Shapes {
             list.push({
               name: label(u),
               type: u.type,
-              loc: { file: u.file.path, line: u.fn.kind === 'module' ? c.line : u.fn.line },
+              loc: { file: u.file.path, line: u.callable.kind === 'module' ? c.line : u.callable.line },
               method: c.name,
             });
         }
@@ -152,14 +156,14 @@ export class Shapes {
     return this.#users.get(t.id) ?? [];
   }
   #reach(c: Call, u: Unit): Target | undefined {
-    return this.#rs.call(c, { file: u.file, fn: u.fn, owner: u.type, self: u.type });
+    return this.#resolver.call(c, { file: u.file, callable: u.callable, owner: u.type, self: u.type });
   }
 
   /** Des objets qui fournissent les mêmes pièces, chacun dans sa version. */
   kits(): Kit[] {
     const groups = new Map<string, Family[]>();
 
-    for (const file of this.#ix.files)
+    for (const file of this.#index.files)
       for (const [table, o] of Object.entries(file.objects ?? {})) {
         this.collectFamilies(file, groups, o, table);
       }
@@ -175,11 +179,12 @@ export class Shapes {
       if (families.length < 2) continue;
       const contracts = families[0].parts.map((p) => p.contract);
 
-      const shape = this.#ix.types.find(
-        (t) => t.isAbstract && contracts.every((c) => t.fields.some((f) => this.#ix.typeIn(f.type, t) === c)),
+      const shape = this.#index.types.find(
+        (t) =>
+          t.isAbstract && contracts.every((c) => t.fields.some((f) => this.#index.typeIn(f.type, t) === c)),
       );
 
-      const file = this.#ix.byPath.get(families[0].file)!;
+      const file = this.#index.byPath.get(families[0].file)!;
 
       out.push({
         subject: shape
@@ -205,7 +210,7 @@ export class Shapes {
     table: string,
   ): void {
     const visit = (a: Arg, depth: number) => {
-      const parts = Object.values(a.props ?? {}).flatMap((p) => this.#part(p, file));
+      const parts = Object.values(a.properties ?? {}).flatMap((p) => this.#part(p, file));
       const contracts = [...new Set(parts.map((p) => p.contract.id))].sort();
 
       if (contracts.length > 1 && contracts.length === parts.length) {
@@ -223,7 +228,7 @@ export class Shapes {
       }
 
       if (depth < MAX_WALK_DEPTH)
-        for (const x of [...(a.items ?? []), ...Object.values(a.props ?? {})]) visit(x, depth + 1);
+        for (const x of [...(a.items ?? []), ...Object.values(a.properties ?? {})]) visit(x, depth + 1);
     };
 
     visit(o.value, 0);
@@ -232,8 +237,8 @@ export class Shapes {
     const made = NEW_TYPE.exec(a.text)?.[1];
 
     if (made) {
-      const t = this.#ix.resolve(made, file.path);
-      const s = t && this.#ix.supers(t).find((x) => promised(x).length);
+      const t = this.#index.resolve(made, file.path);
+      const s = t && this.#index.supers(t).find((x) => promised(x).length);
 
       return s
         ? [{ contract: s, variant: { name: t!.name, typeId: t!.id, loc: { file: t!.file, line: t!.line } } }]
@@ -245,7 +250,7 @@ export class Shapes {
 
     if (own) return [own];
     const i = file.imports.find((x) => x.local === a.text);
-    const x = i && this.#rs.exported(this.#ix.resolveTsImport(i.source, file.path)?.file, i.name);
+    const x = i && this.#resolver.exported(this.#index.resolveTsImport(i.source, file.path)?.file, i.name);
     const far = x?.value && this.#consts.get(`${x.file.path}|${x.value}`);
 
     return far ? [far] : [];
@@ -258,13 +263,13 @@ export class Shapes {
     const sees = (f: FileFacts, name: string) =>
       families.some((x) => x.table === name && x.file === f.path) || f.imports.some((i) => i.local === name);
 
-    for (const u of this.#ix.units()) {
-      if (u.file.lang !== 'typescript' || !CHOICE.test(u.fn.body)) continue;
+    for (const u of this.#index.units()) {
+      if (u.file.lang !== 'typescript' || !CHOICE.test(u.callable.body)) continue;
       if (
         tables.filter(
           (t) =>
             sees(u.file, t) &&
-            new RegExp(`(?<![\\w$.])${t.replace(DOLLARS, '\\$')}(?![\\w$])`).test(u.fn.body),
+            new RegExp(`(?<![\\w$.])${t.replace(DOLLARS, '\\$')}(?![\\w$])`).test(u.callable.body),
         ).length >= need
       )
         return { name: label(u), loc: at(u) };
@@ -275,10 +280,10 @@ export class Shapes {
 
   /** Fonctions publiques qui coordonnent au moins trois dossiers de leur module, et que l'extérieur appelle. */
   fronts(): Front[] {
-    const reached = new Map<Unit, { fn: Fn; file: FileFacts }[]>();
+    const reached = new Map<Unit, { callable: Fn; file: FileFacts }[]>();
     const callers = new Map<Fn, Unit[]>();
 
-    for (const u of this.#ix.units()) {
+    for (const u of this.#index.units()) {
       this.recordDependencies(u, reached, callers);
     }
 
@@ -289,33 +294,33 @@ export class Shapes {
         (byFile.get(u.file.path) ?? byFile.set(u.file.path, new Set()).get(u.file.path)!).add(
           dirOf(x.file.path),
         );
-    const single = this.#ix.projects.filter((p) => p.files).length < 2;
+    const single = this.#index.projects.filter((p) => p.files).length < 2;
     const out = new Map<string, Front>();
 
     for (const [u, to] of reached) {
-      recordFront({ u, to, callers, single, byFile, out });
+      recordFront({ unit: u, to, callers, single, byFile, out });
     }
 
     return [...out.values()];
   }
 
   private recordDependencies(
-    u: { file: FileFacts; fn: Fn; type?: TypeDecl },
-    reached: Map<Unit, { fn: Fn; file: FileFacts }[]>,
+    u: { file: FileFacts; callable: Fn; type?: TypeDecl },
+    reached: Map<Unit, { callable: Fn; file: FileFacts }[]>,
     callers: Map<Fn, Unit[]>,
   ): void {
     const to = new Map<Fn, FileFacts>();
 
-    for (const c of u.fn.calls) {
+    for (const c of u.callable.calls) {
       const r = this.#reach(c, u);
 
       // Se servir d'un contrat reçu en paramètre n'est pas coordonner le dossier où il est écrit.
-      if (r && r.fn !== u.fn && !r.fn.isAbstract && !r.via) to.set(r.fn, r.file);
+      if (r && r.callable !== u.callable && !r.callable.isAbstract && !r.via) to.set(r.callable, r.file);
     }
 
     reached.set(
       u,
-      [...to].map(([fn, file]) => ({ fn, file })),
+      [...to].map(([callable, file]) => ({ callable, file })),
     );
 
     for (const fn of to.keys()) (callers.get(fn) ?? callers.set(fn, []).get(fn)!).push(u);
@@ -323,20 +328,20 @@ export class Shapes {
 }
 
 interface RecordFrontInput {
-  u: Unit;
-  to: { fn: Fn; file: FileFacts }[];
+  unit: Unit;
+  to: { callable: Fn; file: FileFacts }[];
   callers: Map<Fn, Unit[]>;
   single: boolean;
   byFile: Map<string, Set<string>>;
   out: Map<string, Front>;
 }
 
-function recordFront({ u, to, callers, single, byFile, out }: RecordFrontInput): void {
+function recordFront({ unit: u, to, callers, single, byFile, out }: RecordFrontInput): void {
   if (
-    u.fn.visibility !== 'public' ||
-    u.fn.kind === 'module' ||
-    u.fn.kind === 'constructor' ||
-    u.type?.ui ||
+    u.callable.visibility !== 'public' ||
+    u.callable.kind === 'module' ||
+    u.callable.kind === 'constructor' ||
+    u.type?.markup ||
     u.type?.annotations.some((a) => FRAMEWORK_ENTRY.test(a.name))
   )
     return;
@@ -348,18 +353,18 @@ function recordFront({ u, to, callers, single, byFile, out }: RecordFrontInput):
     const d = dirOf(x.file.path);
 
     if (d === home || x.file.project !== u.file.project) continue;
-    (dirs.get(d) ?? dirs.set(d, []).get(d)!).push(x.fn);
-    if (!first.has(d)) first.set(d, { file: x.file.path, line: x.fn.line });
+    (dirs.get(d) ?? dirs.set(d, []).get(d)!).push(x.callable);
+    if (!first.has(d)) first.set(d, { file: x.file.path, line: x.callable.line });
   }
 
   if (dirs.size < MIN_FOLDERS) return;
 
-  const from = (callers.get(u.fn) ?? []).filter((c) =>
+  const from = (callers.get(u.callable) ?? []).filter((c) =>
     single ? dirOf(c.file.path) !== home && !dirs.has(dirOf(c.file.path)) : c.file.project !== u.file.project,
   );
 
   if (!from.length) return;
-  const { key, front } = frontOf({ dirs, from, byFile, u, first });
+  const { key, front } = frontOf({ folders: dirs, from, byFile, unit: u, first });
 
   const old = out.get(key);
 
@@ -367,24 +372,24 @@ function recordFront({ u, to, callers, single, byFile, out }: RecordFrontInput):
 }
 
 interface FrontOfInput {
-  dirs: Map<string, Fn[]>;
+  folders: Map<string, Fn[]>;
   from: Unit[];
   byFile: Map<string, Set<string>>;
-  u: Unit;
+  unit: Unit;
   first: Map<string, Loc>;
 }
 
-function frontOf({ dirs, from, byFile, u, first }: FrontOfInput) {
+function frontOf({ folders: dirs, from, byFile, unit: u, first }: FrontOfInput) {
   const names = shorten([...dirs.keys()]);
 
   const around = [...dirs.keys()]
     .filter((d) => from.some((c) => byFile.get(c.file.path)?.has(d)))
     .map((d) => names.get(d)!);
 
-  const key = u.type?.id ?? `${u.file.path}|${u.fn.name}`;
+  const key = u.type?.id ?? `${u.file.path}|${u.callable.name}`;
 
   const front: Front = {
-    subject: { id: u.type?.id, name: u.type?.name ?? u.fn.name, project: u.file.project, loc: at(u) },
+    subject: { id: u.type?.id, name: u.type?.name ?? u.callable.name, project: u.file.project, loc: at(u) },
     around,
     folders: [...dirs].map(([d, fns]) => ({
       name: names.get(d)!,

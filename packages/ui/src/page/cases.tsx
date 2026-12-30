@@ -42,7 +42,7 @@ let look: 'carte' | 'suite' = 'carte';
 let alone: boolean | undefined;
 /** L'action dont on suit la séquence, quand plusieurs passent par le bloc choisi. */
 let told: string | undefined;
-const kept = new Map<string, { x: number; y: number; k: number }>();
+const kept = new Map<string, { x: number; y: number; scale: number }>();
 
 /** `scr:<écran>::<bloc>` ou `app:<application>::<écran>` : ce qui est ouvert, puis ce qui est choisi. */
 const cut = (f: string): [string, string | undefined] => {
@@ -107,7 +107,7 @@ export function UseCases({ focus }: { focus?: string }) {
   const screen = focus?.startsWith('scr:') ? V.screens.find((s) => s.key === at) : undefined;
 
   if (screen)
-    return <OneScreen s={screen} pick={screen.nodes.some((x) => x.id === pick) ? pick : undefined} />;
+    return <OneScreen screen={screen} pick={screen.nodes.some((x) => x.id === pick) ? pick : undefined} />;
 
   if (APPS.length && (!focus || focus.startsWith(APP_PREFIX) || focus.startsWith('scr:'))) {
     const app = APPS.includes(at)
@@ -127,7 +127,7 @@ const useLight = (id: string, key: string | undefined, to: () => unknown) =>
   }, [id, key, ui.paint]);
 
 // ---------------------------------------------------------------- Tous les écrans
-const ScreenLine = ({ s, status }: { s: ScreenRow; status?: string }) => (
+const ScreenLine = ({ screen: s, status }: { screen: ScreenRow; status?: string }) => (
   <button class={`ligne${status ? ` ${TONES[status]}` : ''}`} onClick={() => openScreen(s.key)}>
     {status ? <Sign of={status} /> : null}
     <span class="grow">
@@ -143,7 +143,7 @@ const Lines = ({
   none,
 }: {
   title: string;
-  of: { s: ScreenRow; status?: string }[];
+  of: { screen: ScreenRow; status?: string }[];
   none: string;
 }) => (
   <section class="touches">
@@ -151,7 +151,7 @@ const Lines = ({
     {of.length ? (
       <div class="pan">
         <Some of={of} max={12}>
-          {(x) => <ScreenLine key={x.s.key} {...x} />}
+          {(x) => <ScreenLine key={x.screen.key} {...x} />}
         </Some>
       </div>
     ) : (
@@ -174,9 +174,9 @@ const pickedNode = () =>
 function departures(cur: ScreenView | undefined, by: Map<string, ScreenView>): Way[] {
   return cur
     ? cur.opens.flatMap((o) => {
-        const s = by.get(o.to);
+        const screen = by.get(o.to);
 
-        return s && s !== cur ? [{ s, status: o.status }] : [];
+        return screen && screen !== cur ? [{ screen, status: o.status }] : [];
       })
     : [];
 }
@@ -184,7 +184,7 @@ function departures(cur: ScreenView | undefined, by: Map<string, ScreenView>): W
 const appSurface =
   (app: string, id: string, screens: ScreenView[], by: Map<string, ScreenView>) => (pad: Pad) =>
     board(appPlan(screens, zone()), {
-      pad,
+      padding: pad,
       label: 'Carte des écrans',
       at: kept.get(id),
       save: (v) => kept.set(id, v),
@@ -213,10 +213,10 @@ function AllScreens({ app, pick }: { app: string; pick?: string }) {
   const draw = appSurface(app, id, screens, by);
 
   useLight(id, cur?.key, () => ({
-    nodes: new Set([cur!.key, ...into.map((x) => x.s.key), ...out.map((x) => x.s.key)]),
+    nodes: new Set([cur!.key, ...into.map((x) => x.screen.key), ...out.map((x) => x.screen.key)]),
     edges: new Set([
-      ...into.map((x) => linkId(x.s.key, cur!.key)),
-      ...out.map((x) => linkId(cur!.key, x.s.key)),
+      ...into.map((x) => linkId(x.screen.key, cur!.key)),
+      ...out.map((x) => linkId(cur!.key, x.screen.key)),
     ]),
     chosen: cur!.key,
   }));
@@ -225,7 +225,7 @@ function AllScreens({ app, pick }: { app: string; pick?: string }) {
   const rest = screens.filter((s) => !s.status);
 
   const panel = cur ? (
-    <PickedScreen app={app} cur={cur} into={into} out={out} />
+    <PickedScreen app={app} current={cur} into={into} out={out} />
   ) : (
     <AppSummary app={app} screens={screens} changed={changed} near={near} rest={rest} />
   );
@@ -235,26 +235,28 @@ function AllScreens({ app, pick }: { app: string; pick?: string }) {
 
 /** Un écran voisin, et ce que la branche fait du lien. */
 interface Way {
-  s: ScreenView;
+  screen: ScreenView;
   status: Status | undefined;
 }
 
 function arrivals(cur: ScreenView | undefined, screens: ScreenView[]): Way[] {
   return cur
-    ? screens.flatMap((s) =>
-        s === cur ? [] : s.opens.filter((o) => o.to === cur.key).map((o) => ({ s, status: o.status })),
+    ? screens.flatMap((screen) =>
+        screen === cur
+          ? []
+          : screen.opens.filter((o) => o.to === cur.key).map((o) => ({ screen, status: o.status })),
       )
     : [];
 }
 
 interface PickedScreenProps {
   app: string;
-  cur: ScreenView;
-  into: { s: ScreenView; status: Status | undefined }[];
-  out: { s: ScreenView; status: Status | undefined }[];
+  current: ScreenView;
+  into: { screen: ScreenView; status: Status | undefined }[];
+  out: { screen: ScreenView; status: Status | undefined }[];
 }
 
-function PickedScreen({ app, cur, into, out }: PickedScreenProps) {
+function PickedScreen({ app, current: cur, into, out }: PickedScreenProps) {
   return (
     <>
       <div class="apercu" data-apercu="1">
@@ -307,7 +309,7 @@ function AppSummary({ app, screens, changed, near, rest }: AppSummaryProps) {
           <h2>Ce que la branche change</h2>
           <div class="pan">
             <Some of={changed} max={40}>
-              {(s) => <ScreenLine key={s.key} s={s} status={s.status} />}
+              {(s) => <ScreenLine key={s.key} screen={s} status={s.status} />}
             </Some>
           </div>
         </section>
@@ -317,7 +319,7 @@ function AppSummary({ app, screens, changed, near, rest }: AppSummaryProps) {
           <h2>{R ? 'Sans changement' : 'Tous les écrans'}</h2>
           <div class="pan">
             <Some of={rest} max={R ? MOST_CASES.review : MOST_CASES.all}>
-              {(s) => <ScreenLine key={s.key} s={s} />}
+              {(s) => <ScreenLine key={s.key} screen={s} />}
             </Some>
           </div>
         </section>
@@ -330,13 +332,13 @@ function AppSummary({ app, screens, changed, near, rest }: AppSummaryProps) {
 const statusOf = (s: ScreenView, u: UseView) => u.status ?? s.nodes.find((x) => x.id === u.node)?.status;
 
 interface UsesProps {
-  s: ScreenView;
+  screen: ScreenView;
   side: 'agit' | 'voit';
   title: string;
   pick?: string;
 }
 
-function Uses({ s, side, title, pick }: UsesProps) {
+function Uses({ screen: s, side, title, pick }: UsesProps) {
   const by = new Map(s.nodes.map((x) => [x.id, x]));
   const of = s.uses.filter((u) => by.get(u.node)?.side === side);
 
@@ -351,7 +353,7 @@ function Uses({ s, side, title, pick }: UsesProps) {
               const st = statusOf(s, u);
               const here = u.node === pick;
 
-              return <UseRow key={u.node} here={here} st={st} s={s} u={u} x={x} />;
+              return <UseRow key={u.node} here={here} status={st} screen={s} use={u} x={x} />;
             }}
           </Some>
         </div>
@@ -364,13 +366,13 @@ function Uses({ s, side, title, pick }: UsesProps) {
 
 interface UseRowProps {
   here: boolean;
-  st: Status | undefined;
-  s: ScreenView;
-  u: UseView;
+  status: Status | undefined;
+  screen: ScreenView;
+  use: UseView;
   x: ScreenNodeView;
 }
 
-function UseRow({ here, st, s, u, x }: UseRowProps) {
+function UseRow({ here, status: st, screen: s, use: u, x }: UseRowProps) {
   return (
     <button
       class={`ligne${here ? ' ici' : ''}${st ? ` ${TONES[st]}` : ''}`}
@@ -390,7 +392,7 @@ function UseRow({ here, st, s, u, x }: UseRowProps) {
   );
 }
 
-function ChainRow({ s, x }: { s: ScreenView; x: ScreenNodeView }) {
+function ChainRow({ screen: s, x }: { screen: ScreenView; x: ScreenNodeView }) {
   return (
     <li>
       <button class={`ligne${x.status ? ` ${TONES[x.status]}` : ''}`} onClick={() => openScreen(s.key, x.id)}>
@@ -408,12 +410,20 @@ function ChainRow({ s, x }: { s: ScreenView; x: ScreenNodeView }) {
   );
 }
 
-function ChainGroup({ title, s, xs }: { title: string; s: ScreenView; xs: ScreenNodeView[] }) {
+function ChainGroup({
+  title,
+  screen: s,
+  nodes: xs,
+}: {
+  title: string;
+  screen: ScreenView;
+  nodes: ScreenNodeView[];
+}) {
   return xs.length ? (
     <Part title={title}>
       <ul class="chaine">
         <Some of={xs} max={12}>
-          {(x) => <ChainRow key={x.id} s={s} x={x} />}
+          {(x) => <ChainRow key={x.id} screen={s} x={x} />}
         </Some>
       </ul>
     </Part>
@@ -451,7 +461,7 @@ const CHAIN: Record<'agit' | 'voit' | 'ailleurs', ChainPart[]> = {
 };
 
 /** Les blocs du chemin, du plus proche de l'utilisateur au plus lointain. */
-function Chain({ s, pick }: { s: ScreenView; pick: ScreenNodeView }) {
+function Chain({ screen: s, pick }: { screen: ScreenView; pick: ScreenNodeView }) {
   const lit = reach(s, pick.id);
   const at = (x: ScreenNodeView) => x.id !== pick.id && lit.nodes.has(x.id);
   const own = s.edges.filter((e) => lit.edges.has(e.id));
@@ -466,8 +476,10 @@ function Chain({ s, pick }: { s: ScreenView; pick: ScreenNodeView }) {
         <ChainGroup
           key={g.title}
           title={g.title}
-          s={s}
-          xs={s.nodes.filter((x) => at(x) && g.side.includes(x.side) && (!g.only || has[g.only].has(x.id)))}
+          screen={s}
+          nodes={s.nodes.filter(
+            (x) => at(x) && g.side.includes(x.side) && (!g.only || has[g.only].has(x.id)),
+          )}
         />
       ))}
     </>
@@ -475,7 +487,7 @@ function Chain({ s, pick }: { s: ScreenView; pick: ScreenNodeView }) {
 }
 
 /** Tout ce qui change dans l'écran, ou sur le chemin choisi. */
-function Changed({ s, among }: { s: ScreenView; among?: Set<string> }) {
+function Changed({ screen: s, among }: { screen: ScreenView; among?: Set<string> }) {
   const by = new Map(s.nodes.map((x) => [x.id, x]));
   const xs = s.nodes.filter((x) => (x.status || x.changes) && (!among || among.has(x.id)));
 
@@ -506,20 +518,20 @@ function Changed({ s, among }: { s: ScreenView; among?: Set<string> }) {
       <h2>Ce qui change</h2>
       <div class="pan">
         <Some of={xs} max={16}>
-          {(x) => <ChangedNode key={x.id} x={x} s={s} />}
+          {(x) => <ChangedNode key={x.id} x={x} screen={s} />}
         </Some>
         {ties.map((e) => (
-          <ChangedTie key={e.id} e={e} s={s} by={by} />
+          <ChangedTie key={e.id} edge={e} screen={s} by={by} />
         ))}
         {inner.map((u) => (
-          <ChangedInner key={u.node} s={s} u={u} by={by} />
+          <ChangedInner key={u.node} screen={s} use={u} by={by} />
         ))}
       </div>
     </section>
   );
 }
 
-function ChangedNode({ x, s }: { x: ScreenNodeView; s: ScreenView }) {
+function ChangedNode({ x, screen: s }: { x: ScreenNodeView; screen: ScreenView }) {
   return (
     <button class={`ligne${x.status ? ` ${TONES[x.status]}` : ''}`} onClick={() => openScreen(s.key, x.id)}>
       {x.status ? <Sign of={x.status} /> : null}
@@ -537,7 +549,15 @@ function ChangedNode({ x, s }: { x: ScreenNodeView; s: ScreenView }) {
   );
 }
 
-function ChangedTie({ e, s, by }: { e: ScreenEdgeView; s: ScreenView; by: Map<string, ScreenNodeView> }) {
+function ChangedTie({
+  edge: e,
+  screen: s,
+  by,
+}: {
+  edge: ScreenEdgeView;
+  screen: ScreenView;
+  by: Map<string, ScreenNodeView>;
+}) {
   return (
     <button class={`ligne ${TONES[e.status!]}`} onClick={() => openScreen(s.key, e.from)}>
       <Sign of={e.status!} />
@@ -549,7 +569,15 @@ function ChangedTie({ e, s, by }: { e: ScreenEdgeView; s: ScreenView; by: Map<st
   );
 }
 
-function ChangedInner({ s, u, by }: { s: ScreenView; u: UseView; by: Map<string, ScreenNodeView> }) {
+function ChangedInner({
+  screen: s,
+  use: u,
+  by,
+}: {
+  screen: ScreenView;
+  use: UseView;
+  by: Map<string, ScreenNodeView>;
+}) {
   return (
     <button
       class={`ligne ${TONES['modifié']}`}
@@ -598,7 +626,7 @@ function targetIn(s: ScreenView, k: string): string | undefined {
 /** La carte d'un écran. `only` : seulement ce chemin. */
 const screenSurface = (s: ScreenView, id: string, only?: () => Lit) => (pad: Pad) =>
   board(screenPlan(s, only?.()), {
-    pad,
+    padding: pad,
     label: `Carte de l’écran ${s.title}`,
     at: only ? undefined : kept.get(id),
     save: (v) => {
@@ -611,7 +639,7 @@ const screenSurface = (s: ScreenView, id: string, only?: () => Lit) => (pad: Pad
     },
   });
 
-function OneScreen({ s, pick }: { s: ScreenView; pick?: string }) {
+function OneScreen({ screen: s, pick }: { screen: ScreenView; pick?: string }) {
   const cur = s.nodes.find((x) => x.id === pick);
   const use = s.uses.find((u) => u.node === pick);
   const ways = pick ? tellers(s, pick) : [];
@@ -632,15 +660,24 @@ function OneScreen({ s, pick }: { s: ScreenView; pick?: string }) {
   );
 
   const top: Kids = (
-    <ScreenActions s={s} q={q} suite={suite} ways={ways} way={way} nameOf={nameOf} cur={cur} lone={lone} />
+    <ScreenActions
+      screen={s}
+      sequence={q}
+      suite={suite}
+      ways={ways}
+      way={way}
+      nameOf={nameOf}
+      current={cur}
+      lone={lone}
+    />
   );
 
   const st = cur && (use ? statusOf(s, use) : cur.status);
 
   const panel = (
     <>
-      <ScreenHead cur={cur} s={s} st={st} />
-      {cur ? <PickedNode cur={cur} ways={ways} s={s} lit={lit} /> : <WholeScreen s={s} />}
+      <ScreenHead current={cur} screen={s} status={st} />
+      {cur ? <PickedNode current={cur} ways={ways} screen={s} lit={lit} /> : <WholeScreen screen={s} />}
     </>
   );
 
@@ -648,17 +685,26 @@ function OneScreen({ s, pick }: { s: ScreenView; pick?: string }) {
 }
 
 interface ScreenActionsProps {
-  s: ScreenView;
-  q: SequenceView | undefined;
+  screen: ScreenView;
+  sequence: SequenceView | undefined;
   suite: boolean;
   ways: UseView[];
   way: UseView;
   nameOf: (u: UseView) => string;
-  cur: ScreenNodeView | undefined;
+  current: ScreenNodeView | undefined;
   lone: boolean;
 }
 
-function ScreenActions({ s, q, suite, ways, way, nameOf, cur, lone }: ScreenActionsProps) {
+function ScreenActions({
+  screen: s,
+  sequence: q,
+  suite,
+  ways,
+  way,
+  nameOf,
+  current: cur,
+  lone,
+}: ScreenActionsProps) {
   return (
     <>
       <button class="btn" onClick={() => openApp(s.app, s.key)}>
@@ -680,7 +726,7 @@ function ScreenActions({ s, q, suite, ways, way, nameOf, cur, lone }: ScreenActi
         />
       ) : null}
       <TracePicker suite={suite} ways={ways} way={way} nameOf={nameOf} />
-      <ScopeSwitch cur={cur} suite={suite} lone={lone} />
+      <ScopeSwitch current={cur} suite={suite} lone={lone} />
       {suite ? (
         <>
           {sides()}
@@ -717,11 +763,11 @@ function TracePicker({ suite, ways, way, nameOf }: TracePickerProps) {
 }
 
 function ScopeSwitch({
-  cur,
+  current: cur,
   suite,
   lone,
 }: {
-  cur: ScreenNodeView | undefined;
+  current: ScreenNodeView | undefined;
   suite: boolean;
   lone: boolean;
 }) {
@@ -741,7 +787,7 @@ function ScopeSwitch({
   ) : null;
 }
 
-function NodeHead({ s, cur }: { s: ScreenView; cur: ScreenNodeView }) {
+function NodeHead({ screen: s, current: cur }: { screen: ScreenView; current: ScreenNodeView }) {
   return (
     <>
       <Link onClick={() => openScreen(s.key)}>{s.title}</Link>
@@ -757,18 +803,18 @@ function NodeHead({ s, cur }: { s: ScreenView; cur: ScreenNodeView }) {
 }
 
 function ScreenHead({
-  cur,
-  s,
-  st,
+  current: cur,
+  screen: s,
+  status: st,
 }: {
-  cur: ScreenNodeView | undefined;
-  s: ScreenView;
-  st: Status | undefined;
+  current: ScreenNodeView | undefined;
+  screen: ScreenView;
+  status: Status | undefined;
 }) {
   return (
     <div class="apercu" data-apercu="1">
       {cur ? (
-        <NodeHead s={s} cur={cur} />
+        <NodeHead screen={s} current={cur} />
       ) : (
         <>
           <p class="soft">{`Écran ${s.tech}, ${pname(s.project)}`}</p>
@@ -791,25 +837,25 @@ function ScreenHead({
 }
 
 interface PickedNodeProps {
-  cur: ScreenNodeView;
+  current: ScreenNodeView;
   ways: UseView[];
-  s: ScreenView;
+  screen: ScreenView;
   lit: () => Lit & { uses: ScreenView['uses'] };
 }
 
-function PickedNode({ cur, ways, s, lit }: PickedNodeProps) {
+function PickedNode({ current: cur, ways, screen: s, lit }: PickedNodeProps) {
   return (
     <>
-      <NodeLinks cur={cur} />
-      <ShownValues cur={cur} />
+      <NodeLinks current={cur} />
+      <ShownValues current={cur} />
       {ways.length > 1 ? (
         <p class="soft">{`${ways.length} actions passent par ici : choisissez laquelle suivre dans Séquence.`}</p>
       ) : null}
       {!ways.length && cur.id !== 'v:constantes' ? (
         <p class="soft">Aucune action de cet écran n’y passe : il n’y a pas de séquence à suivre.</p>
       ) : null}
-      {R ? <Changed s={s} among={lit().nodes} /> : null}
-      <Chain s={s} pick={cur} />
+      {R ? <Changed screen={s} among={lit().nodes} /> : null}
+      <Chain screen={s} pick={cur} />
       {cur.at ? (
         <Part title="Dans le code">
           <div class="locs">
@@ -821,7 +867,7 @@ function PickedNode({ cur, ways, s, lit }: PickedNodeProps) {
   );
 }
 
-function NodeLinks({ cur }: { cur: ScreenNodeView }) {
+function NodeLinks({ current: cur }: { current: ScreenNodeView }) {
   return cur.next || (cur.type && types.has(cur.type)) ? (
     <div class="puces">
       <Next to={cur.next} />
@@ -835,7 +881,7 @@ function NodeLinks({ cur }: { cur: ScreenNodeView }) {
   ) : null;
 }
 
-function ShownValues({ cur }: { cur: ScreenNodeView }) {
+function ShownValues({ current: cur }: { current: ScreenNodeView }) {
   return cur.shows ? (
     <Part title={cur.id === 'v:constantes' ? 'Lesquelles' : 'Ce qu’il en voit'}>
       <div class="puces">
@@ -849,15 +895,15 @@ function ShownValues({ cur }: { cur: ScreenNodeView }) {
   ) : null;
 }
 
-function WholeScreen({ s }: { s: ScreenView }) {
+function WholeScreen({ screen: s }: { screen: ScreenView }) {
   return (
     <>
-      {R ? <Changed s={s} /> : null}
+      {R ? <Changed screen={s} /> : null}
       {s.nodes.length ? (
         <p class="soft">Choisissez une action ou une donnée : tout ce qui y est relié reste allumé.</p>
       ) : null}
-      <Uses s={s} side="agit" title="Il agit" />
-      <Uses s={s} side="voit" title="Il voit" />
+      <Uses screen={s} side="agit" title="Il agit" />
+      <Uses screen={s} side="voit" title="Il voit" />
       <div class="puces">
         {types.has(s.type) ? (
           <button class="btn" onClick={() => toClass(s)}>

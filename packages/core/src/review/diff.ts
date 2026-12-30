@@ -113,7 +113,7 @@ const uniqLocs = (ls: Loc[]) =>
   ls.filter((l, i) => ls.findIndex((m) => m.file === l.file && m.line === l.line) === i);
 
 export const msig = (m: Fn) =>
-  `${m.name}(${m.params.map((p) => p.type || p.name).join(', ')})${m.ret ? `: ${m.ret}` : ''}`;
+  `${m.name}(${m.parameters.map((p) => p.type || p.name).join(', ')})${m.returnType ? `: ${m.returnType}` : ''}`;
 const visible = (t: TypeDecl) => t.methods.filter((m) => m.visibility !== 'private' && m.name !== '<init>');
 
 function typeDetails(a: TypeDecl, b: TypeDecl): string[] {
@@ -189,32 +189,32 @@ class Reviewer {
   private patterns!: Review['patterns'];
   // ---- Organisation du dépôt
   private added!: TypeDecl[];
-  private ab!: KeyedFinding[];
-  private ah!: KeyedFinding[];
-  private kh!: Set<string>;
-  private kb!: Set<string>;
+  private baseFindings!: KeyedFinding[];
+  private headFindings!: KeyedFinding[];
+  private headKeys!: Set<string>;
+  private baseKeys!: Set<string>;
   // ---- Tri des fichiers : à lire / à survoler
   private files!: FileChange[];
   private readonly findings: Finding[] = [];
-  private bp!: Map<string, Project>;
-  private hp!: Map<string, Project>;
+  private baseProjects!: Map<string, Project>;
+  private headProjects!: Map<string, Project>;
   private readonly modules: Review['modules'];
   private refs!: { added: ModuleRef[]; removed: ModuleRef[] };
   // ---- Types
   private readonly types: TypeChange[] = [];
-  private readonly bt: Map<string, TypeDecl>;
-  private readonly ht: Map<string, TypeDecl>;
+  private readonly baseTypes: Map<string, TypeDecl>;
+  private readonly headTypes: Map<string, TypeDecl>;
   // ---- Interfaces
   private readonly interfaces: InterfaceChange[] = [];
   private readonly lostPoints: {
-    p: InterfacePoint;
+    point: InterfacePoint;
     twin?: InterfacePoint;
     still: InterfacePoint[];
     lost: string[];
   }[] = [];
-  private bi!: Map<string, InterfacePoint>;
-  private hi!: Map<string, InterfacePoint>;
-  private bpt!: Map<string, PatternInstance>;
+  private baseInterfaces!: Map<string, InterfacePoint>;
+  private headInterfaces!: Map<string, InterfacePoint>;
+  private basePatterns!: Map<string, PatternInstance>;
 
   constructor(
     base: Snapshot,
@@ -229,19 +229,19 @@ class Reviewer {
     this.reference = reference;
     this.changes = changes;
 
-    this.bp = this.pid(this.base);
-    this.hp = this.pid(this.head);
+    this.baseProjects = this.projectsById(this.base);
+    this.headProjects = this.projectsById(this.head);
 
     this.modules = {
-      added: this.head.projects.filter((p) => !this.bp.has(p.id)),
-      removed: this.base.projects.filter((p) => !this.hp.has(p.id)),
+      added: this.head.projects.filter((p) => !this.baseProjects.has(p.id)),
+      removed: this.base.projects.filter((p) => !this.headProjects.has(p.id)),
       reparented: this.head.projects
-        .filter((p) => this.bp.has(p.id) && this.bp.get(p.id)!.parent !== p.parent)
-        .map((project) => ({ project, from: this.bp.get(project.id)!.parent })),
+        .filter((p) => this.baseProjects.has(p.id) && this.baseProjects.get(p.id)!.parent !== p.parent)
+        .map((project) => ({ project, from: this.baseProjects.get(project.id)!.parent })),
     };
 
-    this.bt = new Map(this.base.types.map((t) => [t.id, t]));
-    this.ht = new Map(this.head.types.map((t) => [t.id, t]));
+    this.baseTypes = new Map(this.base.types.map((t) => [t.id, t]));
+    this.headTypes = new Map(this.head.types.map((t) => [t.id, t]));
   }
 
   run(): Review {
@@ -257,13 +257,13 @@ class Reviewer {
 
     this.compareTypes();
 
-    this.bi = new Map(this.base.interfaces.map((p) => [p.key, p]));
+    this.baseInterfaces = new Map(this.base.interfaces.map((p) => [p.key, p]));
 
-    this.hi = new Map(this.head.interfaces.map((p) => [p.key, p]));
+    this.headInterfaces = new Map(this.head.interfaces.map((p) => [p.key, p]));
 
     this.compareInterfaces();
     this.reportLostPoints();
-    this.bpt = new Map(this.sure(this.base).map((p) => [this.pk(p), p]));
+    this.basePatterns = new Map(this.sure(this.base).map((p) => [this.patternKey(p), p]));
 
     this.comparePatterns();
     this.reportModules();
@@ -285,24 +285,24 @@ class Reviewer {
       interfaces: this.interfaces,
       patterns: this.patterns,
       findings: this.findings,
-      resolved: this.ab.filter((f) => !this.kh.has(f.key)).map(this.strip),
-      preexisting: this.ah.filter((f) => this.kb.has(f.key)).length,
+      resolved: this.baseFindings.filter((f) => !this.headKeys.has(f.key)).map(this.strip),
+      preexisting: this.headFindings.filter((f) => this.baseKeys.has(f.key)).length,
       verdict: this.verdict(),
     };
   }
 
   private verdict(): Review['verdict'] {
-    const level = this.n('critique')
+    const level = this.rankOf('critique')
       ? 'bloquant'
-      : this.n('haute') || this.n('moyenne')
+      : this.rankOf('haute') || this.rankOf('moyenne')
         ? 'à discuter'
         : 'fluide';
 
     const text =
       level === 'bloquant'
-        ? `${this.n('critique')} rupture${this.n('critique') > 1 ? 's' : ''} à régler avant fusion.`
+        ? `${this.rankOf('critique')} rupture${this.rankOf('critique') > 1 ? 's' : ''} à régler avant fusion.`
         : level === 'à discuter'
-          ? `${this.n('haute') + this.n('moyenne')} point${this.n('haute') + this.n('moyenne') > 1 ? 's' : ''} d’architecture à trancher.`
+          ? `${this.rankOf('haute') + this.rankOf('moyenne')} point${this.rankOf('haute') + this.rankOf('moyenne') > 1 ? 's' : ''} d’architecture à trancher.`
           : 'Aucun point d’architecture bloquant détecté.';
 
     return { level, text };
@@ -310,14 +310,14 @@ class Reviewer {
 
   private readonly strip = ({ key: _k, ...f }: KeyedFinding): Finding => f;
 
-  private readonly pk = (p: PatternInstance): string => `${p.key}|${p.variant ?? ''}`;
+  private readonly patternKey = (p: PatternInstance): string => `${p.key}|${p.variant ?? ''}`;
 
   private readonly real = (r: ModuleRef): boolean => r.status !== 'structurelle';
 
   private compareTypes(): void {
-    const gone = this.base.types.filter((t) => !this.ht.has(t.id));
+    const gone = this.base.types.filter((t) => !this.headTypes.has(t.id));
 
-    const fresh = this.head.types.filter((t) => !this.bt.has(t.id));
+    const fresh = this.head.types.filter((t) => !this.baseTypes.has(t.id));
 
     const moved = new Set<TypeDecl>();
 
@@ -347,7 +347,7 @@ class Reviewer {
         this.types.push({ type: t, status: 'supprimé', details: [], dependents: this.usedBy(this.base, t) });
 
     for (const t of this.head.types) {
-      const o = this.bt.get(t.id);
+      const o = this.baseTypes.get(t.id);
       const details = o ? typeDetails(o, t) : [];
 
       if (details.length)
@@ -365,7 +365,7 @@ class Reviewer {
 
   private compareInterfaces(): void {
     for (const p of this.head.interfaces)
-      if (!this.bi.has(p.key))
+      if (!this.baseInterfaces.has(p.key))
         this.interfaces.push({
           status: 'ajoutée',
           point: p,
@@ -380,7 +380,7 @@ class Reviewer {
   }
 
   private compareInterface(p: InterfacePoint): void {
-    const n = this.hi.get(p.key);
+    const n = this.headInterfaces.get(p.key);
 
     if (!n) {
       this.recordRemoved(p);
@@ -445,7 +445,7 @@ class Reviewer {
         x.role === p.role &&
         x.kind === p.kind &&
         x.handler === p.handler &&
-        !this.bi.has(x.key),
+        !this.baseInterfaces.has(x.key),
     );
 
     const before = this.consumers(this.base, p);
@@ -453,10 +453,12 @@ class Reviewer {
     // Un consommateur migré dans le même diff n'est plus en danger.
     const still = before.filter(
       (c) =>
-        this.hi.has(c.key) &&
+        this.headInterfaces.has(c.key) &&
         !(
           p.kind === 'message' &&
-          this.head.interfaces.some((x) => x.role === 'publish' && messageMatches(x, this.hi.get(c.key)!))
+          this.head.interfaces.some(
+            (x) => x.role === 'publish' && messageMatches(x, this.headInterfaces.get(c.key)!),
+          )
         ),
     );
 
@@ -472,21 +474,21 @@ class Reviewer {
     const lost = twin ? Object.keys(p.shape).filter((k) => !(k in twin.shape)) : [];
 
     if (lost.length) this.interfaces.at(-1)!.details.push(`champs retirés : ${lost.join(', ')}`);
-    this.lostPoints.push({ p, twin, still, lost });
+    this.lostPoints.push({ point: p, twin, still, lost });
   }
 
   private reportLostPoints(): void {
     // Un seul point par module et par nature : dix routes renommées sont une seule décision.
     for (const kind of ['http', 'grpc', 'message'] as const)
       for (const project of new Set(
-        this.lostPoints.filter((x) => x.p.kind === kind).map((x) => x.p.project),
+        this.lostPoints.filter((x) => x.point.kind === kind).map((x) => x.point.project),
       )) {
         this.reportLostGroup(kind, project);
       }
   }
 
   private reportLostGroup(kind: 'http' | 'message' | 'grpc', project: string): void {
-    const g = this.lostPoints.filter((x) => x.p.kind === kind && x.p.project === project);
+    const g = this.lostPoints.filter((x) => x.point.kind === kind && x.point.project === project);
     const broken = g.filter((x) => x.still.length);
     const still = broken.flatMap((x) => x.still);
     const what = kind === 'http' ? 'route' : kind === 'grpc' ? 'service gRPC' : 'canal';
@@ -503,11 +505,11 @@ class Reviewer {
       title: `${this.name(project)} ${renamed ? 'déplace' : 'retire'} ${g.length} ${plural}${still.length ? ` encore utilisée${broken.length > 1 ? 's' : ''} par ${this.names(still).join(', ')}`.replace('utilisée', kind === 'http' ? 'utilisée' : 'utilisé') : ''}`,
       detail: `${g
         .slice(0, MAX_ROUTES)
-        .map((x) => `${x.p.label}${x.twin ? ` → ${x.twin.label}` : ''}`)
+        .map((x) => `${x.point.label}${x.twin ? ` → ${x.twin.label}` : ''}`)
         .join(
           ' ; ',
         )}${g.length > MAX_ROUTES ? ` (+${g.length - MAX_ROUTES})` : ''}.${lost.length ? ` Champs également retirés : ${lost.join(', ')}.` : ''} ${still.length ? `Appels restants : ${[...new Set(still.map((c) => `\`${c.handler}\``))].slice(0, MAX_PLACES).join(', ')}.` : 'Aucun consommateur restant dans ce dépôt ; des clients externes restent possibles.'}`,
-      locs: uniqLocs([...still.map((c) => c.loc), ...g.map((x) => x.twin?.loc ?? x.p.loc)]).slice(
+      locs: uniqLocs([...still.map((c) => c.loc), ...g.map((x) => x.twin?.loc ?? x.point.loc)]).slice(
         0,
         MAX_ROUTE_PLACES,
       ),
@@ -523,13 +525,13 @@ class Reviewer {
 
   private comparePatterns(): void {
     this.patterns = {
-      added: this.minus(this.sure(this.head), this.sure(this.base), this.pk),
-      removed: this.minus(this.sure(this.base), this.sure(this.head), this.pk),
+      added: this.minus(this.sure(this.head), this.sure(this.base), this.patternKey),
+      removed: this.minus(this.sure(this.base), this.sure(this.head), this.patternKey),
       changed: [],
     };
 
     for (const after of this.sure(this.head)) {
-      const before = this.bpt.get(this.pk(after));
+      const before = this.basePatterns.get(this.patternKey(after));
 
       if (!before) continue;
       const r = (p: PatternInstance) => new Set(p.roles.map((x) => `${x.role} ${x.name}`));
@@ -557,12 +559,12 @@ class Reviewer {
         decision: {
           question: `${p.name} justifie-t-il un module à part ?`,
           options: [
-            this.opt(
+            this.option(
               'Module dédié',
               ['Frontière explicite', 'Cycle de vie propre'],
               ['Configuration et livraison supplémentaires'],
             ),
-            this.opt(
+            this.option(
               'Package dans un module existant',
               ['Moins de structure'],
               ['Frontière plus facile à franchir'],
@@ -571,7 +573,9 @@ class Reviewer {
         },
       });
 
-    for (const r of this.refs.added.filter((x) => this.bp.has(x.from) && this.bp.has(x.to) && x.uses))
+    for (const r of this.refs.added.filter(
+      (x) => this.baseProjects.has(x.from) && this.baseProjects.has(x.to) && x.uses,
+    ))
       this.findings.push({
         rule: 'NOUVELLE-DEPENDANCE',
         severity: 'faible',
@@ -608,12 +612,12 @@ class Reviewer {
       decision: {
         question: `Adopter ${t} ?`,
         options: [
-          this.opt(
+          this.option(
             `Adopter ${t}`,
             ['Répond au besoin exprimé'],
             ['Exploitation, supervision et compétences à prévoir'],
           ),
-          this.opt(
+          this.option(
             'Réutiliser l’existant',
             ['Rien de nouveau à exploiter'],
             ['Compromis fonctionnels possibles'],
@@ -648,14 +652,16 @@ class Reviewer {
       (o) => o !== t && o.lang === t.lang && o.name === t.name && !(this.added.includes(o) && o.id < t.id),
     );
 
-    const same = twins.map((o) => ({ o, s: similar(o, t) })).sort((a, b) => b.s - a.s)[0];
+    const same = twins
+      .map((observer) => ({ o: observer, score: similar(observer, t) }))
+      .sort((a, b) => b.score - a.score)[0];
 
     if (same)
       this.findings.push({
         rule: 'DOUBLON',
-        severity: same.s >= CLOSE_COPY ? 'moyenne' : 'faible',
+        severity: same.score >= CLOSE_COPY ? 'moyenne' : 'faible',
         title: `${t.name} existe déjà dans ${this.name(same.o.project)}`,
-        detail: `Même nom, structure commune à ${Math.round(same.s * 100)} % : ${this.name(t.project)} › ${t.module} et ${this.name(same.o.project)} › ${same.o.module}.`,
+        detail: `Même nom, structure commune à ${Math.round(same.score * 100)} % : ${this.name(t.project)} › ${t.module} et ${this.name(same.o.project)} › ${same.o.module}.`,
         locs: [
           { file: t.file, line: t.line },
           { file: same.o.file, line: same.o.line },
@@ -664,12 +670,12 @@ class Reviewer {
         decision: {
           question: `Un seul ${t.name} ou deux ?`,
           options: [
-            this.opt(
+            this.option(
               'Réutiliser l’existant',
               ['Une seule définition à faire évoluer'],
               ['Dépendance vers son module'],
             ),
-            this.opt(
+            this.option(
               'Garder deux types distincts',
               ['Contextes indépendants'],
               ['Conversions, et confusion si le nom reste identique'],
@@ -689,16 +695,16 @@ class Reviewer {
         (f) =>
           f.path !== t.file &&
           [...f.functions, f.top, ...f.types.flatMap((x) => x.methods)].some(
-            (fn) => fn.refs.includes(t.name) || fn.params.some((p) => p.type.includes(t.name)),
+            (fn) => fn.references.includes(t.name) || fn.parameters.some((p) => p.type.includes(t.name)),
           ),
       ) ||
       this.head.files
         .find((f) => f.path === t.file)!
         .functions.some(
           (fn) =>
-            fn.refs.includes(t.name) ||
-            (fn.ret ?? '').includes(t.name) ||
-            fn.params.some((p) => p.type.includes(t.name)),
+            fn.references.includes(t.name) ||
+            (fn.returnType ?? '').includes(t.name) ||
+            fn.parameters.some((p) => p.type.includes(t.name)),
         );
 
     const wired =
@@ -746,12 +752,15 @@ class Reviewer {
   }
 
   private addAuditFindings(): void {
-    [this.ab, this.ah] = [
+    [this.baseFindings, this.headFindings] = [
       audit(this.base, this.config, this.reference),
       audit(this.head, this.config, this.reference),
     ];
 
-    [this.kb, this.kh] = [new Set(this.ab.map((f) => f.key)), new Set(this.ah.map((f) => f.key))];
+    [this.baseKeys, this.headKeys] = [
+      new Set(this.baseFindings.map((f) => f.key)),
+      new Set(this.headFindings.map((f) => f.key)),
+    ];
 
     // L'appel cassé par un retrait de route est déjà couvert par INTERFACE-SUPPRIMEE.
     const covered = new Set(
@@ -761,10 +770,10 @@ class Reviewer {
     );
 
     this.findings.push(
-      ...this.ah
+      ...this.headFindings
         .filter(
           (f) =>
-            !this.kb.has(f.key) &&
+            !this.baseKeys.has(f.key) &&
             !(f.rule === 'APPEL-SANS-ROUTE' && covered.has(`${f.locs[0].file}:${f.locs[0].line}`)),
         )
         .map(this.strip),
@@ -783,7 +792,7 @@ class Reviewer {
       : projectName(this.base, id);
   }
 
-  private pid(s: Snapshot): Map<string, Project> {
+  private projectsById(s: Snapshot): Map<string, Project> {
     return new Map(s.projects.map((p) => [p.id, p]));
   }
 
@@ -825,7 +834,7 @@ class Reviewer {
     return s.patterns.filter(isSure);
   }
 
-  private opt(n: string, pros: string[], cons: string[]): DecisionOption {
+  private option(n: string, pros: string[], cons: string[]): DecisionOption {
     return { name: n, pros, cons };
   }
 
@@ -978,7 +987,7 @@ class Reviewer {
     }
   }
 
-  private n(s: Severity): number {
+  private rankOf(s: Severity): number {
     return this.findings.filter((f) => f.severity === s).length;
   }
 }

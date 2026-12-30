@@ -36,10 +36,10 @@ const esc = (s: string) =>
 
 /** Identifiants stables et valides : préfixés, sans mot réservé possible. */
 class Ids {
-  #m = new Map<string, string>();
+  #names = new Map<string, string>();
   #used = new Set<string>();
   get(key: string, hint = key): string {
-    let id = this.#m.get(key);
+    let id = this.#names.get(key);
 
     if (!id) {
       const base = 'n_' + (hint.replace(NON_ALPHANUMERIC, '_').replace(OUTER_UNDERSCORES, '') || 'x');
@@ -47,14 +47,14 @@ class Ids {
       id = base;
       for (let i = 2; this.#used.has(id); i++) id = `${base}_${i}`;
       this.#used.add(id);
-      this.#m.set(key, id);
+      this.#names.set(key, id);
     }
 
     return id;
   }
   /** Identifiant Mermaid → clé d'origine, pour rendre les nœuds cliquables. */
   into(t?: Targets): void {
-    if (t) for (const [k, v] of this.#m) t[v] = k;
+    if (t) for (const [k, v] of this.#names) t[v] = k;
   }
 }
 export type Targets = Record<string, string>;
@@ -90,11 +90,11 @@ export function modulesMap(s: Snapshot, o: MapOptions = {}): string {
 }
 
 class ModulesMap {
-  private readonly o: MapOptions;
-  private readonly s: Snapshot;
+  private readonly options: MapOptions;
+  private readonly snapshot: Snapshot;
   private readonly ids = new Ids();
   private readonly out = ['flowchart LR'];
-  private readonly r: Review | undefined;
+  private readonly review: Review | undefined;
   private readonly extra: Project[];
   private readonly all: Project[];
   private readonly addedP: Set<string>;
@@ -102,26 +102,30 @@ class ModulesMap {
   private readonly kept: ProjectLink[];
   private readonly linked: Set<string>;
   private readonly shown: Project[];
-  private readonly cls: string[] = [];
+  private readonly classLines: string[] = [];
   // Liens regroupés par couple et par nature, pour rester lisible.
   private readonly lines: { text: string; mark?: 'ajoute' | 'retire' }[] = [];
   private added!: Set<string>;
   private removed!: ProjectLink[];
   private readonly pairs = new Map<
     string,
-    { l: ProjectLink; labels: Set<string>; mark?: 'ajoute' | 'retire' }
+    { link: ProjectLink; labels: Set<string>; mark?: 'ajoute' | 'retire' }
   >();
   private readonly channels = new Map<string, Set<string>>();
 
   constructor(s: Snapshot, o: MapOptions = {}) {
-    this.o = o;
-    this.s = s;
-    this.r = this.o.review;
-    this.extra = this.r ? this.r.modules.removed : [];
-    this.all = [...this.s.projects, ...this.extra];
-    this.addedP = new Set(this.r?.modules.added.map((p) => p.id));
+    this.options = o;
+    this.snapshot = s;
+    this.review = this.options.review;
+    this.extra = this.review ? this.review.modules.removed : [];
+    this.all = [...this.snapshot.projects, ...this.extra];
+    this.addedP = new Set(this.review?.modules.added.map((p) => p.id));
     this.goneP = new Set(this.extra.map((p) => p.id));
-    this.kept = this.o.kinds ? this.s.links.filter((l) => this.o.kinds!.includes(l.kind)) : this.s.links;
+
+    this.kept = this.options.kinds
+      ? this.snapshot.links.filter((l) => this.options.kinds!.includes(l.kind))
+      : this.snapshot.links;
+
     this.linked = new Set(this.kept.flatMap((l) => [l.from, l.to]));
     this.shown = this.all.filter((p) => p.files > 0 || this.linked.has(p.id));
   }
@@ -131,19 +135,19 @@ class ModulesMap {
       .filter((p) => !p.parent || !this.all.some((q) => q.id === p.parent))
       .forEach((p) => this.visit(p.id, '  '));
 
-    this.added = new Set(this.r?.links.added.map(this.key));
+    this.added = new Set(this.review?.links.added.map(this.key));
 
-    this.removed = (this.r?.links.removed ?? []).filter(
-      (l) => !this.o.kinds || this.o.kinds.includes(l.kind),
+    this.removed = (this.review?.links.removed ?? []).filter(
+      (l) => !this.options.kinds || this.options.kinds.includes(l.kind),
     );
 
     this.pairLinks();
     this.writeLinks();
     this.writeExternal();
     this.styleLinks();
-    if (this.cls.length) this.out.push(...CLASSES, ...this.cls);
+    if (this.classLines.length) this.out.push(...CLASSES, ...this.classLines);
 
-    this.ids.into(this.o.targets);
+    this.ids.into(this.options.targets);
 
     return this.out.join('\n');
   }
@@ -165,7 +169,7 @@ class ModulesMap {
           if (!this.channels.has(l.channel!)) {
             this.channels.set(l.channel!, new Set());
             this.out.push(`  ${c}(["${esc(l.label)}<br/>${esc(l.tech)}"])`);
-            this.cls.push(`  class ${c} canal`);
+            this.classLines.push(`  class ${c} canal`);
           }
 
           // Un demi-lien n'est nouveau (ou retiré) que si aucun autre échange ne l'empruntait.
@@ -174,7 +178,8 @@ class ModulesMap {
             this.channels.get(l.channel!)!.add(t);
 
             const other =
-              this.r && (mark === 'ajoute' ? this.r.base.links : mark === 'retire' ? this.r.head.links : []);
+              this.review &&
+              (mark === 'ajoute' ? this.review.base.links : mark === 'retire' ? this.review.head.links : []);
 
             this.lines.push({
               text: t,
@@ -189,7 +194,7 @@ class ModulesMap {
   }
 
   private writeLinks(): void {
-    for (const { l, labels, mark } of this.pairs.values()) {
+    for (const { link: l, labels, mark } of this.pairs.values()) {
       const [a, b] = [this.ids.get(`p:${l.from}`), this.ids.get(`p:${l.to}`)];
       const ls = [...labels];
 
@@ -208,14 +213,14 @@ class ModulesMap {
   }
 
   private writeExternal(): void {
-    if (this.o.external)
+    if (this.options.external)
       for (const [host, ps] of groupBy(
-        this.s.interfaces.filter(
+        this.snapshot.interfaces.filter(
           (i) =>
             i.kind === 'http' &&
             i.role === 'client' &&
             i.host &&
-            !this.s.links.some(
+            !this.snapshot.links.some(
               (l) =>
                 l.kind === 'http' &&
                 l.from === i.project &&
@@ -227,7 +232,7 @@ class ModulesMap {
         const n = this.ids.get(`x:${host}`, host);
 
         this.out.push(`  ${n}{{"${esc(host)}"}}`);
-        this.cls.push(`  class ${n} externe`);
+        this.classLines.push(`  class ${n} externe`);
         for (const p of new Set(ps.map((i) => i.project)))
           this.lines.push({ text: `${this.ids.get(`p:${p}`)} ==> ${n}` });
       }
@@ -249,7 +254,7 @@ class ModulesMap {
       );
   }
 
-  private kids(id: string | undefined): Project[] {
+  private childrenOf(id: string | undefined): Project[] {
     return this.all.filter((p) => p.parent === id && p.id !== id);
   }
 
@@ -261,16 +266,16 @@ class ModulesMap {
       `${pad}${n}["${esc(p.name)}<br/>${[p.langs.map((l) => LANG_LABEL[l] ?? l).join('/') || BUILD_LABEL[p.build], p.types ? `${p.types} type${p.types > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}"]`,
     );
 
-    if (this.addedP.has(p.id)) this.cls.push(`  class ${n} ajoute`);
-    if (this.goneP.has(p.id)) this.cls.push(`  class ${n} retire`);
+    if (this.addedP.has(p.id)) this.classLines.push(`  class ${n} ajoute`);
+    if (this.goneP.has(p.id)) this.classLines.push(`  class ${n} retire`);
   }
 
   private visit(id: string, pad: string): void {
     const p = this.all.find((x) => x.id === id)!;
-    const ch = this.kids(id);
+    const ch = this.childrenOf(id);
 
     const visible = (q: string): boolean =>
-      this.shown.some((x) => x.id === q) || this.kids(q).some((c) => visible(c.id));
+      this.shown.some((x) => x.id === q) || this.childrenOf(q).some((c) => visible(c.id));
 
     const inner = ch.filter((c) => visible(c.id));
 
@@ -290,7 +295,7 @@ class ModulesMap {
 
   private push(l: ProjectLink, mark?: 'ajoute' | 'retire'): void {
     const k = `${l.kind}|${l.from}|${l.to}|${mark ?? ''}`;
-    const e = this.pairs.get(k) ?? this.pairs.set(k, { l, labels: new Set(), mark }).get(k)!;
+    const e = this.pairs.get(k) ?? this.pairs.set(k, { link: l, labels: new Set(), mark }).get(k)!;
 
     if (l.kind !== 'library') e.labels.add(l.label);
   }
@@ -363,7 +368,7 @@ export function classDiagram(s: Snapshot, types: TypeDecl[], o: ClassOptions = {
   const nm = o.members ?? MAX_MEMBERS;
 
   for (const t of list) {
-    pushClass({ ids, t, o, nm, out });
+    pushClass({ ids, type: t, options: o, maxMembers: nm, out });
   }
 
   const ARROW = { extends: '--|>', implements: '..|>', holds: '-->', creates: '..>', uses: '..>' };
@@ -380,13 +385,13 @@ export function classDiagram(s: Snapshot, types: TypeDecl[], o: ClassOptions = {
 
 interface PushClassInput {
   ids: Ids;
-  t: TypeDecl;
-  o: ClassOptions;
-  nm: number;
+  type: TypeDecl;
+  options: ClassOptions;
+  maxMembers: number;
   out: string[];
 }
 
-function pushClass({ ids, t, o, nm, out }: PushClassInput): void {
+function pushClass({ ids, type: t, options: o, maxMembers: nm, out }: PushClassInput): void {
   const id = ids.get(t.id, t.name);
   const body: string[] = [];
 
@@ -407,7 +412,7 @@ function pushClass({ ids, t, o, nm, out }: PushClassInput): void {
       body.push(`${VIS[f.visibility]}${generic(f.type) || 'any'} ${f.name.replace(NON_WORD, '')}`);
   for (const m of ms.slice(0, nm))
     body.push(
-      `${VIS[m.visibility]}${m.name.replace(NON_WORD, '') || 'iterator'}(${m.params.map((p) => generic(p.type || p.name)).join(', ')})${m.isAbstract ? '*' : m.isStatic ? '$' : ''} ${m.ret ? generic(m.ret) : ''}`.trimEnd(),
+      `${VIS[m.visibility]}${m.name.replace(NON_WORD, '') || 'iterator'}(${m.parameters.map((p) => generic(p.type || p.name)).join(', ')})${m.isAbstract ? '*' : m.isStatic ? '$' : ''} ${m.returnType ? generic(m.returnType) : ''}`.trimEnd(),
     );
   const more = Math.max(0, fs.length - nm) + Math.max(0, ms.length - nm);
 

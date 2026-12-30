@@ -15,15 +15,19 @@ export interface Loc {
  * l'extraction garde des références, résolues plus tard par `Index.str`.
  */
 export type StrPart =
-  | { lit: string }
-  | { ref: string; dflt?: Str; /** Arguments, quand la référence est un appel. */ args?: Str[] };
+  | { literal: string }
+  | {
+      reference: string;
+      fallback?: Str;
+      /** Arguments, quand la référence est un appel. */ argumentList?: Str[];
+    };
 export type Str = StrPart[];
 
 export interface Arg {
   text: string;
-  str?: Str;
+  string?: Str;
   /** Propriétés d'un objet littéral TS ou d'une annotation Java. */
-  props?: Record<string, Arg>;
+  properties?: Record<string, Arg>;
   /** Éléments d'un tableau littéral. */
   items?: Arg[];
   /** Texte que rend une fonction écrite ici : `(id) => `/orders/${id}``. */
@@ -37,8 +41,8 @@ export interface Arg {
 export interface Call {
   name: string;
   /** Texte du receveur, sans blancs superflus (`this.repo`, `self.inner.lock()`, `Foo`). */
-  recv?: string;
-  args: Arg[];
+  receiver?: string;
+  argumentList: Arg[];
   line: number;
   start: number;
   end: number;
@@ -48,8 +52,8 @@ export interface Call {
 
 export interface Annotation {
   name: string;
-  args: Arg[];
-  props: Record<string, Arg>;
+  argumentList: Arg[];
+  properties: Record<string, Arg>;
   text: string;
 }
 
@@ -63,7 +67,7 @@ export interface Local {
   text: string;
   /** Type écrit dans la déclaration. */
   type?: string;
-  str?: Str;
+  string?: Str;
   start: number;
   end: number;
 }
@@ -93,8 +97,8 @@ export type Visibility = 'public' | 'protected' | 'package' | 'private';
 export interface Fn {
   name: string;
   kind: 'method' | 'constructor' | 'function' | 'module';
-  params: Param[];
-  ret?: string;
+  parameters: Param[];
+  returnType?: string;
   isAsync?: boolean;
   annotations: Annotation[];
   visibility: Visibility;
@@ -106,14 +110,14 @@ export interface Fn {
   /** Texte rendu, quand la fonction ne fait qu'assembler une adresse. */
   gives?: Str;
   calls: Call[];
-  loops: { over: string; vars: string[] }[];
+  loops: { over: string; variables: string[] }[];
   flows: Flow[];
   locals: Record<string, Local>;
   /** Fonctions écrites à l'intérieur : `read` pour une fonction locale, `commands.open` pour celle d'un objet. TypeScript seulement. */
-  closures?: Record<string, { params: string[]; line: number; start: number; end: number }>;
+  closures?: Record<string, { parameters: string[]; line: number; start: number; end: number }>;
   assigns: { field: string; value: string; start: number; end: number }[];
   /** Identifiants commençant par une majuscule : candidats à la résolution de type. */
-  refs: string[];
+  references: string[];
   code?: string;
   span?: Span;
 }
@@ -127,7 +131,7 @@ export interface Field {
   annotations: Annotation[];
   line: number;
   value?: Str;
-  init?: string;
+  initializer?: string;
   endLine?: number;
   code?: string;
   span?: Span;
@@ -141,7 +145,7 @@ export interface MarkupAct {
   event: string;
   code: string;
   line: number;
-  prop?: string;
+  property?: string;
   /** Prop qui porte le texte du bouton. */ value?: string;
   to?: Str;
   child?: string;
@@ -149,7 +153,7 @@ export interface MarkupAct {
   does?: Fn;
 }
 export interface Markup {
-  acts: MarkupAct[];
+  actions: MarkupAct[];
   shows: { code: string; line: number }[];
   children: string[];
 }
@@ -175,7 +179,7 @@ export interface TypeDecl {
   methods: Fn[];
   variants: string[];
   /** Composant React : ce que montre son JSX. */
-  ui?: Markup;
+  markup?: Markup;
   /** Empreinte de ce qui n'est pas dans ses méthodes. */
   code?: string;
   span?: Span;
@@ -200,7 +204,7 @@ export interface FileFacts {
   lang: Lang;
   project: string;
   module: string;
-  pkg?: string;
+  packageName?: string;
   imports: Import[];
   reexports: Import[];
   types: TypeDecl[];

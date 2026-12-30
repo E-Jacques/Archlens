@@ -27,11 +27,11 @@ const noted = (f: Field, n: string) => f.annotations.some((a) => a.name === n);
 function nature(name: string, at: Target, rs: Resolver, depth = 0): 'chargement' | 'envoi' | undefined {
   if (SENDS.test(name)) return 'envoi';
   if (LOADS.test(name)) return 'chargement';
-  const t = depth < MAX_HOOK_DEPTH ? rs.call({ name, args: [] }, at) : undefined;
+  const t = depth < MAX_HOOK_DEPTH ? rs.call({ name, argumentList: [] }, at) : undefined;
 
   if (!t) return undefined;
 
-  for (const c of t.fn.calls)
+  for (const c of t.callable.calls)
     if (HOOK_NAME.test(c.name) && !REACT_HOOK.test(c.name)) {
       const n = nature(c.name, t, rs, depth + 1);
 
@@ -42,17 +42,17 @@ function nature(name: string, at: Target, rs: Resolver, depth = 0): 'chargement'
 }
 
 export const reactState: StateAdapter = {
-  prepare({ ix, rs }: Ctx) {
+  prepare({ index: ix, resolver: rs }: Ctx) {
     for (const t of ix.types)
-      if (t.ui)
+      if (t.markup)
         for (const f of t.fields) {
           if (!HOOK_NAME.test(f.type) || noted(f, 'envoi') || noted(f, 'chargement')) continue;
           const file = ix.byPath.get(t.file)!;
-          const n = nature(f.type, { file, fn: file.top }, rs);
+          const n = nature(f.type, { file, callable: file.top }, rs);
 
-          if (n) f.annotations.push({ name: n, args: [], props: {}, text: '' });
+          if (n) f.annotations.push({ name: n, argumentList: [], properties: {}, text: '' });
           else if (ix.resolve(f.type, t.file)?.annotations[0]?.name === 'zustand')
-            f.annotations.push({ name: 'magasin', args: [], props: {}, text: '' });
+            f.annotations.push({ name: 'magasin', argumentList: [], properties: {}, text: '' });
         }
   },
   member(f: Field): Member {
@@ -64,13 +64,13 @@ export const reactState: StateAdapter = {
     if (STATE_HOOK.test(f.type)) return { kind: 'état', note: f.type };
     if (MEMO_HOOK.test(f.type)) return { kind: 'calcul', note: 'useMemo' };
     if (PLUMBING_HOOK.test(f.type)) return { kind: 'rien', note: '' };
-    if (LOADER_DATA_TYPE.test(f.type) || LOADER_DATA_CALL.test(f.init ?? ''))
+    if (LOADER_DATA_TYPE.test(f.type) || LOADER_DATA_CALL.test(f.initializer ?? ''))
       return { kind: 'entrée', note: 'useLoaderData' };
 
     return { kind: 'valeur', note: f.type || 'valeur' };
   },
   writes(c) {
-    const m = THIS_FIELD.exec(c.recv ?? '');
+    const m = THIS_FIELD.exec(c.receiver ?? '');
 
     return m && STATE_WRITE_METHOD.test(c.name) ? m[1] : undefined;
   },

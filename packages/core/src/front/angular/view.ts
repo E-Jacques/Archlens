@@ -68,7 +68,7 @@ const isTag = (p: Piece): p is Tag => 'tag' in p;
 const isText = (p: Piece): p is Text => 'text' in p;
 
 export const component = (t: TypeDecl) =>
-  t.ui ? undefined : t.annotations.find((a) => a.name === 'Component');
+  t.markup ? undefined : t.annotations.find((a) => a.name === 'Component');
 const short = (s: string, n = 46) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
 const words = (s: string) => {
@@ -85,19 +85,19 @@ const selectors = new WeakMap<object, Map<string, TypeDecl[]>>();
 
 /** Composant du dépôt que désigne une balise, ou un attribut comme `rlButton`. */
 function childOf(cx: Ctx, tag: Tag, from: TypeDecl): TypeDecl | undefined {
-  let m = selectors.get(cx.ix);
+  let m = selectors.get(cx.index);
 
   if (!m) {
     m = new Map();
 
-    for (const t of cx.ix.types)
-      for (const s of (component(t)?.props.selector?.text ?? '').replace(OUTER_QUOTES, '').split(',')) {
+    for (const t of cx.index.types)
+      for (const s of (component(t)?.properties.selector?.text ?? '').replace(OUTER_QUOTES, '').split(',')) {
         const k = s.trim();
 
         if (k) (m.get(k) ?? m.set(k, []).get(k)!).push(t);
       }
 
-    selectors.set(cx.ix, m);
+    selectors.set(cx.index, m);
   }
 
   const c =
@@ -117,7 +117,9 @@ function childOf(cx: Ctx, tag: Tag, from: TypeDecl): TypeDecl | undefined {
     return i;
   };
 
-  return c.find((t) => cx.ix.resolve(t.name, from.file) === t) ?? [...c].sort((a, b) => near(b) - near(a))[0];
+  return (
+    c.find((t) => cx.index.resolve(t.name, from.file) === t) ?? [...c].sort((a, b) => near(b) - near(a))[0]
+  );
 }
 
 type Scope = Map<string, string>;
@@ -179,10 +181,10 @@ export const angularView: ViewAdapter = {
 };
 
 interface ReadBindingInput {
-  k: string;
-  v: string;
+  key: string;
+  value: string;
   label: string;
-  p: Tag;
+  parent: Tag;
   now: (e: string) => string;
   part: string;
   child: TypeDecl | undefined;
@@ -190,9 +192,9 @@ interface ReadBindingInput {
 }
 
 interface AddActionInput {
-  v: string;
+  value: string;
   on: string;
-  p: Tag;
+  parent: Tag;
   label: string;
   part: string;
   now: (e: string) => string;
@@ -201,8 +203,8 @@ interface AddActionInput {
 
 class TemplateReader {
   private readonly view: TypeDecl;
-  private readonly cx: Ctx;
-  private readonly out: View = { acts: [], shows: [], children: [] };
+  private readonly context: Ctx;
+  private readonly out: View = { actions: [], shows: [], children: [] };
   private url!: string;
   private file!: string;
   private readonly names = new Set<string>();
@@ -210,7 +212,7 @@ class TemplateReader {
 
   constructor(view: TypeDecl, cx: Ctx) {
     this.view = view;
-    this.cx = cx;
+    this.context = cx;
   }
 
   run(): View {
@@ -218,15 +220,15 @@ class TemplateReader {
 
     if (!c) return this.out;
 
-    this.url = c.props.templateUrl?.text.replace(OUTER_QUOTES, '');
+    this.url = c.properties.templateUrl?.text.replace(OUTER_QUOTES, '');
 
     this.file = this.url ? P.normalize(P.join(P.dirname(this.view.file), this.url)) : this.view.file;
 
-    const src = this.url ? this.cx.html(this.file) : c.props.template?.text;
+    const src = this.url ? this.context.html(this.file) : c.properties.template?.text;
 
     if (!src) return this.out;
 
-    for (const t of [this.view, ...this.cx.ix.supers(this.view)]) {
+    for (const t of [this.view, ...this.context.index.supers(this.view)]) {
       t.fields.forEach((f) => this.names.add(f.name));
       t.methods.forEach((m) => this.names.add(m.name));
     }
@@ -238,7 +240,7 @@ class TemplateReader {
 
   private readonly has = (n: string): boolean => this.names.has(n) && n !== '<init>';
 
-  private loc(line: number): { file: string; line: number } {
+  private locate(line: number): { file: string; line: number } {
     return { file: this.file, line: this.url ? line : this.view.line };
   }
 
@@ -251,10 +253,10 @@ class TemplateReader {
           : isTag(p)
             ? ICON_TAG.test(p.tag)
               ? ''
-              : this.words1(p.kids)
+              : this.words1(p.children)
             : p.block === 'let'
               ? ''
-              : this.words1(p.kids),
+              : this.words1(p.children),
       )
       .filter(Boolean)
       .join(' ')
@@ -264,7 +266,7 @@ class TemplateReader {
 
   private nested(ps: Piece[]): boolean {
     return ps.some(
-      (p) => !isText(p) && ((!isTag(p) && TRANSPARENT_BLOCK.test(p.block)) || this.nested(p.kids)),
+      (p) => !isText(p) && ((!isTag(p) && TRANSPARENT_BLOCK.test(p.block)) || this.nested(p.children)),
     );
   }
 
@@ -274,16 +276,16 @@ class TemplateReader {
 
       const n =
         isTag(p) && ICON_LIKE_TAG.test(p.tag)
-          ? (this.attr(p, 'name', 'icon') ??
+          ? (this.attributeOf(p, 'name', 'icon') ??
             LIGATURE_NAME.exec(
-              p.kids
+              p.children
                 .map((q) => (isText(q) ? q.text : ''))
                 .join('')
                 .trim(),
             )?.[0])
           : undefined;
 
-      const r = n ?? this.icon(p.kids);
+      const r = n ?? this.icon(p.children);
 
       if (r) return r;
     }
@@ -291,7 +293,7 @@ class TemplateReader {
     return undefined;
   }
 
-  private attr(t: Tag, ...ns: string[]): string | undefined {
+  private attributeOf(t: Tag, ...ns: string[]): string | undefined {
     for (const n of ns)
       for (const [k, v] of t.attrs)
         if (v && (k === n ? v : (k === `[${n}]` || k === `[attr.${n}]`) && this.literal(v)))
@@ -301,19 +303,19 @@ class TemplateReader {
   }
 
   private said(t: Tag): string {
-    const own = ACTION_TAG.test(t.tag) || !this.nested(t.kids) ? this.words1(t.kids) : '';
+    const own = ACTION_TAG.test(t.tag) || !this.nested(t.children) ? this.words1(t.children) : '';
 
     return short(
-      this.attr(t, 'aria-label') ??
+      this.attributeOf(t, 'aria-label') ??
         (LETTER_OR_DIGIT.test(own) && own.length < MAX_LABEL ? own : undefined) ??
-        this.attr(t, 'actionLabel', 'label', 'heading', 'title', 'placeholder', 'alt', 'name') ??
+        this.attributeOf(t, 'actionLabel', 'label', 'heading', 'title', 'placeholder', 'alt', 'name') ??
         '',
     );
   }
 
   /** Un bouton qui n'affiche qu'une valeur porte le nom de cette valeur. */
   private shown(t: Tag): string {
-    const e = t.kids.flatMap((k) =>
+    const e = t.children.flatMap((k) =>
       isText(k) ? [...k.text.matchAll(INTERPOLATED_REFERENCE)].map((m) => m[1]) : [],
     )[0];
 
@@ -325,11 +327,11 @@ class TemplateReader {
   private submit(t: Tag): string {
     const find = (ps: Piece[]): string => {
       for (const p of ps) {
-        if (isTag(p) && BUTTON_TAG.test(p.tag) && this.attr(p, 'type') !== 'button' && this.said(p))
+        if (isTag(p) && BUTTON_TAG.test(p.tag) && this.attributeOf(p, 'type') !== 'button' && this.said(p))
           return this.said(p);
 
         if (!isText(p)) {
-          const r = find(p.kids);
+          const r = find(p.children);
 
           if (r) return r;
         }
@@ -338,7 +340,7 @@ class TemplateReader {
       return '';
     };
 
-    return find(t.kids);
+    return find(t.children);
   }
 
   private walk(ps: Piece[], scope: Scope, near?: Tag): void {
@@ -350,15 +352,15 @@ class TemplateReader {
       if (isText(p)) {
         const found = [...p.text.matchAll(INTERPOLATION)].map((m) => code(m[1]));
 
-        for (const f of found) this.out.shows.push({ code: f, at: this.loc(p.line) });
+        for (const f of found) this.out.shows.push({ code: f, at: this.locate(p.line) });
         continue;
       }
 
       if (!isTag(p)) {
         if (p.block === 'let') {
-          const k = p.expr.indexOf('=');
+          const k = p.expression.indexOf('=');
 
-          sc = new Map(sc).set(p.expr.slice(0, k), `(${code(p.expr.slice(k + 1))})`);
+          sc = new Map(sc).set(p.expression.slice(0, k), `(${code(p.expression.slice(k + 1))})`);
           continue;
         }
 
@@ -369,7 +371,7 @@ class TemplateReader {
       const inner = this.readDirectives(sc, p, code);
 
       const now = (e: string) => code(e, inner);
-      const child = childOf(this.cx, p, this.view);
+      const child = childOf(this.context, p, this.view);
 
       if (child && !this.out.children.includes(child)) this.out.children.push(child);
       const part = child ? words(child.name.replace(COMPONENT_SUFFIX, '')) : '';
@@ -377,15 +379,24 @@ class TemplateReader {
       const reads: string[] = [];
 
       for (const [k, v] of p.attrs) {
-        this.readBinding({ k, v, label, p, now, part, child, reads });
+        this.readBinding({ key: k, value: v, label, parent: p, now, part, child, reads });
       }
 
-      for (const x of reads) this.out.shows.push({ code: x, at: this.loc(p.line) });
-      this.walk(p.kids, inner, p);
+      for (const x of reads) this.out.shows.push({ code: x, at: this.locate(p.line) });
+      this.walk(p.children, inner, p);
     }
   }
 
-  private readBinding({ k, v, label, p, now, part, child, reads }: ReadBindingInput): void {
+  private readBinding({
+    key: k,
+    value: v,
+    label,
+    parent: p,
+    now,
+    part,
+    child,
+    reads,
+  }: ReadBindingInput): void {
     const on = EVENT_BINDING.exec(k)?.[1];
     const two = TWO_WAY_BINDING.exec(k)?.[1];
     const bind = PROPERTY_BINDING.exec(k)?.[1];
@@ -396,23 +407,23 @@ class TemplateReader {
       (bind && ROUTE_ARRAY.test(v)) ||
       (HREF.test(k) && ABSOLUTE_PATH.test(v))
     )
-      this.out.acts.push({
+      this.out.actions.push({
         label,
         event: 'lien',
         code: '',
-        at: this.loc(p.line),
+        at: this.locate(p.line),
         link: bind ? now(v) : `'${v}'`,
       });
     else if (on && v && !EVENT_CONTROL_CALL.test(v)) {
-      this.addAction({ v, on, p, label, part, now, child });
+      this.addAction({ value: v, on, parent: p, label, part, now, child });
     } else if (two && v) {
       reads.push(now(v));
       if (this.has(v.split(MEMBER_OR_CALL)[0]))
-        this.out.acts.push({
+        this.out.actions.push({
           label: label || words(v),
           event: 'saisie',
           code: `${now(v)}.set($event)`,
-          at: this.loc(p.line),
+          at: this.locate(p.line),
         });
     } else if (bind && v) {
       if (!IGNORED_ATTRIBUTE.test(bind)) reads.push(now(v));
@@ -420,13 +431,13 @@ class TemplateReader {
       reads.push(...[...v.matchAll(INTERPOLATION)].map((m) => now(m[1])));
   }
 
-  private addAction({ v, on, p, label, part, now, child }: AddActionInput): void {
+  private addAction({ value: v, on, parent: p, label, part, now, child }: AddActionInput): void {
     const f = CALLED_MEMBER.exec(v);
     const h = f && WRITE_METHOD.test(f[2]) ? (f[1] ?? on) : f?.[2];
     const what = SUBMIT_EVENT.test(on) ? this.submit(p) || label : label;
-    const sign = this.icon(p.kids);
+    const sign = this.icon(p.children);
 
-    this.out.acts.push({
+    this.out.actions.push({
       label:
         what && what === part
           ? `${what} : ${words(on).toLowerCase()}`
@@ -438,7 +449,7 @@ class TemplateReader {
               : words(h ?? on)),
       event: on,
       code: now(v),
-      at: this.loc(p.line),
+      at: this.locate(p.line),
       ...(!what && this.shown(p) ? { value: this.shown(p) } : {}),
       ...(child
         ? {
@@ -465,7 +476,7 @@ class TemplateReader {
 
         if (m) {
           inner = new Map(inner).set(m[1], `(${code(m[2])})`);
-          this.out.shows.push({ code: code(m[2]), at: this.loc(p.line) });
+          this.out.shows.push({ code: code(m[2]), at: this.locate(p.line) });
         }
       }
 
@@ -474,7 +485,7 @@ class TemplateReader {
         const as = AS_ALIAS.exec(v)?.[1];
 
         if (as) inner = new Map(inner).set(as, `(${code(e.replace(AS_CLAUSE, ''))})`);
-        this.out.shows.push({ code: code(e.replace(AS_CLAUSE, '')), at: this.loc(p.line) });
+        this.out.shows.push({ code: code(e.replace(AS_CLAUSE, '')), at: this.locate(p.line) });
       }
 
       if (REFERENCE_OR_LET.test(k)) inner = new Map(inner).set(k.replace(REFERENCE_OR_LET, ''), '');
@@ -487,20 +498,20 @@ class TemplateReader {
     let inner = sc;
 
     if (p.block === 'for') {
-      const m = FOR_BLOCK.exec(p.expr);
+      const m = FOR_BLOCK.exec(p.expression);
 
       if (m) {
         inner = new Map(sc).set(m[1], `(${code(m[2])})`);
         for (const v of ['$index', '$first', '$last', '$count', '$odd', '$even']) inner.set(v, '');
-        this.out.shows.push({ code: code(m[2]), at: this.loc(p.line) });
+        this.out.shows.push({ code: code(m[2]), at: this.locate(p.line) });
       }
-    } else if (CONDITION_BLOCK.test(p.block) && p.expr) {
-      const [e, as] = p.expr.split(BLOCK_ALIAS);
+    } else if (CONDITION_BLOCK.test(p.block) && p.expression) {
+      const [e, as] = p.expression.split(BLOCK_ALIAS);
 
       if (as) inner = new Map(sc).set(as.trim(), `(${code(e)})`);
-      if (p.block !== 'case') this.out.shows.push({ code: code(e), at: this.loc(p.line) });
+      if (p.block !== 'case') this.out.shows.push({ code: code(e), at: this.locate(p.line) });
     }
 
-    this.walk(p.kids, inner, near);
+    this.walk(p.children, inner, near);
   }
 }

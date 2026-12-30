@@ -37,10 +37,10 @@ const rows = (id: string) => typesOf(id);
 const opened = new Set<string>();
 
 interface Spot {
-  k: string;
+  key: string;
   id: string;
   pack?: string;
-  cls?: string;
+  classId?: string;
 }
 
 export function Modules({ focus }: { focus?: string }) {
@@ -49,29 +49,29 @@ export function Modules({ focus }: { focus?: string }) {
     [...code].sort((a, b) => b.types - a.types)[0]?.id;
 
   if (!first) return <Page title="Modules" lead="Aucun code analysable dans ce dépôt." />;
-  let at: Spot = { k: 'm', id: first };
+  let at: Spot = { key: 'm', id: first };
 
   if (focus) {
-    at = { k: focus[0], id: focus.slice(2) };
+    at = { key: focus[0], id: focus.slice(2) };
 
-    if (at.k === 'p') {
+    if (at.key === 'p') {
       const q = packages.get(at.id);
 
-      at = { k: 'm', id: q?.project ?? '', pack: q?.name };
+      at = { key: 'm', id: q?.project ?? '', pack: q?.name };
     }
 
     // `c:` : une classe, montrée parmi celles de son module.
-    if (at.k === 'c') {
+    if (at.key === 'c') {
       const t = types.get(at.id);
 
-      at = { k: 'm', id: t?.project ?? '', cls: t?.id };
+      at = { key: 'm', id: t?.project ?? '', classId: t?.id };
     }
 
-    if (at.k === 'm' && projects.has(at.id) && !projects.get(at.id)!.files) at.k = 's';
-    if (at.k === 'm' ? !projects.has(at.id) : !system(at.id)) at = { k: 'm', id: first };
+    if (at.key === 'm' && projects.has(at.id) && !projects.get(at.id)!.files) at.key = 's';
+    if (at.key === 'm' ? !projects.has(at.id) : !system(at.id)) at = { key: 'm', id: first };
   }
 
-  const { k, id, pack, cls } = at;
+  const { key: k, id, pack, classId: cls } = at;
 
   return (
     <Page title="Modules" lead={<ModulesLead />}>
@@ -82,7 +82,11 @@ export function Modules({ focus }: { focus?: string }) {
           name={k === 's' ? 'Système' : 'Module'}
         />
         <div class="detail" key={`${k}:${id}:${pack ?? ''}`}>
-          {k === 's' ? <SystemDetail s={system(id)!} /> : <ModuleDetail id={id} pack={pack} cls={cls} />}
+          {k === 's' ? (
+            <SystemDetail system={system(id)!} />
+          ) : (
+            <ModuleDetail id={id} pack={pack} classId={cls} />
+          )}
         </div>
       </div>
     </Page>
@@ -114,7 +118,7 @@ function nodes(s: System) {
     return x && x.id !== s.id && x.id !== '.' ? x.id : undefined;
   };
 
-  const kids = new Map<string | undefined, string[]>();
+  const children = new Map<string | undefined, string[]>();
   const seen = new Set<string>();
 
   const put = (m: string) => {
@@ -122,13 +126,13 @@ function nodes(s: System) {
     seen.add(m);
     const p = up(m);
 
-    (kids.get(p) ?? kids.set(p, []).get(p)!).push(m);
+    (children.get(p) ?? children.set(p, []).get(p)!).push(m);
     if (p) put(p);
   };
 
   s.modules.forEach(put);
 
-  return { kids, inside: new Set(s.modules) };
+  return { kids: children, inside: new Set(s.modules) };
 }
 
 /** Déplie le chemin jusqu'à ce qui est montré. Au premier affichage, un petit dépôt s'ouvre en entier. */
@@ -152,8 +156,8 @@ interface TreeRowProps {
   at: string;
   depth: number;
   right: string;
-  kids?: boolean;
-  cls: string;
+  hasChildren?: boolean;
+  className: string;
   act: () => void;
   title?: string;
   children: string;
@@ -166,8 +170,8 @@ function TreeRow({
   at,
   depth,
   right,
-  kids,
-  cls,
+  hasChildren: kids,
+  className: cls,
   act,
   title,
   children,
@@ -208,12 +212,12 @@ function TreeRow({
 /** Les lignes de l'arbre : systèmes, modules, packages, classes. `s` : le texte du filtre. */
 class TreeRows {
   private readonly out: Kids[] = [];
-  private readonly s: string;
+  private readonly search: string;
   private readonly here: string;
   private readonly redraw: () => void;
 
   constructor(s: string, here: string, redraw: () => void) {
-    this.s = s;
+    this.search = s;
     this.here = here;
     this.redraw = redraw;
   }
@@ -225,18 +229,18 @@ class TreeRows {
   }
 
   private match(m: string): boolean {
-    const { s } = this;
+    const { search: s } = this;
 
     return !s || plain(pname(m)).includes(s) || rows(m).some((t) => plain(t.name).includes(s));
   }
 
   private isOpen(key: string): boolean {
-    return opened.has(key) || !!this.s;
+    return opened.has(key) || !!this.search;
   }
 
   private push(row: Omit<TreeRowProps, 'here' | 'filtered' | 'redraw'>): void {
     this.out.push(
-      <TreeRow key={row.at} {...row} here={this.here} filtered={!!this.s} redraw={this.redraw} />,
+      <TreeRow key={row.at} {...row} here={this.here} filtered={!!this.search} redraw={this.redraw} />,
     );
   }
 
@@ -248,8 +252,8 @@ class TreeRows {
       at: key,
       depth: 0,
       right: builds.filter((b) => b !== 'aucun').join(', '),
-      kids: true,
-      cls: 'dos',
+      hasChildren: true,
+      className: 'dos',
       act: () => go('modules', key),
       children: sys.name,
     });
@@ -260,8 +264,11 @@ class TreeRows {
     (tree.kids.get(undefined) ?? []).forEach((m) => this.module(tree, m, 1));
   }
 
-  private any({ kids, inside }: ReturnType<typeof nodes>, x: string): boolean {
-    return (inside.has(x) && this.match(x)) || (kids.get(x) ?? []).some((y) => this.any({ kids, inside }, y));
+  private any({ kids: children, inside }: ReturnType<typeof nodes>, x: string): boolean {
+    return (
+      (inside.has(x) && this.match(x)) ||
+      (children.get(x) ?? []).some((y) => this.any({ kids: children, inside }, y))
+    );
   }
 
   private module(tree: ReturnType<typeof nodes>, m: string, depth: number): void {
@@ -273,8 +280,8 @@ class TreeRows {
       at: key,
       depth,
       right: own ? (statusOf(m) ?? '') : 'groupe',
-      kids: true,
-      cls: own ? 'mo' : 'dos',
+      hasChildren: true,
+      className: own ? 'mo' : 'dos',
       act: () => go('modules', key),
       children: pname(m),
     });
@@ -285,7 +292,7 @@ class TreeRows {
   }
 
   private package(p: ReturnType<typeof packagesOf>[number], m: string, depth: number): void {
-    const { s } = this;
+    const { search: s } = this;
 
     const ts = rows(m).filter(
       (t) => t.package === p.name && (!s || plain(t.name).includes(s) || plain(pname(m)).includes(s)),
@@ -297,7 +304,7 @@ class TreeRows {
       at: `p:${p.id}`,
       depth,
       right: 'package',
-      cls: 'pk',
+      className: 'pk',
       act: () => go('modules', `p:${p.id}`, 'classes'),
       title: p.name,
       children: last(p.name),
@@ -308,7 +315,7 @@ class TreeRows {
         at: `t:${t.id}`,
         depth: depth + 1,
         right: t.status ?? '',
-        cls: 'cl',
+        className: 'cl',
         act: () => showType(t.id),
         children: t.name,
       });
@@ -318,7 +325,7 @@ class TreeRows {
   }
 }
 
-function Tree({ at: { k, id } }: { at: Spot }) {
+function Tree({ at: { key: k, id } }: { at: Spot }) {
   const [text, setText] = useState('');
   const [, again] = useState(0);
   const nav = useRef<HTMLElement>(null);
@@ -410,7 +417,7 @@ function ReliesOn({ far, on, via }: { far: [string, string]; on: Tie[]; via: boo
   );
 }
 
-function ModuleDetail({ id, pack, cls }: { id: string; pack?: string; cls?: string }) {
+function ModuleDetail({ id, pack, classId: cls }: { id: string; pack?: string; classId?: string }) {
   const p = projects.get(id)!;
   const s = statusOf(id);
   const parent = projects.get(p.parent!);
@@ -438,13 +445,13 @@ function ModuleDetail({ id, pack, cls }: { id: string; pack?: string; cls?: stri
         near={['(dépendances entrantes)', 'Aucun module ne s’appuie dessus.']}
         far={['(dépendances sortantes)', 'Il ne dépend d’aucun autre module.']}
       />
-      <ClassPanel key={cls} ids={[id]} pack={pack} cls={cls} />
-      <ModuleFacts p={p} parent={parent} tags={tags} refs={refs} pats={pats} />
+      <ClassPanel key={cls} ids={[id]} pack={pack} classId={cls} />
+      <ModuleFacts project={p} parent={parent} tags={tags} references={refs} patterns={pats} />
     </>
   );
 }
 
-function ModuleNames({ p, parent }: { p: ModuleRow; parent: ModuleRow | undefined }) {
+function ModuleNames({ project: p, parent }: { project: ModuleRow; parent: ModuleRow | undefined }) {
   return (
     <>
       {p.coords !== p.name ? (
@@ -469,14 +476,14 @@ function ModuleNames({ p, parent }: { p: ModuleRow; parent: ModuleRow | undefine
 }
 
 interface ModuleFactsProps {
-  p: ModuleRow;
+  project: ModuleRow;
   parent: ModuleRow | undefined;
   tags: string[];
-  refs: RefRow[];
-  pats: PatternRow[];
+  references: RefRow[];
+  patterns: PatternRow[];
 }
 
-function ModuleFacts({ p, parent, tags, refs, pats }: ModuleFactsProps) {
+function ModuleFacts({ project: p, parent, tags, references: refs, patterns: pats }: ModuleFactsProps) {
   return (
     <details class="pan">
       <summary>Build, taille et patterns</summary>
@@ -485,7 +492,7 @@ function ModuleFacts({ p, parent, tags, refs, pats }: ModuleFactsProps) {
         <dd>
           <code>{p.id}</code>
         </dd>
-        <ModuleNames p={p} parent={parent} />
+        <ModuleNames project={p} parent={parent} />
         <dt>Taille</dt>
         <dd>{`${n(p.files, 'fichier')}, ${n(p.lines, 'ligne')}`}</dd>
         {tags.length ? (
@@ -504,14 +511,14 @@ function ModuleFacts({ p, parent, tags, refs, pats }: ModuleFactsProps) {
             <dd>{p.aliases.join(', ')}</dd>
           </>
         ) : null}
-        <DeclaredReferences refs={refs} />
-        <ModulePatterns pats={pats} />
+        <DeclaredReferences references={refs} />
+        <ModulePatterns patterns={pats} />
       </dl>
     </details>
   );
 }
 
-function DeclaredReferences({ refs }: { refs: RefRow[] }) {
+function DeclaredReferences({ references: refs }: { references: RefRow[] }) {
   return refs.length ? (
     <>
       <dt>Références déclarées</dt>
@@ -527,7 +534,7 @@ function DeclaredReferences({ refs }: { refs: RefRow[] }) {
   ) : null;
 }
 
-function ModulePatterns({ pats }: { pats: PatternRow[] }) {
+function ModulePatterns({ patterns: pats }: { patterns: PatternRow[] }) {
   return pats.length ? (
     <>
       <dt>Patterns</dt>
@@ -540,7 +547,7 @@ function ModulePatterns({ pats }: { pats: PatternRow[] }) {
   ) : null;
 }
 
-function SystemDetail({ s }: { s: System }) {
+function SystemDetail({ system: s }: { system: System }) {
   const { by, on } = outer(s);
 
   return (
@@ -656,12 +663,12 @@ const decorate = (el: Element, a: string, b?: string) => {
 interface ClassPanelProps {
   ids: string[];
   pack?: string;
-  cls?: string;
+  classId?: string;
   title?: string;
 }
 
 /** Panneau « Ses classes » : filtres, niveau de détail, diagramme cliquable. */
-function ClassPanel({ ids, pack, cls, title = 'Ses classes' }: ClassPanelProps) {
+function ClassPanel({ ids, pack, classId: cls, title = 'Ses classes' }: ClassPanelProps) {
   const [only, setOnly] = useState(cls);
 
   const whole = classesShown(ids, only);
@@ -698,7 +705,7 @@ function ClassPanel({ ids, pack, cls, title = 'Ses classes' }: ClassPanelProps) 
         only={only}
         part={part}
         setOnly={setOnly}
-        d={d}
+        source={d}
         max={max}
         setMax={setMax}
         many={many}
@@ -737,7 +744,7 @@ interface ClassesDrawingProps {
   only: string | undefined;
   part: string;
   setOnly: (value: string | undefined) => void;
-  d: Source;
+  source: Source;
   max: number;
   setMax: (value: number) => void;
   many: boolean;
@@ -745,7 +752,17 @@ interface ClassesDrawingProps {
   title: string;
 }
 
-function ClassesDrawing({ only, part, setOnly, d, max, setMax, many, ids, title }: ClassesDrawingProps) {
+function ClassesDrawing({
+  only,
+  part,
+  setOnly,
+  source: d,
+  max,
+  setMax,
+  many,
+  ids,
+  title,
+}: ClassesDrawingProps) {
   return (
     <div>
       {only && !part ? <FocusedClass id={only} leave={() => setOnly(undefined)} /> : null}
@@ -759,7 +776,7 @@ function ClassesDrawing({ only, part, setOnly, d, max, setMax, many, ids, title 
       ) : null}
       {d.drawn.length ? (
         <Diagram
-          src={d.src}
+          source={d.source}
           name={`classes-${many ? 'systeme' : pname(ids[0])}`}
           targets={d.targets}
           lit={only && !part ? [only] : undefined}
@@ -779,25 +796,25 @@ function ClassesDrawing({ only, part, setOnly, d, max, setMax, many, ids, title 
           <TypeChips of={d.alone} />
         </div>
       ) : null}
-      <ToWorkshop d={d} title={title} many={many} ids={ids} />
+      <ToWorkshop source={d} title={title} many={many} ids={ids} />
     </div>
   );
 }
 
 interface ToWorkshopProps {
-  d: Source;
+  source: Source;
   title: string;
   many: boolean;
   ids: string[];
 }
 
-function ToWorkshop({ d, title, many, ids }: ToWorkshopProps) {
+function ToWorkshop({ source: d, title, many, ids }: ToWorkshopProps) {
   return d.drawn.length ? (
     <Link
       onClick={() => {
         ui.draft = {
           name: `Classes de ${title === 'Ses classes' ? (many ? 'ce système' : pname(ids[0])) : title}`,
-          src: d.src,
+          source: d.source,
         };
 
         go('mermaid');

@@ -10,8 +10,8 @@ const WHEEL = { most: 120, line: 30, pinch: 0.01, scroll: 0.0022 };
 /** Sous ce déplacement, en pixels, c'est un clic qui tremble. */
 const TREMBLE = { mouse: 4, finger: 8 };
 const TRACE_LENGTH = 6;
-const DOUBLE_TAP = { ms: 320, distance: 30, fly: 280 };
-const KEY = { move: 90, ms: 160 };
+const DOUBLE_TAP = { milliseconds: 320, distance: 30, fly: 280 };
+const KEY = { move: 90, milliseconds: 160 };
 
 /** Hauteurs du panneau, en part de l'écran. */
 const PANEL = {
@@ -39,7 +39,7 @@ export type Pad = () => [number, number, number, number];
 export interface Eye {
   x: number;
   y: number;
-  k: number;
+  scale: number;
 }
 export interface CameraOptions {
   draw: (v: Eye) => void;
@@ -47,11 +47,11 @@ export interface CameraOptions {
   min?: number | (() => number);
   max?: number;
   free?: () => boolean;
-  pad?: Pad;
+  padding?: Pad;
   /** Clic hors d'une cible ; `false` : le clic a servi. */ onempty?: (p: Point) => boolean | void;
 }
 export interface Camera {
-  v: Eye;
+  eye: Eye;
   set(to: Partial<Eye>): void;
   fly(to: Eye, ms?: number): void;
   zoom(f: number, cx?: number, cy?: number, ms?: number): void;
@@ -71,15 +71,15 @@ export function camera(el: GlobalEventHandlers & Element, o: CameraOptions): Cam
 }
 
 class CameraView {
-  private readonly el: GlobalEventHandlers & Element;
+  private readonly element: GlobalEventHandlers & Element;
   private readonly draw: (v: Eye) => void;
   private readonly world: (() => Box | undefined) | undefined;
   private readonly min: number | (() => number);
   private readonly max: number;
   private readonly free: () => boolean;
-  private readonly pad: Pad;
+  private readonly padding: Pad;
   private readonly onempty: ((p: Point) => boolean | void) | undefined;
-  private readonly v: Eye = { x: 0, y: 0, k: 1 };
+  private readonly eye: Eye = { x: 0, y: 0, scale: 1 };
   private anim: number | undefined;
   private moved = false;
   private glided: boolean | undefined;
@@ -89,13 +89,13 @@ class CameraView {
   private tapPos: Point = [0, 0];
 
   constructor(el: GlobalEventHandlers & Element, o: CameraOptions) {
-    this.el = el;
+    this.element = el;
     this.draw = o.draw;
     this.world = o.world;
     this.min = o.min ?? ZOOM.least;
     this.max = o.max ?? ZOOM.most;
     this.free = o.free ?? (() => true);
-    this.pad = o.pad ?? (() => [0, 0, 0, 0]);
+    this.padding = o.padding ?? (() => [0, 0, 0, 0]);
     this.onempty = o.onempty;
   }
 
@@ -108,7 +108,7 @@ class CameraView {
     this.onKeys();
 
     return {
-      v: this.v,
+      eye: this.eye,
       set: this.set,
       fly: this.fly,
       zoom: this.zoom,
@@ -126,7 +126,7 @@ class CameraView {
       return;
     }
 
-    this.el.classList.remove('drag');
+    this.element.classList.remove('drag');
     const [a, b] = [this.trace[0], this.trace.at(-1)];
 
     if (
@@ -158,8 +158,8 @@ class CameraView {
       last = now;
       const f = Math.exp(-dt * FLING.friction);
 
-      this.v.x += vx * dt;
-      this.v.y += vy * dt;
+      this.eye.x += vx * dt;
+      this.eye.y += vy * dt;
       vx *= f;
       vy *= f;
       this.apply();
@@ -171,42 +171,50 @@ class CameraView {
 
   private readonly zoom = (f: number, cx?: number, cy?: number, ms = 220): void => {
     const [w, hh] = this.size();
-    const [t, r, bo, l] = this.pad();
+    const [t, r, bo, l] = this.padding();
 
     this.fly(this.at(f, cx ?? (w + l - r) / 2, cy ?? (hh + t - bo) / 2), ms);
   };
 
   private readonly view = (b: Box, top = 1.25): Eye => {
     const [w, hh] = this.size();
-    const [t, r, bo, l] = this.pad();
+    const [t, r, bo, l] = this.padding();
     const [iw, ih] = [Math.max(LEAST_ROOM, w - l - r), Math.max(LEAST_ROOM, hh - t - bo)];
     const k = Math.min(top, this.max, iw / b[2], ih / b[3]);
 
-    return { k, x: l + (iw - b[2] * k) / 2 - b[0] * k, y: t + (ih - b[3] * k) / 2 - b[1] * k };
+    return { scale: k, x: l + (iw - b[2] * k) / 2 - b[0] * k, y: t + (ih - b[3] * k) / 2 - b[1] * k };
   };
 
   private readonly fly = (to: Eye, ms = 380): void => {
     this.stop();
     this.glided = true;
-    if (STILL.matches || !this.el.isConnected || !this.el.clientWidth) return this.set(to);
-    const from = { ...this.v };
+    if (STILL.matches || !this.element.isConnected || !this.element.clientWidth) return this.set(to);
+    const from = { ...this.eye };
     const t0 = performance.now();
     const [w, hh] = this.size();
     // Le centre glisse et l'échelle suit une progression géométrique : le mouvement paraît régulier.
-    const mid = (c: Eye): Point => [(w / 2 - c.x) / c.k, (hh / 2 - c.y) / c.k];
+    const mid = (c: Eye): Point => [(w / 2 - c.x) / c.scale, (hh / 2 - c.y) / c.scale];
     const [a, b] = [mid(from), mid(to)];
 
     const tick = (now: number) => {
       const p = Math.min(1, (now - t0) / ms);
       const e = 1 - (1 - p) ** EASE_POWER;
-      const k = from.k * (to.k / from.k) ** e;
-      const q = Math.abs(to.k - from.k) < EPSILON ? e : (1 / from.k - 1 / k) / (1 / from.k - 1 / to.k);
+      const k = from.scale * (to.scale / from.scale) ** e;
+
+      const q =
+        Math.abs(to.scale - from.scale) < EPSILON
+          ? e
+          : (1 / from.scale - 1 / k) / (1 / from.scale - 1 / to.scale);
 
       Object.assign(
-        this.v,
+        this.eye,
         p === 1
           ? to
-          : { k, x: w / 2 - (a[0] + (b[0] - a[0]) * q) * k, y: hh / 2 - (a[1] + (b[1] - a[1]) * q) * k },
+          : {
+              scale: k,
+              x: w / 2 - (a[0] + (b[0] - a[0]) * q) * k,
+              y: hh / 2 - (a[1] + (b[1] - a[1]) * q) * k,
+            },
       );
 
       this.apply();
@@ -218,7 +226,7 @@ class CameraView {
 
   private readonly set = (to: Partial<Eye>): void => {
     this.stop();
-    Object.assign(this.v, to);
+    Object.assign(this.eye, to);
     this.apply();
   };
 
@@ -228,23 +236,26 @@ class CameraView {
     // On peut pousser la carte au bord, jamais la perdre.
     const b = this.world?.();
     const [w, hh] = this.size();
-    const [t, r, bo, l] = this.pad();
+    const [t, r, bo, l] = this.padding();
     const m = 70;
 
     if (b && w) {
-      this.v.x = Math.min(w - r - m - b[0] * this.v.k, Math.max(l + m - (b[0] + b[2]) * this.v.k, this.v.x));
+      this.eye.x = Math.min(
+        w - r - m - b[0] * this.eye.scale,
+        Math.max(l + m - (b[0] + b[2]) * this.eye.scale, this.eye.x),
+      );
 
-      this.v.y = Math.min(
-        hh - bo - m - b[1] * this.v.k,
-        Math.max(t + m - (b[1] + b[3]) * this.v.k, this.v.y),
+      this.eye.y = Math.min(
+        hh - bo - m - b[1] * this.eye.scale,
+        Math.max(t + m - (b[1] + b[3]) * this.eye.scale, this.eye.y),
       );
     }
 
-    this.draw(this.v);
+    this.draw(this.eye);
   };
 
   private onWheel(): void {
-    this.el.addEventListener(
+    this.element.addEventListener(
       'wheel',
       (e) => {
         if (!this.free() && !e.ctrlKey && !e.metaKey) return;
@@ -253,31 +264,31 @@ class CameraView {
         this.glided = true;
         const d = Math.max(-WHEEL.most, Math.min(WHEEL.most, e.deltaY * (e.deltaMode ? WHEEL.line : 1)));
 
-        this.set(this.at(Math.exp(-d * (e.ctrlKey ? WHEEL.pinch : WHEEL.scroll)), ...this.pos(e)));
+        this.set(this.at(Math.exp(-d * (e.ctrlKey ? WHEEL.pinch : WHEEL.scroll)), ...this.positionOf(e)));
       },
       { passive: false },
     );
   }
 
   private onPress(): void {
-    this.el.addEventListener('pointerdown', (e) => {
+    this.element.addEventListener('pointerdown', (e) => {
       if (e.button) return;
       this.stop();
-      this.fingers.set(e.pointerId, this.pos(e));
+      this.fingers.set(e.pointerId, this.positionOf(e));
 
       if (this.fingers.size === 1) {
         this.moved = false;
-        this.trace = [[performance.now(), ...this.pos(e)]];
+        this.trace = [[performance.now(), ...this.positionOf(e)]];
       }
     });
   }
 
   private onMove(): void {
-    this.el.addEventListener('pointermove', (e) => {
+    this.element.addEventListener('pointermove', (e) => {
       const p = this.fingers.get(e.pointerId);
 
       if (!p) return;
-      const q = this.pos(e);
+      const q = this.positionOf(e);
 
       // Sous quelques pixels, c'est un clic qui tremble : capturer le pointeur empêcherait le clic d'atteindre sa cible.
       if (
@@ -289,14 +300,14 @@ class CameraView {
       if (!this.moved) {
         this.moved = true;
         this.glided = true;
-        this.el.classList.add('drag');
-        for (const id of this.fingers.keys()) this.el.setPointerCapture(id);
+        this.element.classList.add('drag');
+        for (const id of this.fingers.keys()) this.element.setPointerCapture(id);
       }
 
       if (this.fingers.size === 2) {
         this.pinch(e, q, p);
       } else if (this.fingers.size === 1) {
-        this.set({ x: this.v.x + q[0] - p[0], y: this.v.y + q[1] - p[1] });
+        this.set({ x: this.eye.x + q[0] - p[0], y: this.eye.y + q[1] - p[1] });
         this.trace.push([performance.now(), ...q]);
         if (this.trace.length > TRACE_LENGTH) this.trace.shift();
       }
@@ -314,17 +325,17 @@ class CameraView {
       (p[1] + o[1]) / 2,
     );
 
-    this.set({ k: c.k, x: c.x + (q[0] - p[0]) / 2, y: c.y + (q[1] - p[1]) / 2 });
+    this.set({ scale: c.scale, x: c.x + (q[0] - p[0]) / 2, y: c.y + (q[1] - p[1]) / 2 });
     this.trace = [];
   }
 
   private onRelease(): void {
-    for (const t of ['pointerup', 'pointercancel'] as const) this.el.addEventListener(t, this.end);
+    for (const t of ['pointerup', 'pointercancel'] as const) this.element.addEventListener(t, this.end);
   }
 
   private onClicks(): void {
     // Un glissement n'est pas un clic.
-    this.el.addEventListener(
+    this.element.addEventListener(
       'click',
       (e) => {
         if (this.moved && e.detail) {
@@ -336,8 +347,8 @@ class CameraView {
       true,
     );
 
-    this.el.addEventListener('click', (e) => {
-      const p = this.pos(e);
+    this.element.addEventListener('click', (e) => {
+      const p = this.positionOf(e);
 
       if (!e.detail || this.onempty?.(p) === false) {
         this.tapAt = 0;
@@ -348,7 +359,7 @@ class CameraView {
       const now = performance.now();
 
       const twice =
-        now - this.tapAt < DOUBLE_TAP.ms &&
+        now - this.tapAt < DOUBLE_TAP.milliseconds &&
         Math.hypot(p[0] - this.tapPos[0], p[1] - this.tapPos[1]) < DOUBLE_TAP.distance;
 
       this.tapAt = twice ? 0 : now;
@@ -358,8 +369,8 @@ class CameraView {
   }
 
   private onKeys(): void {
-    this.el.addEventListener('keydown', (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.target !== this.el) return;
+    this.element.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.target !== this.element) return;
 
       const s = (
         {
@@ -370,7 +381,8 @@ class CameraView {
         } as Record<string, Point | undefined>
       )[e.key];
 
-      if (s) this.fly({ k: this.v.k, x: this.v.x + s[0], y: this.v.y + s[1] }, KEY.ms);
+      if (s)
+        this.fly({ scale: this.eye.scale, x: this.eye.x + s[0], y: this.eye.y + s[1] }, KEY.milliseconds);
       else if (e.key === '+' || e.key === '=') this.zoom(ZOOM.step);
       else if (e.key === '-') this.zoom(1 / ZOOM.step);
       else return;
@@ -380,7 +392,7 @@ class CameraView {
   }
 
   private size(): Point {
-    return [this.el.clientWidth, this.el.clientHeight];
+    return [this.element.clientWidth, this.element.clientHeight];
   }
 
   private low(): number {
@@ -388,13 +400,17 @@ class CameraView {
   }
 
   private at(f: number, cx: number, cy: number): Eye {
-    const k = Math.min(this.max, Math.max(this.low(), this.v.k * f));
+    const k = Math.min(this.max, Math.max(this.low(), this.eye.scale * f));
 
-    return { k, x: cx - ((cx - this.v.x) * k) / this.v.k, y: cy - ((cy - this.v.y) * k) / this.v.k };
+    return {
+      scale: k,
+      x: cx - ((cx - this.eye.x) * k) / this.eye.scale,
+      y: cy - ((cy - this.eye.y) * k) / this.eye.scale,
+    };
   }
 
-  private pos(e: MouseEvent): Point {
-    const r = this.el.getBoundingClientRect();
+  private positionOf(e: MouseEvent): Point {
+    const r = this.element.getBoundingClientRect();
 
     return [e.clientX - r.left, e.clientY - r.top];
   }
@@ -422,22 +438,23 @@ export function drawer(
 }
 
 class DrawerPanel {
-  private readonly el: HTMLElement;
-  private readonly o: { at?: Stage; onchange?: () => void; onclose?: () => void };
+  private readonly element: HTMLElement;
+  private readonly options: { at?: Stage; onchange?: () => void; onclose?: () => void };
   private readonly onchange: (() => void) | undefined;
   private readonly onclose: (() => void) | undefined;
   private stage: Stage;
   private height = 0;
-  private grab: { id: number; y: number; h: number; t: number; last: number; v: number } | undefined;
+  private grab:
+    { id: number; y: number; height: number; time: number; last: number; speed: number } | undefined;
   private slid = false;
   private knob!: HTMLButtonElement;
 
   constructor(el: HTMLElement, o: { at?: Stage; onchange?: () => void; onclose?: () => void } = {}) {
-    this.el = el;
-    this.o = o;
-    this.onchange = this.o.onchange;
-    this.onclose = this.o.onclose;
-    this.stage = this.o.at ?? 'aperçu';
+    this.element = el;
+    this.options = o;
+    this.onchange = this.options.onchange;
+    this.onclose = this.options.onclose;
+    this.stage = this.options.at ?? 'aperçu';
   }
 
   run(): Drawer {
@@ -459,7 +476,7 @@ class DrawerPanel {
     this.onRelease();
 
     new ResizeObserver(() => {
-      if (!this.grab && !this.el.hidden) this.settle();
+      if (!this.grab && !this.element.hidden) this.settle();
     }).observe(document.documentElement);
 
     return {
@@ -468,16 +485,16 @@ class DrawerPanel {
       settle: this.settle,
       stage: () => this.stage,
       /** Hauteur de carte que le panneau cache. */ cover: () =>
-        PHONE.matches && !this.el.hidden ? Math.min(this.height, this.room() * PANEL.cover) : 0,
+        PHONE.matches && !this.element.hidden ? Math.min(this.height, this.room() * PANEL.cover) : 0,
     };
   }
 
   private readonly drop = (): void => {
     if (!this.grab) return;
-    const { v } = this.grab;
+    const { speed: v } = this.grab;
 
     this.grab = undefined;
-    this.el.classList.remove('glisse');
+    this.element.classList.remove('glisse');
     if (!this.slid) return;
     const hs = this.heights();
     const aim = this.height + v * SPEED.throw;
@@ -496,52 +513,54 @@ class DrawerPanel {
 
   private readonly settle = (): void => {
     if (!PHONE.matches) {
-      this.el.style.height = this.el.style.touchAction = '';
-      this.el.classList.remove('leve');
+      this.element.style.height = this.element.style.touchAction = '';
+      this.element.classList.remove('leve');
 
       return;
     }
 
-    this.el.classList.add('leve');
-    if (this.stage !== 'plein') this.el.scrollTop = 0;
+    this.element.classList.add('leve');
+    if (this.stage !== 'plein') this.element.scrollTop = 0;
     this.put(this.heights()[this.stage]);
-    this.el.dataset.at = this.stage;
+    this.element.dataset.at = this.stage;
     this.knob.setAttribute('aria-expanded', String(this.stage === 'plein'));
     this.reach();
   };
 
   private readonly reach = (): void => {
-    this.el.style.touchAction =
-      this.stage !== 'plein' ? 'none' : this.el.scrollTop <= 0 ? 'pan-down' : 'pan-y';
+    this.element.style.touchAction =
+      this.stage !== 'plein' ? 'none' : this.element.scrollTop <= 0 ? 'pan-down' : 'pan-y';
   };
 
   /** Panneau plein : le geste fait défiler son contenu, sauf sur la poignée. */
   private scrolls(e: PointerEvent, d: number): boolean {
     return (
-      this.stage === 'plein' && (this.el.scrollTop > 0 || d > 0) && !(e.target as Element).closest('.poignee')
+      this.stage === 'plein' &&
+      (this.element.scrollTop > 0 || d > 0) &&
+      !(e.target as Element).closest('.poignee')
     );
   }
 
   private onGrab(): void {
-    this.el.addEventListener('scroll', this.reach, { passive: true });
+    this.element.addEventListener('scroll', this.reach, { passive: true });
 
-    this.el.addEventListener('pointerdown', (e) => {
+    this.element.addEventListener('pointerdown', (e) => {
       if (!PHONE.matches || e.button || (e.target as Element).closest('input,textarea,select,.diagram,.segs'))
         return;
 
       this.grab = {
         id: e.pointerId,
         y: e.clientY,
-        h: this.height,
-        t: performance.now(),
+        height: this.height,
+        time: performance.now(),
         last: e.clientY,
-        v: 0,
+        speed: 0,
       };
 
       this.slid = false;
     });
 
-    this.el.addEventListener('pointermove', (e) => {
+    this.element.addEventListener('pointermove', (e) => {
       if (!this.grab || this.grab.id !== e.pointerId) return;
       const d = this.grab.y - e.clientY;
 
@@ -555,28 +574,28 @@ class DrawerPanel {
         }
 
         this.slid = true;
-        this.el.setPointerCapture(e.pointerId);
-        this.el.classList.add('glisse');
+        this.element.setPointerCapture(e.pointerId);
+        this.element.classList.add('glisse');
       }
 
       const now = performance.now();
 
-      this.grab.v =
-        SPEED.last * ((this.grab.last - e.clientY) / Math.max(1, now - this.grab.t)) +
-        SPEED.before * this.grab.v;
+      this.grab.speed =
+        SPEED.last * ((this.grab.last - e.clientY) / Math.max(1, now - this.grab.time)) +
+        SPEED.before * this.grab.speed;
 
       this.grab.last = e.clientY;
-      this.grab.t = now;
-      this.put(Math.max(PANEL.least, Math.min(this.room() - PANEL.top, this.grab.h + d)));
+      this.grab.time = now;
+      this.put(Math.max(PANEL.least, Math.min(this.room() - PANEL.top, this.grab.height + d)));
     });
   }
 
   private onRelease(): void {
-    this.el.addEventListener('pointerup', this.drop);
+    this.element.addEventListener('pointerup', this.drop);
 
-    this.el.addEventListener('pointercancel', this.drop);
+    this.element.addEventListener('pointercancel', this.drop);
 
-    this.el.addEventListener(
+    this.element.addEventListener(
       'click',
       (e) => {
         if (this.slid) {
@@ -591,13 +610,14 @@ class DrawerPanel {
 
   private room(): number {
     return (
-      this.el.offsetParent?.clientHeight || innerHeight - (parseFloat(getComputedStyle(this.el).bottom) || 0)
+      this.element.offsetParent?.clientHeight ||
+      innerHeight - (parseFloat(getComputedStyle(this.element).bottom) || 0)
     );
   }
 
   private heights(): Record<Stage, number> {
     const r = this.room();
-    const top = this.el.querySelector<HTMLElement>('[data-apercu]');
+    const top = this.element.querySelector<HTMLElement>('[data-apercu]');
 
     const peek = top
       ? Math.min(r * PANEL.mostPeek, top.offsetTop + top.offsetHeight + PANEL.air)
@@ -608,6 +628,6 @@ class DrawerPanel {
 
   private put(px: number): void {
     this.height = px;
-    this.el.style.height = `${px}px`;
+    this.element.style.height = `${px}px`;
   }
 }

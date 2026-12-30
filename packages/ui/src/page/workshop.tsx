@@ -27,11 +27,11 @@ const all: [string, () => string][] = [
     .filter((s) => s.modules.length > 1 && s.modules.flatMap(rows).length > 1)
     .map((s): [string, () => string] => [
       `Classes du système ${s.name}`,
-      () => sourceOf(s.modules.flatMap(rows), { byModule: true }).src,
+      () => sourceOf(s.modules.flatMap(rows), { byModule: true }).source,
     ]),
   ...code
     .filter((p) => p.types > 1)
-    .map((p): [string, () => string] => [`Classes de ${p.name}`, () => sourceOf(rows(p.id)).src]),
+    .map((p): [string, () => string] => [`Classes de ${p.name}`, () => sourceOf(rows(p.id)).source]),
   ...V.projects
     .filter((p) => p.diagram && packagesOf(p.id).length > 1)
     .map((p): [string, () => string] => [`Packages de ${p.name}`, () => p.diagram!]),
@@ -48,14 +48,14 @@ function useSource() {
     return d;
   });
 
-  const [text, setText] = useState(() => from?.src ?? all[0][1]());
-  const [src, setSrc] = useState(text);
+  const [text, setText] = useState(() => from?.source ?? all[0][1]());
+  const [source, setSrc] = useState(text);
   const [result, setResult] = useState<DiagramResult>({});
   const timer = useRef<ReturnType<typeof setTimeout>>();
 
   // Oublier l'erreur d'avant : un diagramme caché ne se dessine jamais.
   const show = (s: string) => {
-    if (s !== src) setResult({});
+    if (s !== source) setResult({});
     setSrc(s);
   };
 
@@ -71,7 +71,7 @@ function useSource() {
     show(s);
   };
 
-  return { from, text, src, result, setResult, type, put };
+  return { from, text, src: source, result, setResult, type, put };
 }
 
 function copySvg(svg: SVGSVGElement): void {
@@ -132,7 +132,7 @@ export function Workshop() {
           text={text}
           blank={blank}
           error={error}
-          src={src}
+          source={src}
           setResult={setResult}
         />
       </DropZone>
@@ -172,7 +172,7 @@ function Sources({
   take,
 }: {
   put: (s: string) => void;
-  from: { name: string; src: string } | undefined;
+  from: { name: string; source: string } | undefined;
   take: (f?: File) => Promise<void>;
 }) {
   return (
@@ -243,11 +243,11 @@ interface ResultProps {
   text: string;
   blank: boolean;
   error: Error | undefined;
-  src: string;
+  source: string;
   setResult: (value: DiagramResult) => void;
 }
 
-function Result({ svg, result, copySvg, text, blank, error, src, setResult }: ResultProps) {
+function Result({ svg, result, copySvg, text, blank, error, source: src, setResult }: ResultProps) {
   return (
     <section class="pan">
       <div class="entre">
@@ -277,7 +277,7 @@ function Result({ svg, result, copySvg, text, blank, error, src, setResult }: Re
             </div>
           ) : null}
           <div class="toile" hidden={!!error}>
-            <Diagram src={src} name="diagramme" max={620} onresult={setResult} />
+            <Diagram source={src} name="diagramme" max={620} onresult={setResult} />
           </div>
         </>
       )}

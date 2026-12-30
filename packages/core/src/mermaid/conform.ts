@@ -35,9 +35,9 @@ function modules(s: Snapshot, d: Diagram): Conformity {
 }
 
 class ModuleCheck {
-  private readonly s: Snapshot;
-  private readonly d: Diagram;
-  private readonly res: Conformity = { matched: [], deviations: [], respected: 0 };
+  private readonly snapshot: Snapshot;
+  private readonly diagram: Diagram;
+  private readonly conformity: Conformity = { matched: [], deviations: [], respected: 0 };
   // Un nœud désigne un module (nom, chemin, alias réseau), un package ou un canal.
   private readonly elements = new Map<string, string>();
   private readonly map = new Map<string, string>();
@@ -47,8 +47,8 @@ class ModuleCheck {
   private known!: Set<string>;
 
   constructor(s: Snapshot, d: Diagram) {
-    this.s = s;
-    this.d = d;
+    this.snapshot = s;
+    this.diagram = d;
   }
 
   run(): Conformity {
@@ -63,32 +63,32 @@ class ModuleCheck {
 
     this.findUndrawn();
 
-    return this.res;
+    return this.conformity;
   }
 
   private indexElements(): void {
-    for (const p of this.s.projects)
-      if (p.files || !this.s.projects.some((q) => q.files && q.name === p.name)) {
+    for (const p of this.snapshot.projects)
+      if (p.files || !this.snapshot.projects.some((q) => q.files && q.name === p.name)) {
         this.put(norm(p.name), `p:${p.id}`);
         this.put(norm(p.id), `p:${p.id}`);
       }
 
-    for (const l of this.s.links)
+    for (const l of this.snapshot.links)
       if (l.channel) {
         this.put(norm(l.label), `c:${l.channel}`);
         this.put(norm(l.channel), `c:${l.channel}`);
       }
 
-    for (const i of this.s.interfaces)
+    for (const i of this.snapshot.interfaces)
       if (i.kind === 'message' && i.resolved) this.put(norm(i.channel!), `c:${i.tech}:${i.channel}`);
 
-    for (const p of this.s.projects) p.aliases.forEach((a) => this.put(norm(a), `p:${p.id}`));
+    for (const p of this.snapshot.projects) p.aliases.forEach((a) => this.put(norm(a), `p:${p.id}`));
 
-    for (const m of this.s.modules) this.put(norm(m.name), `m:${m.id}`);
+    for (const m of this.snapshot.modules) this.put(norm(m.name), `m:${m.id}`);
   }
 
   private matchNodes(): void {
-    for (const n of [...this.d.nodes, ...this.d.groups]) {
+    for (const n of [...this.diagram.nodes, ...this.diagram.groups]) {
       const first = n.label.split('\n')[0].replace(MARKUP_TAG, '').trim();
 
       this.label.set(n.id, first);
@@ -96,13 +96,13 @@ class ModuleCheck {
 
       if (e) {
         this.map.set(n.id, e);
-        this.res.matched.push({ node: first, element: e });
+        this.conformity.matched.push({ node: first, element: e });
       }
     }
 
-    for (const n of this.d.nodes)
+    for (const n of this.diagram.nodes)
       if (!this.map.has(n.id))
-        this.res.deviations.push({
+        this.conformity.deviations.push({
           key: `inconnu|${n.id}`,
           kind: 'inconnu',
           title: `« ${this.label.get(n.id)} » du diagramme n’existe pas dans le code`,
@@ -112,8 +112,11 @@ class ModuleCheck {
   }
 
   private readLinks(): void {
-    for (const l of this.s.links) {
-      if (l.kind === 'library' && !this.s.refs.some((r) => r.from === l.from && r.to === l.to && r.uses))
+    for (const l of this.snapshot.links) {
+      if (
+        l.kind === 'library' &&
+        !this.snapshot.refs.some((r) => r.from === l.from && r.to === l.to && r.uses)
+      )
         continue;
 
       this.link(
@@ -124,7 +127,7 @@ class ModuleCheck {
       );
     }
 
-    for (const i of this.s.interfaces)
+    for (const i of this.snapshot.interfaces)
       if (i.kind === 'message' && i.resolved) {
         const c = `c:${i.tech}:${i.channel}`;
 
@@ -132,21 +135,22 @@ class ModuleCheck {
         else this.link(c, `p:${i.project}`, [i.loc], 'abonnement');
       }
 
-    for (const e of this.s.moduleEdges) this.link(`m:${e.from}`, `m:${e.to}`, [], `${e.weight} fichier(s)`);
+    for (const e of this.snapshot.moduleEdges)
+      this.link(`m:${e.from}`, `m:${e.to}`, [], `${e.weight} fichier(s)`);
   }
 
   private checkWanted(): void {
-    for (const e of this.d.edges)
+    for (const e of this.diagram.edges)
       for (const a of this.expand(e.from))
         for (const b of this.expand(e.to)) {
           const [x, y] = [this.map.get(a), this.map.get(b)];
 
           if (!x || !y) continue;
           this.wanted.add(`${x}>${y}`);
-          if (this.real.has(`${x}>${y}`)) this.res.respected++;
+          if (this.real.has(`${x}>${y}`)) this.conformity.respected++;
           // Un lien entre groupes autorise sans exiger chaque combinaison.
           else if (a === e.from && b === e.to)
-            this.res.deviations.push({
+            this.conformity.deviations.push({
               key: `manquant|${x}>${y}`,
               kind: 'manquant',
               title: `Lien prévu mais absent : ${this.label.get(a)} → ${this.label.get(b)}`,
@@ -165,7 +169,7 @@ class ModuleCheck {
       if (
         MESSAGE_PREFIX.test(v.how) &&
         !v.how.includes(', ') &&
-        this.s.links.some(
+        this.snapshot.links.some(
           (l) =>
             l.kind === 'message' &&
             `p:${l.from}` === a &&
@@ -176,7 +180,7 @@ class ModuleCheck {
         continue;
       const nm = (e: string) => [...this.map].find(([, x]) => x === e)?.[0];
 
-      this.res.deviations.push({
+      this.conformity.deviations.push({
         key: `imprévu|${k}`,
         kind: 'imprévu',
         title: `Lien non prévu : ${this.label.get(nm(a)!)} → ${this.label.get(nm(b)!)}`,
@@ -201,13 +205,13 @@ class ModuleCheck {
 
   private members(g: string): string[] {
     return [
-      ...this.d.nodes.filter((n) => n.group === g).map((n) => n.id),
-      ...this.d.groups.filter((x) => x.parent === g).flatMap((x) => this.members(x.id)),
+      ...this.diagram.nodes.filter((n) => n.group === g).map((n) => n.id),
+      ...this.diagram.groups.filter((x) => x.parent === g).flatMap((x) => this.members(x.id)),
     ];
   }
 
   private expand(id: string): string[] {
-    return this.map.has(id) || !this.d.groups.some((g) => g.id === id) ? [id] : this.members(id);
+    return this.map.has(id) || !this.diagram.groups.some((g) => g.id === id) ? [id] : this.members(id);
   }
 }
 
@@ -216,9 +220,9 @@ function classes(s: Snapshot, d: Diagram): Conformity {
 }
 
 class ClassCheck {
-  private readonly d: Diagram;
-  private readonly s: Snapshot;
-  private readonly res: Conformity = { matched: [], deviations: [], respected: 0 };
+  private readonly diagram: Diagram;
+  private readonly snapshot: Snapshot;
+  private readonly conformity: Conformity = { matched: [], deviations: [], respected: 0 };
   private readonly map = new Map<string, string>();
   private has!: Map<string, EdgeKind>;
   private by!: Map<string, TypeDecl>;
@@ -226,33 +230,33 @@ class ClassCheck {
   private known!: Set<string>;
 
   constructor(s: Snapshot, d: Diagram) {
-    this.d = d;
-    this.s = s;
+    this.diagram = d;
+    this.snapshot = s;
   }
 
   run(): Conformity {
     this.matchNodes();
-    this.has = new Map(this.s.typeEdges.map((e) => [`${e.from}>${e.to}`, e.kind]));
+    this.has = new Map(this.snapshot.typeEdges.map((e) => [`${e.from}>${e.to}`, e.kind]));
 
-    this.by = new Map(this.s.types.map((t) => [t.id, t]));
+    this.by = new Map(this.snapshot.types.map((t) => [t.id, t]));
 
     this.checkEdges();
     this.known = new Set(this.map.values());
 
     this.findUndrawn();
 
-    return this.res;
+    return this.conformity;
   }
 
   private matchNodes(): void {
-    for (const n of this.d.nodes) {
+    for (const n of this.diagram.nodes) {
       const t =
-        this.s.types.find((x) => x.name === n.label) ??
-        this.s.types.find((x) => x.name === n.id) ??
-        this.s.types.find((x) => norm(x.name) === norm(n.label));
+        this.snapshot.types.find((x) => x.name === n.label) ??
+        this.snapshot.types.find((x) => x.name === n.id) ??
+        this.snapshot.types.find((x) => norm(x.name) === norm(n.label));
 
       if (!t) {
-        this.res.deviations.push({
+        this.conformity.deviations.push({
           key: `inconnu|${n.id}`,
           kind: 'inconnu',
           title: `Type prévu mais absent : ${n.label}`,
@@ -264,7 +268,7 @@ class ClassCheck {
       }
 
       this.map.set(n.id, t.id);
-      this.res.matched.push({ node: n.label, element: t.id });
+      this.conformity.matched.push({ node: n.label, element: t.id });
 
       for (const m of n.members) {
         const name = METHOD_NAME.exec(m)?.[1] ?? LAST_NAME.exec(m.replace(TYPE_SUFFIX, ''))?.[1];
@@ -275,7 +279,7 @@ class ClassCheck {
           !t.fields.some((x) => x.name === name) &&
           !m.includes('…')
         )
-          this.res.deviations.push({
+          this.conformity.deviations.push({
             key: `membre|${t.id}.${name}`,
             kind: 'manquant',
             title: `Membre prévu mais absent : ${t.name}.${name}`,
@@ -287,7 +291,7 @@ class ClassCheck {
   }
 
   private checkEdges(): void {
-    for (const e of this.d.edges) {
+    for (const e of this.diagram.edges) {
       const [a, b] = [this.map.get(e.from), this.map.get(e.to)];
 
       if (!a || !b) continue;
@@ -297,9 +301,9 @@ class ClassCheck {
       const got = this.has.get(k);
       const inherit = (x?: string) => x === 'extends' || x === 'implements';
 
-      if (got && (!inherit(e.kind) || inherit(got))) this.res.respected++;
+      if (got && (!inherit(e.kind) || inherit(got))) this.conformity.respected++;
       else
-        this.res.deviations.push({
+        this.conformity.deviations.push({
           key: `manquant|${k}`,
           kind: 'manquant',
           title: `Relation prévue mais absente : ${this.by.get(a)!.name} → ${this.by.get(b)!.name}`,
@@ -315,7 +319,7 @@ class ClassCheck {
       const [a, b] = [k.slice(0, i), k.slice(i + 1)];
 
       if (this.known.has(a) && this.known.has(b) && !this.wanted.has(k))
-        this.res.deviations.push({
+        this.conformity.deviations.push({
           key: `imprévu|${k}`,
           kind: 'imprévu',
           title: `Relation non prévue : ${this.by.get(a)!.name} → ${this.by.get(b)!.name}`,

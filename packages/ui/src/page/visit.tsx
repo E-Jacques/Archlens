@@ -53,19 +53,19 @@ function NothingToSee() {
 }
 
 interface OpinionProps {
-  f: FindingRow;
-  v: Verdict | undefined;
+  finding: FindingRow;
+  verdict: Verdict | undefined;
   at: number;
   many: boolean;
 }
 
-function Opinion({ f, v, at, many }: OpinionProps) {
+function Opinion({ finding: f, verdict: v, at, many }: OpinionProps) {
   return (
     <div class="avis">
       <h2>{f.ask ?? 'Qu’en pensez-vous ?'}</h2>
       <div class="avis-choix">
         {verdicts.map(([k, [label, icon]], q) => (
-          <VerdictChoice key={k} v={v} k={k} icon={icon} label={label} q={q} />
+          <VerdictChoice key={k} verdict={v} choice={k} icon={icon} label={label} index={q} />
         ))}
       </div>
       {f.decision ? (
@@ -86,7 +86,7 @@ function Opinion({ f, v, at, many }: OpinionProps) {
   );
 }
 
-function PointPanel({ f, at, known }: { f: FindingRow; at: number; known: string[] }) {
+function PointPanel({ finding: f, at, known }: { finding: FindingRow; at: number; known: string[] }) {
   const many = points.length > MANY_POINTS;
   const def = GLOSSARY[TERM[f.rule]];
   const v = verdictOf(f);
@@ -100,8 +100,8 @@ function PointPanel({ f, at, known }: { f: FindingRow; at: number; known: string
         </div>
         <h1 tabIndex={-1}>{f.title}</h1>
       </div>
-      <PointBody f={f} def={def} known={known} />
-      <Opinion f={f} v={v} at={at} many={many} />
+      <PointBody finding={f} definition={def} known={known} />
+      <Opinion finding={f} verdict={v} at={at} many={many} />
     </>
   );
 }
@@ -109,7 +109,7 @@ function PointPanel({ f, at, known }: { f: FindingRow; at: number; known: string
 /** Le point sur la carte des changements, cadré sur ce qu'il touche. */
 const pointSurface = (area: DeltaOptions['frame']) => (pad: Pad) =>
   drawDelta({
-    pad,
+    padding: pad,
     frame: area,
     onpick: (t) => showTouch(t.id),
     onmodule: (id) => showChanges(id),
@@ -135,7 +135,7 @@ export function Visit() {
       draw={draw}
       at="moitié"
       panelClass=" panneau"
-      panel={<PointPanel f={f} at={at} known={known} />}
+      panel={<PointPanel finding={f} at={at} known={known} />}
       top={
         <>
           <button class="btn" onClick={() => go('synthese')}>
@@ -175,7 +175,15 @@ function Steps({ at, many }: { at: number; many: boolean }) {
   );
 }
 
-function PointBody({ f, def, known }: { f: FindingRow; def: [string, string]; known: string[] }) {
+function PointBody({
+  finding: f,
+  definition: def,
+  known,
+}: {
+  finding: FindingRow;
+  definition: [string, string];
+  known: string[];
+}) {
   return (
     <div class="point">
       <p>
@@ -211,14 +219,14 @@ function PointBody({ f, def, known }: { f: FindingRow; def: [string, string]; kn
 }
 
 interface VerdictChoiceProps {
-  v: Verdict | undefined;
-  k: Verdict;
+  verdict: Verdict | undefined;
+  choice: Verdict;
   icon: Verdict;
   label: string;
-  q: number;
+  index: number;
 }
 
-function VerdictChoice({ v, k, icon, label, q }: VerdictChoiceProps) {
+function VerdictChoice({ verdict: v, choice: k, icon, label, index: q }: VerdictChoiceProps) {
   return (
     <button class={`av${v === k ? ' oui' : ''}`} aria-pressed={v === k} onClick={() => judge(k)}>
       <Ico name={icon} size={26} />

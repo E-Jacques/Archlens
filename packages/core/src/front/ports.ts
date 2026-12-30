@@ -4,8 +4,8 @@ import type { Resolver, Target } from '../analysis/resolver.ts';
 import type { Call, Field, Fn, Loc, Str, TypeDecl } from '../model.ts';
 
 export interface Ctx {
-  ix: Index;
-  rs: Resolver;
+  index: Index;
+  resolver: Resolver;
   /** Contenu d'un gabarit, s'il est dans le dépôt. */
   html(path: string): string | undefined;
 }
@@ -54,7 +54,7 @@ export interface Show {
   at: Loc;
 }
 export interface View {
-  acts: Act[];
+  actions: Act[];
   shows: Show[];
   children: TypeDecl[];
 }

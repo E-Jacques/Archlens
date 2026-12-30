@@ -112,7 +112,7 @@ const CALLBACK =
   /=>|\bFn(Mut|Once)?\s*\(|\b(Function|Consumer|BiConsumer|Runnable|Callback|EventHandler|Listener)\b/;
 
 interface RField {
-  f: Field;
+  field: Field;
   type?: TypeDecl;
   many: boolean;
 }
@@ -127,81 +127,82 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
 }
 
 interface EmitCompositeInput {
-  s: TypeDecl;
-  d: TypeDecl;
+  subject: TypeDecl;
+  composite: TypeDecl;
   kidsField: RField;
-  rec: Fn[];
+  recursive: Fn[];
   add: Fn | undefined;
 }
 
 interface EmitObserverInput {
-  s: TypeDecl;
-  evt: boolean;
-  obs: TypeDecl[];
-  o: TypeDecl | undefined;
+  subject: TypeDecl;
+  hasEvents: boolean;
+  observers: TypeDecl[];
+  observer: TypeDecl | undefined;
   notif: Fn[];
-  f: RField;
+  field: RField;
   adders: Fn[];
   off: Fn | undefined;
-  cb: boolean;
+  usesCallbacks: boolean;
 }
 
 interface DetectAbstractFactoryInput {
-  subs: TypeDecl[];
-  t: TypeDecl;
+  subtypes: TypeDecl[];
+  type: TypeDecl;
   products: TypeDecl[];
-  conc: TypeDecl[];
-  slots: { m: Fn; p: TypeDecl | undefined; by: TypeDecl[] }[];
+  concreteTypes: TypeDecl[];
+  slots: { method: Fn; product: TypeDecl | undefined; by: TypeDecl[] }[];
 }
 
 interface EmitAbstractFactoryInput {
-  subs: TypeDecl[];
-  t: TypeDecl;
-  chooser: { file: FileFacts; fn: Fn; type?: TypeDecl } | undefined;
+  subtypes: TypeDecl[];
+  type: TypeDecl;
+  chooser: { file: FileFacts; callable: Fn; type?: TypeDecl } | undefined;
   products: TypeDecl[];
-  conc: TypeDecl[];
-  slots: { m: Fn; p: TypeDecl | undefined; by: TypeDecl[] }[];
+  concreteTypes: TypeDecl[];
+  slots: { method: Fn; product: TypeDecl | undefined; by: TypeDecl[] }[];
 }
 
 interface EmitAlternativesInput {
-  s: TypeDecl;
-  ctx: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[];
-  impl: TypeDecl[];
+  subject: TypeDecl;
+  contexts: { type: TypeDecl; field?: RField; call?: string; reassign?: Fn; hasSubtypes: boolean }[];
+  implementations: TypeDecl[];
   objects: Variant[];
   users: User[];
 }
 
 interface EmitStrategyInput {
-  ctx: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[];
+  contexts: { type: TypeDecl; field?: RField; call?: string; reassign?: Fn; hasSubtypes: boolean }[];
   users: User[];
   objects: Variant[];
-  s: TypeDecl;
-  algo: boolean;
+  subject: TypeDecl;
+  isAlgorithm: boolean;
   real: (TypeDecl | Variant)[];
-  impl: TypeDecl[];
-  reg: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean } | undefined;
+  implementations: TypeDecl[];
+  registry:
+    { type: TypeDecl; field?: RField; call?: string; reassign?: Fn; hasSubtypes: boolean } | undefined;
 }
 
 interface StrategyDetailsInput {
   real: (TypeDecl | Variant)[];
-  impl: TypeDecl[];
+  implementations: TypeDecl[];
   mixed: number | boolean;
   uses: PatternRole[];
-  s: TypeDecl;
+  subject: TypeDecl;
   objects: Variant[];
 }
 
 interface EmitAdapterInput {
   target: TypeDecl;
-  a: TypeDecl;
-  cand: { f: RField; ms: Fn[]; renamed: boolean }[];
+  adapter: TypeDecl;
+  candidate: { field: RField; methods: Fn[]; renamed: boolean }[];
   named: boolean;
-  ext: boolean;
+  isExternal: boolean;
   thin: boolean;
 }
 
 class PatternDetector {
-  private readonly ix: Index;
+  private readonly index: Index;
   private readonly edges: TypeEdge[];
   private readonly out: PatternInstance[] = [];
   private readonly shapes: Shapes;
@@ -212,15 +213,15 @@ class PatternDetector {
   private readonly fieldCache = new Map<string, RField[]>();
   private readonly wrap = new Map<
     TypeDecl,
-    { deco: TypeDecl[]; proxy: { t: TypeDecl; why: string; control?: string }[]; ev: string[] }
+    { decorators: TypeDecl[]; proxy: { type: TypeDecl; why: string; control?: string }[]; evidence: string[] }
   >();
   private readonly PRIM = VALUE_TYPE;
 
   constructor(ix: Index, edges: TypeEdge[]) {
-    this.ix = ix;
+    this.index = ix;
     this.edges = edges;
-    this.shapes = new Shapes(this.ix);
-    this.types = this.ix.types.filter((t) => t.kind !== 'alias' || t.methods.length);
+    this.shapes = new Shapes(this.index);
+    this.types = this.index.types.filter((t) => t.kind !== 'alias' || t.methods.length);
   }
 
   run(): PatternInstance[] {
@@ -265,13 +266,13 @@ class PatternDetector {
   }
 
   private collectCreations(): void {
-    for (const u of this.ix.units())
-      for (const c of this.ix.creates(u.fn, u.file.path))
+    for (const u of this.index.units())
+      for (const c of this.index.creates(u.callable, u.file.path))
         (this.creations.get(c.type.id) ?? this.creations.set(c.type.id, []).get(c.type.id)!).push({
           file: u.file.path,
           line: c.line,
           owner: u.type?.id,
-          what: `${u.type ? `${u.type.name}.` : ''}${u.fn.name === '<init>' ? 'initialisation' : u.fn.name} crée ${c.type.name}`,
+          what: `${u.type ? `${u.type.name}.` : ''}${u.callable.name === '<init>' ? 'initialisation' : u.callable.name} crée ${c.type.name}`,
         });
   }
 
@@ -342,7 +343,7 @@ class PatternDetector {
   private detectHolderSingletons(): void {
     // Classe interne « Holder » (Java)
     for (const t of this.types.filter((x) => x.lang === 'java' && x.kind === 'class')) {
-      const holder = this.ix.byPath
+      const holder = this.index.byPath
         .get(t.file)!
         .types.find(
           (h) =>
@@ -368,10 +369,10 @@ class PatternDetector {
   }
 
   private detectRustSingletons(): void {
-    for (const f of this.ix.files.filter((x) => x.lang === 'rust'))
+    for (const f of this.index.files.filter((x) => x.lang === 'rust'))
       for (const s of f.statics) {
         const m = RUST_LAZY_CELL.exec(s.type);
-        const t = m && this.ix.typeIn(m[2], { file: f.path });
+        const t = m && this.index.typeIn(m[2], { file: f.path });
 
         if (t)
           this.emit(
@@ -403,11 +404,13 @@ class PatternDetector {
     this.detectGeneratedBuilder(t);
 
     const fluent = this.own(t).filter((m) => {
-      const r = head(m.ret ?? '');
+      const r = head(m.returnType ?? '');
 
       return (
-        m.params.length > 0 &&
-        (r === t.name || m.ret === 'this' || (t.lang === 'typescript' && !m.ret && RETURNS_THIS.test(m.body)))
+        m.parameters.length > 0 &&
+        (r === t.name ||
+          m.returnType === 'this' ||
+          (t.lang === 'typescript' && !m.returnType && RETURNS_THIS.test(m.body)))
       );
     });
 
@@ -415,7 +418,7 @@ class PatternDetector {
       (m) =>
         BUILD_METHOD.test(m.name) &&
         !fluent.includes(m) &&
-        !NO_RETURN.test(m.ret ?? (t.lang === 'typescript' ? '?' : '')),
+        !NO_RETURN.test(m.returnType ?? (t.lang === 'typescript' ? '?' : '')),
     );
 
     if (fluent.length < 2 || !make.length) return;
@@ -426,8 +429,11 @@ class PatternDetector {
 
   private emitBuilder(t: TypeDecl, make: Fn[], fluent: Fn[]): void {
     const named = BUILDER_NAME.test(t.name);
-    const product = this.ix.typeIn(make[0].ret, t) ?? this.ix.creates(make[0], t.file).map((c) => c.type)[0];
-    const checks = VALIDATION.test(make[0].body + (make[0].ret ?? ''));
+
+    const product =
+      this.index.typeIn(make[0].returnType, t) ?? this.index.creates(make[0], t.file).map((c) => c.type)[0];
+
+    const checks = VALIDATION.test(make[0].body + (make[0].returnType ?? ''));
 
     this.emit(
       'Builder',
@@ -443,7 +449,7 @@ class PatternDetector {
           .slice(0, SHOWN.some)
           .map((m) => m.name)
           .join(', ')})`,
-        `méthode terminale \`${this.sig(make[0])}\``,
+        `méthode terminale \`${this.signatureOf(make[0])}\``,
       ],
       [
         `Enchaîner ${fluent
@@ -479,11 +485,11 @@ class PatternDetector {
 
   private detectPrototypes(): void {
     for (const t of this.types) {
-      const cl = this.own(t).find((m) => CLONE_METHOD.test(m.name) && m.params.length === 0);
+      const cl = this.own(t).find((m) => CLONE_METHOD.test(m.name) && m.parameters.length === 0);
 
       if (!cl) continue;
       const cloneable = t.implements.some((i) => CLONEABLE.test(head(i)));
-      const subs = this.ix.allSubs(t).filter((s) => this.own(s).some((m) => m.name === cl.name));
+      const subs = this.index.allSubs(t).filter((s) => this.own(s).some((m) => m.name === cl.name));
 
       if (this.supers(t).some((s) => this.own(s).some((m) => m.name === cl.name))) continue;
       if (!cloneable && !(t.isAbstract && subs.length)) continue;
@@ -493,7 +499,7 @@ class PatternDetector {
         t,
         START.likely + (subs.length ? CLUE.strong : 0),
         [this.role('Prototype', t), ...subs.map((s) => this.role('Prototype concret', s))],
-        [`\`${this.sig(cl)}\` renvoie une copie`, ...(cloneable ? ['implémente Cloneable'] : [])],
+        [`\`${this.signatureOf(cl)}\` renvoie une copie`, ...(cloneable ? ['implémente Cloneable'] : [])],
         [`Copier avec \`.${cl.name}()\` plutôt que de reconstruire.`],
       );
 
@@ -504,29 +510,31 @@ class PatternDetector {
   private detectIterators(): void {
     // ================================================================ Comportements à signature forte
 
-    const iters: { t: TypeDecl; r: string; ev: string; use: string }[] = [];
+    const iters: { type: TypeDecl; role: string; evidence: string; use: string }[] = [];
 
     this.collectIterables(iters);
 
     // Une bibliothèque en contient des dizaines : une seule fiche par module au-delà de deux.
-    for (const project of new Set(iters.map((i) => i.t.project))) {
-      const g = iters.filter((i) => i.t.project === project);
+    for (const project of new Set(iters.map((i) => i.type.project))) {
+      const g = iters.filter((i) => i.type.project === project);
 
       if (g.length > 2)
         this.emit(
           'Iterator',
-          g[0].t,
+          g[0].type,
           START.sure,
-          g.map((i) => this.role(i.r, i.t)),
-          [`${g.length} types parcourables`, ...g.slice(0, SHOWN.few).map((i) => i.ev)],
+          g.map((i) => this.role(i.role, i.type)),
+          [`${g.length} types parcourables`, ...g.slice(0, SHOWN.few).map((i) => i.evidence)],
           [g[0].use],
           `${g.length} types`,
         );
-      else for (const i of g) this.emit('Iterator', i.t, START.sure, [this.role(i.r, i.t)], [i.ev], [i.use]);
+      else
+        for (const i of g)
+          this.emit('Iterator', i.type, START.sure, [this.role(i.role, i.type)], [i.evidence], [i.use]);
     }
   }
 
-  private collectIterables(iters: { t: TypeDecl; r: string; ev: string; use: string }[]): void {
+  private collectIterables(iters: { type: TypeDecl; role: string; evidence: string; use: string }[]): void {
     for (const t of this.types) {
       const it = [...t.implements, ...t.extends].find((i) => ITERATOR_TYPE.test(head(i)));
 
@@ -537,9 +545,9 @@ class PatternDetector {
       const item = it ? TYPE_ARGUMENT.exec(it)?.[1] : undefined;
 
       iters.push({
-        t,
-        r: ITERABLE_TYPE.test(it ?? '') || sym ? 'Agrégat' : 'Itérateur',
-        ev: it ? `\`${t.name}\` implémente \`${it}\`` : `\`${t.name}\` définit [Symbol.iterator]`,
+        type: t,
+        role: ITERABLE_TYPE.test(it ?? '') || sym ? 'Agrégat' : 'Itérateur',
+        evidence: it ? `\`${t.name}\` implémente \`${it}\`` : `\`${t.name}\` définit [Symbol.iterator]`,
         use:
           t.lang === 'java'
             ? `\`for (${item ?? 'var'} x : …)\`.`
@@ -553,21 +561,21 @@ class PatternDetector {
   }
 
   private detectVisitors(): void {
-    for (const v of this.types.filter((t) => t.isAbstract || this.ix.subs(t).length)) {
+    for (const v of this.types.filter((t) => t.isAbstract || this.index.subtypesOf(t).length)) {
       this.detectVisitor(v);
     }
   }
 
   private detectVisitor(v: TypeDecl): void {
-    const visits = this.pub(v).filter((m) => VISIT_METHOD.test(m.name) && m.params.length > 0);
+    const visits = this.publicMethods(v).filter((m) => VISIT_METHOD.test(m.name) && m.parameters.length > 0);
 
     if (visits.length < 2) return;
 
     const elements = this.types.filter(
       (t) =>
         t !== v &&
-        this.pub(t).some(
-          (m) => ACCEPT_METHOD.test(m.name) && m.params.some((p) => this.ix.typeIn(p.type, t) === v),
+        this.publicMethods(t).some(
+          (m) => ACCEPT_METHOD.test(m.name) && m.parameters.some((p) => this.index.typeIn(p.type, t) === v),
         ),
     );
 
@@ -605,7 +613,7 @@ class PatternDetector {
 
   private detectInterpreters(): void {
     for (const t of this.types.filter((x) => x.isAbstract)) {
-      const m = this.pub(t).find((x) => INTERPRET_METHOD.test(x.name));
+      const m = this.publicMethods(t).find((x) => INTERPRET_METHOD.test(x.name));
 
       if (!m) continue;
       const subs = this.concrete(t);
@@ -615,7 +623,7 @@ class PatternDetector {
           (f) =>
             f.type === t &&
             s.methods.some(
-              (x) => x.name === m.name && this.callsOn(x, s, f.f.name).some((c) => c.name === m.name),
+              (x) => x.name === m.name && this.callsOn(x, s, f.field.name).some((c) => c.name === m.name),
             ),
         ),
       );
@@ -654,7 +662,7 @@ class PatternDetector {
     if (!this.own(s).length || this.taken.get(s.id) === 'Interpreter') return;
 
     const same = this.fieldsOf(d).filter(
-      (x) => x.type && (x.type === s || (this.ix.isSub(x.type, s) && x.type !== d)),
+      (x) => x.type && (x.type === s || (this.index.isSub(x.type, s) && x.type !== d)),
     );
 
     if (!same.length) return;
@@ -671,12 +679,12 @@ class PatternDetector {
 
     if (!one) return;
 
-    const deleg = this.pub(d).filter(this.isDelegated(s, d, one));
+    const deleg = this.publicMethods(d).filter(this.isDelegated(s, d, one));
 
     if (!deleg.length) return;
 
-    if (NEXT_FIELD.test(one.f.name)) {
-      this.chain(s, d, one.f.name, deleg[0]);
+    if (NEXT_FIELD.test(one.field.name)) {
+      this.chain(s, d, one.field.name, deleg[0]);
 
       return;
     }
@@ -685,49 +693,55 @@ class PatternDetector {
   }
 
   private recordWrapper(s: TypeDecl, d: TypeDecl, one: RField, deleg: Fn[]): void {
-    const w = this.wrap.get(s) ?? this.wrap.set(s, { deco: [], proxy: [], ev: [] }).get(s)!;
+    const w = this.wrap.get(s) ?? this.wrap.set(s, { decorators: [], proxy: [], evidence: [] }).get(s)!;
 
     const creates = d.methods.some((m) =>
-      this.ix
+      this.index
         .creates(m, d.file)
-        .some((c) => c.type !== d && (c.type === one.type || this.ix.isSub(c.type, s))),
+        .some((c) => c.type !== d && (c.type === one.type || this.index.isSub(c.type, s))),
     );
 
     const hint = PROXY_NAME.exec(d.name)?.[1];
 
     if (hint || creates || (!one.type!.isAbstract && one.type !== s))
       w.proxy.push({
-        t: d,
-        control: this.controls(d, deleg, one.f.name, hint, creates),
+        type: d,
+        control: this.controls(d, deleg, one.field.name, hint, creates),
         why: hint
           ? `nom « ${d.name} »`
           : creates
             ? 'instancie lui-même le sujet'
             : `cible le type concret ${one.type!.name}`,
       });
-    else w.deco.push(d);
-    w.ev.push(`\`${d.name}.${deleg[0].name}()\` délègue à \`${one.f.name}\` (${one.type!.name})`);
+    else w.decorators.push(d);
+    w.evidence.push(`\`${d.name}.${deleg[0].name}()\` délègue à \`${one.field.name}\` (${one.type!.name})`);
   }
 
   private detectComposite(d: TypeDecl, s: TypeDecl, kidsField: RField): void {
-    const rec = this.pub(d).filter(
+    const rec = this.publicMethods(d).filter(
       (m) =>
         this.own(s).some((o) => o.name === m.name) &&
-        this.callsOn(m, d, kidsField.f.name).some(
-          (c) => c.name === m.name && this.origin(c.recv ?? '', m, d)?.each !== false,
+        this.callsOn(m, d, kidsField.field.name).some(
+          (c) => c.name === m.name && this.origin(c.receiver ?? '', m, d)?.each !== false,
         ),
     );
 
     const add = d.methods.find(
-      (m) => m.kind === 'method' && m.params.some((p) => this.ix.typeIn(p.type, d) === s),
+      (m) => m.kind === 'method' && m.parameters.some((p) => this.index.typeIn(p.type, d) === s),
     );
 
     if (rec.length) {
-      this.emitComposite({ s, d, kidsField, rec, add });
+      this.emitComposite({ subject: s, composite: d, kidsField, recursive: rec, add });
     }
   }
 
-  private emitComposite({ s, d, kidsField, rec, add }: EmitCompositeInput): void {
+  private emitComposite({
+    subject: s,
+    composite: d,
+    kidsField,
+    recursive: rec,
+    add,
+  }: EmitCompositeInput): void {
     const leaves = this.concrete(s).filter((x) => x !== d);
 
     this.emit(
@@ -736,7 +750,7 @@ class PatternDetector {
       START.clear + (leaves.length ? CLUE.light : 0),
       [this.role('Composant', s), this.role('Composite', d), ...leaves.map((l) => this.role('Feuille', l))],
       [
-        `\`${d.name}.${kidsField.f.name}\` : collection de ${s.name}`,
+        `\`${d.name}.${kidsField.field.name}\` : collection de ${s.name}`,
         `\`${rec[0].name}()\` délègue à chaque enfant`,
       ],
       [
@@ -753,17 +767,19 @@ class PatternDetector {
   private isDelegated(s: TypeDecl, d: TypeDecl, one: RField): (m: Fn) => boolean {
     return (m) =>
       this.own(s).some((o) => o.name === m.name) &&
-      this.callsOn(m, d, one.f.name).some((c) => c.name === m.name);
+      this.callsOn(m, d, one.field.name).some((c) => c.name === m.name);
   }
 
   private reportWrappers(): void {
     for (const [s, w] of this.wrap) {
       const subjects = this.concrete(s).filter(
         (x) =>
-          !w.deco.includes(x) && !w.proxy.some((p) => p.t === x) && !w.deco.some((d) => this.ix.isSub(x, d)),
+          !w.decorators.includes(x) &&
+          !w.proxy.some((p) => p.type === x) &&
+          !w.decorators.some((d) => this.index.isSub(x, d)),
       );
 
-      if (w.deco.length) {
+      if (w.decorators.length) {
         this.reportDecorator(w, s, subjects);
       }
 
@@ -775,7 +791,11 @@ class PatternDetector {
 
   private reportProxy(
     s: TypeDecl,
-    w: { deco: TypeDecl[]; proxy: { t: TypeDecl; why: string; control?: string }[]; ev: string[] },
+    w: {
+      decorators: TypeDecl[];
+      proxy: { type: TypeDecl; why: string; control?: string }[];
+      evidence: string[];
+    },
     subjects: TypeDecl[],
   ): void {
     this.emit(
@@ -785,11 +805,11 @@ class PatternDetector {
       [
         this.role('Sujet', s),
         ...subjects.map((x) => this.role('Sujet réel', x)),
-        ...w.proxy.map((p) => this.role('Proxy', p.t)),
+        ...w.proxy.map((p) => this.role('Proxy', p.type)),
       ],
-      [...w.proxy.map((p) => `${p.t.name} : ${p.control ?? p.why}`), ...w.ev.slice(0, 2)],
+      [...w.proxy.map((p) => `${p.type.name} : ${p.control ?? p.why}`), ...w.evidence.slice(0, 2)],
       [
-        `Injecter \`${w.proxy[0].t.name}\` partout où \`${s.name}\` est attendu.`,
+        `Injecter \`${w.proxy[0].type.name}\` partout où \`${s.name}\` est attendu.`,
         'Le contrôle (cache, droits, chargement) est invisible pour l’appelant.',
       ],
       w.proxy.some((p) => p.control === 'cache') ? 'cache' : undefined,
@@ -797,20 +817,24 @@ class PatternDetector {
         ? {}
         : {
             missing: [
-              `Un contrôle ajouté (droits, cache, chargement à la demande) : ${this.names(w.proxy.map((p) => p.t))} ne fait que transmettre.`,
+              `Un contrôle ajouté (droits, cache, chargement à la demande) : ${this.names(w.proxy.map((p) => p.type))} ne fait que transmettre.`,
             ],
           },
     );
 
-    this.take('Proxy', s, ...w.proxy.map((p) => p.t));
+    this.take('Proxy', s, ...w.proxy.map((p) => p.type));
   }
 
   private reportDecorator(
-    w: { deco: TypeDecl[]; proxy: { t: TypeDecl; why: string; control?: string }[]; ev: string[] },
+    w: {
+      decorators: TypeDecl[];
+      proxy: { type: TypeDecl; why: string; control?: string }[];
+      evidence: string[];
+    },
     s: TypeDecl,
     subjects: TypeDecl[],
   ): void {
-    const all = [...new Set(w.deco.flatMap((d) => [d, ...this.ix.allSubs(d)]))];
+    const all = [...new Set(w.decorators.flatMap((d) => [d, ...this.index.allSubs(d)]))];
 
     this.emit(
       'Decorator',
@@ -823,10 +847,10 @@ class PatternDetector {
         ...subjects.map((x) => this.role('Composant concret', x)),
         ...all.map((d) => this.role(d.isAbstract ? 'Décorateur abstrait' : 'Décorateur', d)),
       ],
-      w.ev.slice(0, SHOWN.some),
+      w.evidence.slice(0, SHOWN.some),
       [
         `Envelopper à la construction : \`${all.find((d) => !d.isAbstract)?.name ?? all[0].name}(${subjects[0]?.name ?? s.name})\` ; le résultat reste un \`${s.name}\`.`,
-        `Nouveau décorateur : ${this.implVerb(s)} \`${s.name}\`, garder une référence et déléguer ${this.sigs(s, 2)}.`,
+        `Nouveau décorateur : ${this.implVerb(s)} \`${s.name}\`, garder une référence et déléguer ${this.signatures(s, 2)}.`,
       ],
     );
 
@@ -836,23 +860,29 @@ class PatternDetector {
   /** Variante classique : le champ « suivant » est dans la classe abstraite elle-même. */
   private detectAbstractChains(): void {
     // Variante classique : le champ « suivant » est dans la classe abstraite elle-même.
-    for (const s of this.types.filter((t) => this.ix.subs(t).length)) {
+    for (const s of this.types.filter((t) => this.index.subtypesOf(t).length)) {
       const nf = this.fieldsOf(s).find((f) => f.type === s && !f.many);
 
       if (!nf || this.taken.has(s.id)) continue;
 
-      const m = [s, ...this.ix.allSubs(s)]
-        .flatMap((x) => this.pub(x).map((fn) => ({ x, fn })))
+      const m = [s, ...this.index.allSubs(s)]
+        .flatMap((x) => this.publicMethods(x).map((callable) => ({ x, fn: callable })))
         .find(
           ({ x, fn }) =>
-            this.callsOn(fn, x, nf.f.name).some((c) => this.own(s).some((o) => o.name === c.name)) ||
+            this.callsOn(fn, x, nf.field.name).some((c) => this.own(s).some((o) => o.name === c.name)) ||
             (x !== s &&
-              fn.calls.some((c) => c.recv === 'super' && c.name === fn.name) &&
-              this.pub(s).some((b) => b.name === fn.name && this.callsOn(b, s, nf.f.name).length)),
+              fn.calls.some((c) => c.receiver === 'super' && c.name === fn.name) &&
+              this.publicMethods(s).some(
+                (b) => b.name === fn.name && this.callsOn(b, s, nf.field.name).length,
+              )),
         );
 
-      if (m && (SUCCESSOR_NAME.test(nf.f.name) || this.pub(s).some((x) => SET_NEXT_METHOD.test(x.name))))
-        this.chain(s, s, nf.f.name, m.fn);
+      if (
+        m &&
+        (SUCCESSOR_NAME.test(nf.field.name) ||
+          this.publicMethods(s).some((x) => SET_NEXT_METHOD.test(x.name)))
+      )
+        this.chain(s, s, nf.field.name, m.fn);
     }
   }
 
@@ -874,14 +904,14 @@ class PatternDetector {
     const named = COMMAND_NAME.test(t.name);
     const cs = this.concrete(t);
 
-    if (!cs.length || !(undo || (named && ex.params.length <= 1))) return;
+    if (!cs.length || !(undo || (named && ex.parameters.length <= 1))) return;
 
     const inv = this.types.filter(
       (x) =>
         x !== t &&
         !cs.includes(x) &&
         (this.fieldsOf(x).some((f) => f.type === t) ||
-          x.methods.some((m) => m.params.some((p) => this.ix.typeIn(p.type, x) === t))),
+          x.methods.some((m) => m.parameters.some((p) => this.index.typeIn(p.type, x) === t))),
     );
 
     const caller = inv.filter((x) =>
@@ -900,11 +930,11 @@ class PatternDetector {
         ...caller.map((c) => this.role('Invocateur', c)),
       ],
       [
-        `\`${this.sig(ex)}\` implémenté par ${this.names(cs)}`,
+        `\`${this.signatureOf(ex)}\` implémenté par ${this.names(cs)}`,
         ...(undo ? ['annulation prise en charge'] : []),
       ],
       [
-        `Nouvelle action : ${this.implVerb(t)} \`${t.name}\` (${this.sigs(t)}).`,
+        `Nouvelle action : ${this.implVerb(t)} \`${t.name}\` (${this.signatures(t)}).`,
         ...(caller[0] ? [`La soumettre à \`${caller[0].name}\`.`] : []),
       ],
       undo ? 'avec annulation' : undefined,
@@ -921,13 +951,13 @@ class PatternDetector {
 
         // `List<Listener>` où Listener est une interface du dépôt : des objets, pas des fonctions.
         const cb =
-          ((!o || o.kind === 'alias') && CALLBACK.test(f.f.type)) ||
+          ((!o || o.kind === 'alias') && CALLBACK.test(f.field.type)) ||
           (o?.kind === 'alias' && CALLBACK.test(o.fields[0]?.type ?? ''));
 
         if (
           o
             ? o === s ||
-              this.ix.isSub(s, o) ||
+              this.index.isSub(s, o) ||
               ['Command', 'Composite'].includes(this.taken.get(o.id) ?? '') ||
               !(o.isAbstract || cb)
             : !cb
@@ -945,11 +975,21 @@ class PatternDetector {
         const obs = o && !cb ? this.concrete(o) : [];
 
         const evt =
-          OBSERVER_NAME.test((o?.name ?? '') + f.f.name + f.f.type) ||
+          OBSERVER_NAME.test((o?.name ?? '') + f.field.name + f.field.type) ||
           NOTIFY_METHOD.test(notif[0].name) ||
           SUBSCRIBE_METHOD.test(adders[0].name);
 
-        this.emitObserver({ s, evt, obs, o, notif, f, adders, off, cb });
+        this.emitObserver({
+          subject: s,
+          hasEvents: evt,
+          observers: obs,
+          observer: o,
+          notif,
+          field: f,
+          adders,
+          off,
+          usesCallbacks: cb,
+        });
 
         if (o) this.take('Observer', o, ...obs);
         break;
@@ -961,7 +1001,17 @@ class PatternDetector {
     }
   }
 
-  private emitObserver({ s, evt, obs, o, notif, f, adders, off, cb }: EmitObserverInput): void {
+  private emitObserver({
+    subject: s,
+    hasEvents: evt,
+    observers: obs,
+    observer: o,
+    notif,
+    field: f,
+    adders,
+    off,
+    usesCallbacks: cb,
+  }: EmitObserverInput): void {
     this.emit(
       'Observer',
       s,
@@ -973,11 +1023,11 @@ class PatternDetector {
         this.role('notification', s, notif[0]),
       ],
       [
-        `\`${s.name}.${f.f.name}\` conserve les abonnés`,
+        `\`${s.name}.${f.field.name}\` conserve les abonnés`,
         `\`${notif[0].name}()\` les parcourt et les appelle`,
       ],
       [
-        `S’abonner avec \`${this.sig(adders[0])}\` ; déclenché par \`${notif[0].name}()\`.`,
+        `S’abonner avec \`${this.signatureOf(adders[0])}\` ; déclenché par \`${notif[0].name}()\`.`,
         off
           ? `Se désabonner avec \`${off.name}()\`${off === adders[0] ? ' (fonction renvoyée)' : ''}.`
           : 'Aucun désabonnement trouvé : risque de fuite si les abonnés ont une durée de vie plus courte.',
@@ -990,19 +1040,19 @@ class PatternDetector {
     const adders = s.methods.filter(
       (m) =>
         (m.kind === 'method' &&
-          m.params.length &&
-          this.callsOn(m, s, f.f.name).some((c) => ADD_METHOD.test(c.name))) ||
-        m.assigns.some((a) => m.kind === 'method' && a.field === f.f.name && SPREAD.test(a.value)),
+          m.parameters.length &&
+          this.callsOn(m, s, f.field.name).some((c) => ADD_METHOD.test(c.name))) ||
+        m.assigns.some((a) => m.kind === 'method' && a.field === f.field.name && SPREAD.test(a.value)),
     );
 
     const notif = s.methods.filter(
       (m) =>
         m.kind === 'method' &&
         !adders.includes(m) &&
-        this.callsOn(m, s, f.f.name, true).some((c) =>
+        this.callsOn(m, s, f.field.name, true).some((c) =>
           o && !cb
             ? this.own(o).some((x) => x.name === c.name)
-            : !c.recv || CALLBACK_CALL.test(c.name) || OPENING_PARENTHESIS.test(c.recv ?? ''),
+            : !c.receiver || CALLBACK_CALL.test(c.name) || OPENING_PARENTHESIS.test(c.receiver ?? ''),
         ),
     );
 
@@ -1013,7 +1063,9 @@ class PatternDetector {
     const ev = [
       ...new Set(
         s.methods.flatMap((m) =>
-          m.calls.filter((c) => c.name === 'emit' && c.recv === 'this').map((c) => c.args[0]?.text ?? ''),
+          m.calls
+            .filter((c) => c.name === 'emit' && c.receiver === 'this')
+            .map((c) => c.argumentList[0]?.text ?? ''),
         ),
       ),
     ].filter(Boolean);
@@ -1033,14 +1085,14 @@ class PatternDetector {
   /** Événements applicatifs Spring : l'événement relie émetteurs et écouteurs. */
   private detectSpringEvents(): void {
     // Événements applicatifs Spring : l'événement relie émetteurs et écouteurs.
-    const heard = new Map<TypeDecl, { t: TypeDecl; m: Fn }[]>();
+    const heard = new Map<TypeDecl, { type: TypeDecl; method: Fn }[]>();
 
     for (const t of this.types.filter((x) => x.lang === 'java'))
       for (const m of t.methods)
         if (m.annotations.some((a) => EVENT_LISTENER_ANNOTATION.test(a.name))) {
-          const e = this.ix.typeIn(m.params[0]?.type, t);
+          const e = this.index.typeIn(m.parameters[0]?.type, t);
 
-          if (e) (heard.get(e) ?? heard.set(e, []).get(e)!).push({ t, m });
+          if (e) (heard.get(e) ?? heard.set(e, []).get(e)!).push({ type: t, method: m });
         }
 
     for (const [e, ls] of heard) {
@@ -1048,7 +1100,7 @@ class PatternDetector {
         t.methods.some(
           (m) =>
             m.calls.some((c) => c.name === 'publishEvent') &&
-            this.ix.creates(m, t.file).some((c) => c.type === e),
+            this.index.creates(m, t.file).some((c) => c.type === e),
         ),
       );
 
@@ -1059,7 +1111,7 @@ class PatternDetector {
         [
           this.role('Événement', e),
           ...pubs.map((p) => this.role('Émetteur', p)),
-          ...ls.map((l) => this.role('Écouteur', l.t, l.m)),
+          ...ls.map((l) => this.role('Écouteur', l.type, l.method)),
         ],
         [`${ls.length} @EventListener sur ${e.name}`],
         [
@@ -1075,21 +1127,26 @@ class PatternDetector {
     for (const o of this.types) {
       if (!['class', 'struct'].includes(o.kind)) continue;
 
-      const pairs = this.own(o).flatMap((s) => {
-        const m = this.ix.typeIn(s.ret, o);
+      const pairs = this.own(o).flatMap((method) => {
+        const product = this.index.typeIn(method.returnType, o);
 
-        if (!m || m === o || s.params.length || !this.ix.creates(s, o.file).some((c) => c.type === m))
+        if (
+          !product ||
+          product === o ||
+          method.parameters.length ||
+          !this.index.creates(method, o.file).some((c) => c.type === product)
+        )
           return [];
 
-        const r = this.own(o).find(
+        const callee = this.own(o).find(
           (x) =>
-            x !== s &&
-            x.params.length === 1 &&
-            this.ix.typeIn(x.params[0].type, o) === m &&
+            x !== method &&
+            x.parameters.length === 1 &&
+            this.index.typeIn(x.parameters[0].type, o) === product &&
             (x.assigns.length || RESTORE_METHOD.test(x.name)),
         );
 
-        return r ? [{ s, r, m }] : [];
+        return callee ? [{ s: method, r: callee, m: product }] : [];
       });
 
       for (const { s, r, m } of pairs) {
@@ -1123,7 +1180,7 @@ class PatternDetector {
     const abs = [m, ...this.supers(m)];
     const knows = this.fieldsOf(m).filter((f) => f.type && f.type !== m && !abs.includes(f.type));
 
-    const col = [...new Set(knows.flatMap((f) => [f.type!, ...this.ix.allSubs(f.type!)]))].filter((c) =>
+    const col = [...new Set(knows.flatMap((f) => [f.type!, ...this.index.allSubs(f.type!)]))].filter((c) =>
       [c, ...this.supers(c)].some((x) => this.fieldsOf(x).some((f) => f.type && abs.includes(f.type))),
     );
 
@@ -1134,14 +1191,15 @@ class PatternDetector {
             (f) =>
               f.type &&
               abs.includes(f.type) &&
-              this.callsOn(x, h === c ? c : { ...c, fields: [...c.fields, ...h.fields] }, f.f.name).length,
+              this.callsOn(x, h === c ? c : { ...c, fields: [...c.fields, ...h.fields] }, f.field.name)
+                .length,
           ),
         ),
       ),
     );
 
     if (new Set(col.filter((c) => !c.isAbstract)).size < 2 || !back.length) return;
-    if (!m.methods.some((x) => knows.some((f) => this.callsOn(x, m, f.f.name).length))) return;
+    if (!m.methods.some((x) => knows.some((f) => this.callsOn(x, m, f.field.name).length))) return;
     const itf = this.supers(m).find((s) => col.some((c) => this.fieldsOf(c).some((f) => f.type === s)));
 
     this.emit(
@@ -1175,30 +1233,32 @@ class PatternDetector {
   private detectFactory(t: TypeDecl): void {
     const subs = this.concrete(t);
 
-    const slots = this.pub(t)
+    const slots = this.publicMethods(t)
       .filter((m) => m.isAbstract)
-      .map((m) => {
-        const p = this.makes(t, m);
+      .map((method) => {
+        const product = this.makes(t, method);
 
         const by = subs.filter((s) =>
-          this.pub(s).some(
+          this.publicMethods(s).some(
             (x) =>
-              x.name === m.name &&
-              this.ix.creates(x, s.file).some((c) => !p || c.type === p || this.ix.isSub(c.type, p)),
+              x.name === method.name &&
+              this.index
+                .creates(x, s.file)
+                .some((c) => !product || c.type === product || this.index.isSub(c.type, product)),
           ),
         );
 
-        return { m, p, by };
+        return { method, product, by };
       })
-      .filter((x) => x.p && x.by.length);
+      .filter((x) => x.product && x.by.length);
 
     if (!slots.length) return;
-    const products = [...new Set(slots.map((s) => s.p!))];
+    const products = [...new Set(slots.map((s) => s.product!))];
 
     const conc = this.collectProducts(slots);
 
     if (products.length >= 2) {
-      this.detectAbstractFactory({ subs, t, products, conc, slots });
+      this.detectAbstractFactory({ subtypes: subs, type: t, products, concreteTypes: conc, slots });
     } else {
       this.emitFactoryMethod(t, slots, products, conc);
     }
@@ -1206,11 +1266,11 @@ class PatternDetector {
 
   private emitFactoryMethod(
     t: TypeDecl,
-    slots: { m: Fn; p: TypeDecl | undefined; by: TypeDecl[] }[],
+    slots: { method: Fn; product: TypeDecl | undefined; by: TypeDecl[] }[],
     products: TypeDecl[],
     conc: TypeDecl[],
   ): void {
-    const uses = t.methods.find((m) => !m.isAbstract && m.calls.some((c) => c.name === slots[0].m.name));
+    const uses = t.methods.find((m) => !m.isAbstract && m.calls.some((c) => c.name === slots[0].method.name));
 
     this.emit(
       'Factory Method',
@@ -1226,29 +1286,31 @@ class PatternDetector {
         ...conc.map((p) => this.role('Produit concret', p)),
       ],
       [
-        `\`${this.sig(slots[0].m)}\` redéfinie par ${this.names(slots[0].by)}`,
+        `\`${this.signatureOf(slots[0].method)}\` redéfinie par ${this.names(slots[0].by)}`,
         ...(uses ? [`utilisée par \`${uses.name}()\``] : []),
       ],
       [
-        `Nouveau produit : ${this.implVerb(products[0])} \`${products[0].name}\`, puis un créateur qui redéfinit \`${slots[0].m.name}()\`.`,
+        `Nouveau produit : ${this.implVerb(products[0])} \`${products[0].name}\`, puis un créateur qui redéfinit \`${slots[0].method.name}()\`.`,
       ],
     );
 
     this.take('Factory Method', t, ...slots[0].by);
   }
 
-  private collectProducts(slots: { m: Fn; p: TypeDecl | undefined; by: TypeDecl[] }[]): TypeDecl[] {
+  private collectProducts(
+    slots: { method: Fn; product: TypeDecl | undefined; by: TypeDecl[] }[],
+  ): TypeDecl[] {
     const conc = [
       ...new Set(
         slots.flatMap((s) =>
           s.by.flatMap((b) =>
             b.methods
-              .filter((x) => x.name === s.m.name)
+              .filter((x) => x.name === s.method.name)
               .flatMap((x) =>
-                this.ix
+                this.index
                   .creates(x, b.file)
                   .map((c) => c.type)
-                  .filter((c) => this.ix.isSub(c, s.p!)),
+                  .filter((c) => this.index.isSub(c, s.product!)),
               ),
           ),
         ),
@@ -1258,24 +1320,37 @@ class PatternDetector {
     return conc;
   }
 
-  private detectAbstractFactory({ subs, t, products, conc, slots }: DetectAbstractFactoryInput): void {
-    const chooser = [...this.ix.units()].find(
+  private detectAbstractFactory({
+    subtypes: subs,
+    type: t,
+    products,
+    concreteTypes: conc,
+    slots,
+  }: DetectAbstractFactoryInput): void {
+    const chooser = [...this.index.units()].find(
       (u) =>
         !subs.includes(u.type!) &&
         new Set(
-          this.ix
-            .creates(u.fn, u.file.path)
+          this.index
+            .creates(u.callable, u.file.path)
             .map((c) => c.type)
             .filter((c) => subs.includes(c)),
         ).size > 1,
     );
 
-    this.emitAbstractFactory({ subs, t, chooser, products, conc, slots });
+    this.emitAbstractFactory({ subtypes: subs, type: t, chooser, products, concreteTypes: conc, slots });
 
     this.take('Abstract Factory', t, ...subs);
   }
 
-  private emitAbstractFactory({ subs, t, chooser, products, conc, slots }: EmitAbstractFactoryInput): void {
+  private emitAbstractFactory({
+    subtypes: subs,
+    type: t,
+    chooser,
+    products,
+    concreteTypes: conc,
+    slots,
+  }: EmitAbstractFactoryInput): void {
     const missing = this.missingFamilies(subs, t, chooser);
 
     this.emit(
@@ -1292,14 +1367,14 @@ class PatternDetector {
               {
                 role: 'Choix de la famille',
                 typeId: chooser.type?.id,
-                name: chooser.type ? `${chooser.type.name}.${chooser.fn.name}` : chooser.fn.name,
-                loc: { file: chooser.file.path, line: chooser.fn.line },
+                name: chooser.type ? `${chooser.type.name}.${chooser.callable.name}` : chooser.callable.name,
+                loc: { file: chooser.file.path, line: chooser.callable.line },
               },
             ]
           : []),
       ],
       [
-        `${slots.length} méthodes de création : ${slots.map((s) => `${s.m.name}() → ${s.p!.name}`).join(', ')}`,
+        `${slots.length} méthodes de création : ${slots.map((s) => `${s.method.name}() → ${s.product!.name}`).join(', ')}`,
       ],
       [
         `Choisir une fabrique (${this.names(subs)}) au démarrage et l’injecter sous le type \`${t.name}\`.`,
@@ -1313,7 +1388,7 @@ class PatternDetector {
   private missingFamilies(
     subs: TypeDecl[],
     t: TypeDecl,
-    chooser: { file: FileFacts; fn: Fn; type?: TypeDecl } | undefined,
+    chooser: { file: FileFacts; callable: Fn; type?: TypeDecl } | undefined,
   ): string[] {
     const missing = [
       ...(subs.length < 2 ? [`Une deuxième famille : seule ${this.names(subs)} réalise \`${t.name}\`.`] : []),
@@ -1326,15 +1401,15 @@ class PatternDetector {
   /** Fabrique paramétrée : une fonction choisit parmi plusieurs classes concrètes. */
   private detectParameterizedFactories(): void {
     // Fabrique paramétrée : une fonction choisit parmi plusieurs classes concrètes.
-    const choosers: { name: string; fn: Fn; file: string; t?: TypeDecl }[] = [];
+    const choosers: { name: string; callable: Fn; file: string; type?: TypeDecl }[] = [];
 
-    for (const u of this.ix.units())
-      if (u.fn.kind !== 'constructor' && u.fn.kind !== 'module' && u.fn.ret)
+    for (const u of this.index.units())
+      if (u.callable.kind !== 'constructor' && u.callable.kind !== 'module' && u.callable.returnType)
         choosers.push({
-          name: u.type ? `${u.type.name}.${u.fn.name}` : u.fn.name,
-          fn: u.fn,
+          name: u.type ? `${u.type.name}.${u.callable.name}` : u.callable.name,
+          callable: u.callable,
           file: u.file.path,
-          t: u.type,
+          type: u.type,
         });
 
     for (const c of choosers) {
@@ -1342,31 +1417,31 @@ class PatternDetector {
     }
   }
 
-  private detectParameterizedFactory(c: { name: string; fn: Fn; file: string; t?: TypeDecl }): void {
-    const p = this.ix.typeIn(c.fn.ret, c.t ?? { file: c.file });
+  private detectParameterizedFactory(c: { name: string; callable: Fn; file: string; type?: TypeDecl }): void {
+    const p = this.index.typeIn(c.callable.returnType, c.type ?? { file: c.file });
 
     if (
       !p?.isAbstract ||
-      (c.t && ['Abstract Factory', 'Factory Method', 'Builder'].includes(this.taken.get(c.t.id) ?? ''))
+      (c.type && ['Abstract Factory', 'Factory Method', 'Builder'].includes(this.taken.get(c.type.id) ?? ''))
     )
       return;
 
     const made = [
       ...new Set(
-        this.ix
-          .creates(c.fn, c.file)
+        this.index
+          .creates(c.callable, c.file)
           .map((x) => x.type)
-          .filter((x) => this.ix.isSub(x, p)),
+          .filter((x) => this.index.isSub(x, p)),
       ),
     ];
 
-    if (made.length < 2 || !BRANCHING.test(c.fn.body)) return;
+    if (made.length < 2 || !BRANCHING.test(c.callable.body)) return;
 
     const holder: PatternRole = {
       role: 'Fabrique',
-      typeId: c.t?.id,
+      typeId: c.type?.id,
       name: c.name,
-      loc: { file: c.file, line: c.fn.line },
+      loc: { file: c.file, line: c.callable.line },
     };
 
     this.emit(
@@ -1376,7 +1451,7 @@ class PatternDetector {
       [holder, this.role('Produit', p), ...made.map((m) => this.role('Produit concret', m))],
       [`\`${c.name}()\` choisit entre ${this.names(made)}`],
       [
-        `Obtenir l’objet par \`${c.name}(${c.fn.params.map((x) => x.name).join(', ')})\`, jamais par \`new\`.`,
+        `Obtenir l’objet par \`${c.name}(${c.callable.parameters.map((x) => x.name).join(', ')})\`, jamais par \`new\`.`,
         `Nouvelle variante : ${this.implVerb(p)} \`${p.name}\` et ajouter un cas dans \`${c.name}\`.`,
       ],
       'fabrique paramétrée',
@@ -1465,26 +1540,26 @@ class PatternDetector {
     // Deux branches au moins : une chaîne d'héritage unique n'offre pas d'alternatives.
     if (
       impl.length + objects.length < 2 ||
-      this.ix.subs(s).length + objects.length < 2 ||
+      this.index.subtypesOf(s).length + objects.length < 2 ||
       !this.own(s).length ||
       busy
     )
       return;
     const ctx = this.findContexts(s);
 
-    const users = this.shapes.usersOf(s).filter((u) => !ctx.some((c) => c.t === u.type));
+    const users = this.shapes.usersOf(s).filter((u) => !ctx.some((c) => c.type === u.type));
 
     if (!ctx.length && !users.length) return;
 
     const back = impl.filter((i) =>
       i.methods.some(
         (m) =>
-          this.ix.typeIn(m.ret, i) === s ||
-          this.ix.creates(m, i.file).some((c) => impl.includes(c.type)) ||
-          m.params.some(
+          this.index.typeIn(m.returnType, i) === s ||
+          this.index.creates(m, i.file).some((c) => impl.includes(c.type)) ||
+          m.parameters.some(
             (p) =>
-              ctx.some((c) => this.ix.typeIn(p.type, i) === c.t) &&
-              m.calls.some((c) => c.recv === p.name && TRANSITION_CALL.test(c.name)),
+              ctx.some((c) => this.index.typeIn(p.type, i) === c.type) &&
+              m.calls.some((c) => c.receiver === p.name && TRANSITION_CALL.test(c.name)),
           ),
       ),
     );
@@ -1499,35 +1574,62 @@ class PatternDetector {
       return;
     }
 
-    const br = ctx.find((c) => c.sub && c.f && !c.f.many && (c.t.isAbstract || c.t.kind === 'class'));
+    const br = ctx.find(
+      (c) => c.hasSubtypes && c.field && !c.field.many && (c.type.isAbstract || c.type.kind === 'class'),
+    );
 
-    if (br && this.ix.subs(br.t).length && !this.taken.has(br.t.id)) {
+    if (br && this.index.subtypesOf(br.type).length && !this.taken.has(br.type.id)) {
       this.emitBridge(br, s, impl);
 
-      this.take('Bridge', s, br.t);
+      this.take('Bridge', s, br.type);
 
       return;
     }
 
-    this.emitAlternatives({ s, ctx, impl, objects, users });
+    this.emitAlternatives({ subject: s, contexts: ctx, implementations: impl, objects, users });
   }
 
-  private emitAlternatives({ s, ctx, impl, objects, users }: EmitAlternativesInput): void {
+  private emitAlternatives({
+    subject: s,
+    contexts: ctx,
+    implementations: impl,
+    objects,
+    users,
+  }: EmitAlternativesInput): void {
     const algo = STRATEGY_NAME.test(s.name);
 
     const port = PORT_NAME.test(s.name);
-    const reg = ctx.find((c) => c.f?.many);
+    const reg = ctx.find((c) => c.field?.many);
     const real = [...impl.filter((i) => !isDouble(i)), ...objects];
 
     // Une seule vraie variante derrière un port : c'est un port, dit ailleurs. Rien à signaler ici.
     if (real.length < 2 && port) return;
-    this.emitStrategy({ ctx, users, objects, s, algo, real, impl, reg });
+
+    this.emitStrategy({
+      contexts: ctx,
+      users,
+      objects,
+      subject: s,
+      isAlgorithm: algo,
+      real,
+      implementations: impl,
+      registry: reg,
+    });
 
     this.take('Strategy', s, ...impl);
   }
 
-  private emitStrategy({ ctx, users, objects, s, algo, real, impl, reg }: EmitStrategyInput): void {
-    const first = ctx[0] ? { name: ctx[0].t.name, method: ctx[0].call } : users[0];
+  private emitStrategy({
+    contexts: ctx,
+    users,
+    objects,
+    subject: s,
+    isAlgorithm: algo,
+    real,
+    implementations: impl,
+    registry: reg,
+  }: EmitStrategyInput): void {
+    const first = ctx[0] ? { name: ctx[0].type.name, method: ctx[0].call } : users[0];
     const mixed = objects.length || users.some((u) => !u.type);
 
     const uses = this.strategyUsers(ctx, users);
@@ -1550,19 +1652,26 @@ class PatternDetector {
         `\`${first.name}\` appelle \`${first.method}()\` via l’abstraction`,
       ],
       [
-        `Nouvelle variante : ${this.implVerb(s)} \`${s.name}\` (${this.sigs(s)}).`,
+        `Nouvelle variante : ${this.implVerb(s)} \`${s.name}\` (${this.signatures(s)}).`,
         reg
-          ? KEYED.test(reg.f!.f.type)
-            ? `L’enregistrer dans \`${reg.t.name}.${reg.f!.f.name}\`, où se fait le choix par clé.`
-            : `\`${reg.t.name}\` les parcourt toutes : l’ordre peut compter.`
-          : `La fournir à \`${first.name}\`${ctx[0]?.f ? ' à la construction' : ''}.`,
+          ? KEYED.test(reg.field!.field.type)
+            ? `L’enregistrer dans \`${reg.type.name}.${reg.field!.field.name}\`, où se fait le choix par clé.`
+            : `\`${reg.type.name}\` les parcourt toutes : l’ordre peut compter.`
+          : `La fournir à \`${first.name}\`${ctx[0]?.field ? ' à la construction' : ''}.`,
       ],
       reg ? 'registre' : undefined,
-      this.strategyDetails({ real, impl, mixed, uses, s, objects }),
+      this.strategyDetails({ real, implementations: impl, mixed, uses, subject: s, objects }),
     );
   }
 
-  private strategyDetails({ real, impl, mixed, uses, s, objects }: StrategyDetailsInput) {
+  private strategyDetails({
+    real,
+    implementations: impl,
+    mixed,
+    uses,
+    subject: s,
+    objects,
+  }: StrategyDetailsInput) {
     return {
       ...(real.length < 2
         ? {
@@ -1587,11 +1696,11 @@ class PatternDetector {
   }
 
   private strategyUsers(
-    ctx: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[],
+    ctx: { type: TypeDecl; field?: RField; call?: string; reassign?: Fn; hasSubtypes: boolean }[],
     users: User[],
   ): PatternRole[] {
     const uses = [
-      ...ctx.map((c) => this.role('Contexte', c.t)),
+      ...ctx.map((c) => this.role('Contexte', c.type)),
       ...users.map((u): PatternRole => ({
         role: 'Contexte',
         typeId: u.type?.id,
@@ -1605,41 +1714,51 @@ class PatternDetector {
 
   private findContexts(
     s: TypeDecl,
-  ): { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[] {
-    const ctx: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[] = [];
+  ): { type: TypeDecl; field?: RField; call?: string; reassign?: Fn; hasSubtypes: boolean }[] {
+    const ctx: { type: TypeDecl; field?: RField; call?: string; reassign?: Fn; hasSubtypes: boolean }[] = [];
 
     for (const t of this.types) {
-      if (t === s || this.ix.isSub(t, s)) continue;
+      if (t === s || this.index.isSub(t, s)) continue;
       const f = this.fieldsOf(t).find((x) => x.type === s);
 
       if (f) {
-        const all = [t, ...this.ix.allSubs(t)];
+        const all = [t, ...this.index.allSubs(t)];
 
         const call =
           all
             .flatMap((x) => x.methods)
-            .flatMap((m) => this.callsOn(m, { ...t }, f.f.name))
+            .flatMap((m) => this.callsOn(m, { ...t }, f.field.name))
             .find((c) => this.own(s).some((o) => o.name === c.name)) ??
           // Map<Type, Strategy>.get(k).apply()
           t.methods
             .flatMap((m) => m.calls)
-            .find((c) => this.own(s).some((o) => o.name === c.name) && f.many && c.recv?.includes(f.f.name));
+            .find(
+              (c) =>
+                this.own(s).some((o) => o.name === c.name) && f.many && c.receiver?.includes(f.field.name),
+            );
 
         const reassign = t.methods.find(
-          (m) => m.kind === 'method' && m.assigns.some((a) => a.field === f.f.name),
+          (m) => m.kind === 'method' && m.assigns.some((a) => a.field === f.field.name),
         );
 
-        if (call) ctx.push({ t, f, call: call.name, reassign, sub: this.ix.subs(t).length > 0 });
+        if (call)
+          ctx.push({
+            type: t,
+            field: f,
+            call: call.name,
+            reassign,
+            hasSubtypes: this.index.subtypesOf(t).length > 0,
+          });
       } else {
         const m = t.methods.find((x) =>
-          x.params.some(
+          x.parameters.some(
             (p) =>
-              this.ix.typeIn(p.type, t) === s &&
-              x.calls.some((c) => c.recv === p.name && this.own(s).some((o) => o.name === c.name)),
+              this.index.typeIn(p.type, t) === s &&
+              x.calls.some((c) => c.receiver === p.name && this.own(s).some((o) => o.name === c.name)),
           ),
         );
 
-        if (m) ctx.push({ t, call: m.name, sub: false });
+        if (m) ctx.push({ type: t, call: m.name, hasSubtypes: false });
       }
     }
 
@@ -1647,23 +1766,23 @@ class PatternDetector {
   }
 
   private emitBridge(
-    br: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean },
+    br: { type: TypeDecl; field?: RField; call?: string; reassign?: Fn; hasSubtypes: boolean },
     s: TypeDecl,
     impl: TypeDecl[],
   ): void {
-    const ref = this.ix.allSubs(br.t);
+    const ref = this.index.allSubs(br.type);
 
     this.emit(
       'Bridge',
-      br.t,
-      START.possible + (ref.length > 1 ? CLUE.solid : 0) + (br.t.isAbstract ? CLUE.faint : 0),
+      br.type,
+      START.possible + (ref.length > 1 ? CLUE.solid : 0) + (br.type.isAbstract ? CLUE.faint : 0),
       [
-        this.role('Abstraction', br.t),
+        this.role('Abstraction', br.type),
         ...ref.map((r) => this.role('Abstraction raffinée', r)),
         this.role('Implémentation', s),
         ...impl.map((i) => this.role('Implémentation concrète', i)),
       ],
-      [`\`${br.t.name}.${br.f!.f.name}\` relie deux hiérarchies (${ref.length} × ${impl.length})`],
+      [`\`${br.type.name}.${br.field!.field.name}\` relie deux hiérarchies (${ref.length} × ${impl.length})`],
       [
         `Combiner librement une abstraction (${this.names(ref, 2)}) et une implémentation (${this.names(impl, 2)}).`,
       ],
@@ -1671,22 +1790,26 @@ class PatternDetector {
   }
 
   private emitState(
-    st: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean },
+    st: { type: TypeDecl; field?: RField; call?: string; reassign?: Fn; hasSubtypes: boolean },
     s: TypeDecl,
     back: TypeDecl[],
     impl: TypeDecl[],
   ): void {
     this.emit(
       'State',
-      st.t,
+      st.type,
       START.likely + (STATE_NAME.test(s.name) ? CLUE.strong : 0) + (back.length ? CLUE.light : 0),
-      [this.role('Contexte', st.t), this.role('État', s), ...impl.map((i) => this.role('État concret', i))],
       [
-        `\`${st.reassign!.name}()\` remplace \`${st.f!.f.name}\``,
+        this.role('Contexte', st.type),
+        this.role('État', s),
+        ...impl.map((i) => this.role('État concret', i)),
+      ],
+      [
+        `\`${st.reassign!.name}()\` remplace \`${st.field!.field.name}\``,
         ...(back.length ? [`transitions décidées dans ${this.names(back)}`] : []),
       ],
       [
-        `Appeler \`${st.t.name}\` : il délègue à l’état courant.`,
+        `Appeler \`${st.type.name}\` : il délègue à l’état courant.`,
         `Nouvel état : ${this.implVerb(s)} \`${s.name}\` et revoir les transitions entrantes.`,
       ],
     );
@@ -1709,39 +1832,44 @@ class PatternDetector {
     const factory = this.taken.get(t.id) === 'Factory Method';
 
     const tpl = t.methods
-      .map((m) => ({
-        m,
-        h: [
+      .map((method) => ({
+        m: method,
+        homes: [
           ...new Set(
-            m.isAbstract || m.kind !== 'method'
+            method.isAbstract || method.kind !== 'method'
               ? []
-              : m.calls
-                  .filter((c) => (!c.recv || SELF_WORD.test(c.recv)) && hooks.has(c.name))
+              : method.calls
+                  .filter((c) => (!c.receiver || SELF_WORD.test(c.receiver)) && hooks.has(c.name))
                   .map((c) => c.name),
           ),
         ],
       }))
-      .filter((x) => x.h.length)
-      .sort((a, b) => b.h.length - a.h.length)[0];
+      .filter((x) => x.homes.length)
+      .sort((a, b) => b.homes.length - a.homes.length)[0];
 
     const subs = this.concrete(t);
 
-    if (!tpl || !subs.length || (factory && tpl.h.length < 2) || (t.kind !== 'class' && tpl.h.length < 2))
+    if (
+      !tpl ||
+      !subs.length ||
+      (factory && tpl.homes.length < 2) ||
+      (t.kind !== 'class' && tpl.homes.length < 2)
+    )
       return;
 
     this.emit(
       'Template Method',
       t,
-      START.good + (tpl.h.length > 1 ? CLUE.solid : 0) + (subs.length > 1 ? CLUE.light : 0),
+      START.good + (tpl.homes.length > 1 ? CLUE.solid : 0) + (subs.length > 1 ? CLUE.light : 0),
       [
         this.role('Modèle', t),
         this.role('squelette', t, tpl.m),
         ...subs.map((s) => this.role('Variante', s)),
       ],
-      [`\`${tpl.m.name}()\` enchaîne ${tpl.h.map((h) => `\`${h}()\``).join(', ')}`],
+      [`\`${tpl.m.name}()\` enchaîne ${tpl.homes.map((h) => `\`${h}()\``).join(', ')}`],
       [
         `Appeler \`${tpl.m.name}(…)\` sur une variante.`,
-        `Nouvelle variante : ${this.implVerb(t)} \`${t.name}\` et fournir ${tpl.h.map((h) => `\`${h}()\``).join(', ')} sans toucher au squelette.`,
+        `Nouvelle variante : ${this.implVerb(t)} \`${t.name}\` et fournir ${tpl.homes.map((h) => `\`${h}()\``).join(', ')} sans toucher au squelette.`,
       ],
     );
   }
@@ -1762,22 +1890,29 @@ class PatternDetector {
       return;
 
     const fs = this.fieldsOf(a).filter(
-      (f) => !f.many && !f.f.isStatic && !this.PRIM.test(head(f.f.type)) && head(f.f.type),
+      (f) => !f.many && !f.field.isStatic && !this.PRIM.test(head(f.field.type)) && head(f.field.type),
     );
 
     const cand = this.findDelegates(fs, a, target);
 
     const named = ADAPTER_NAME.test(a.name);
-    const ext = cand[0] && !cand[0].f.type;
-    const thin = cand[0] && cand[0].ms.every((m) => m.endLine - m.line < THIN_METHOD_LINES);
+    const ext = cand[0] && !cand[0].field.type;
+    const thin = cand[0] && cand[0].methods.every((m) => m.endLine - m.line < THIN_METHOD_LINES);
 
     if (cand.length !== 1 && !(named && cand.length)) return;
-    this.emitAdapter({ target, a, cand, named, ext, thin });
+    this.emitAdapter({ target, adapter: a, candidate: cand, named, isExternal: ext, thin });
   }
 
-  private emitAdapter({ target, a, cand, named, ext, thin }: EmitAdapterInput): void {
-    const tot = this.own(target).filter((o) => this.pub(a).some((m) => m.name === o.name)).length;
-    const full = cand[0].ms.length === tot;
+  private emitAdapter({
+    target,
+    adapter: a,
+    candidate: cand,
+    named,
+    isExternal: ext,
+    thin,
+  }: EmitAdapterInput): void {
+    const tot = this.own(target).filter((o) => this.publicMethods(a).some((m) => m.name === o.name)).length;
+    const full = cand[0].methods.length === tot;
 
     this.emit(
       'Adapter',
@@ -1786,21 +1921,21 @@ class PatternDetector {
       [
         this.role('Cible', target),
         this.role('Adaptateur', a),
-        ...(cand[0].f.type
-          ? [this.role('Adapté', cand[0].f.type)]
+        ...(cand[0].field.type
+          ? [this.role('Adapté', cand[0].field.type)]
           : [
               {
                 role: 'Adapté (externe)',
-                name: head(cand[0].f.f.type),
-                loc: { file: a.file, line: cand[0].f.f.line },
+                name: head(cand[0].field.field.type),
+                loc: { file: a.file, line: cand[0].field.field.line },
               },
             ]),
       ],
       [
-        `${cand[0].ms.length}/${tot} méthodes de ${target.name} traduites vers \`${cand[0].f.f.name}\` (${head(cand[0].f.f.type)})`,
+        `${cand[0].methods.length}/${tot} méthodes de ${target.name} traduites vers \`${cand[0].field.field.name}\` (${head(cand[0].field.field.type)})`,
       ],
       [
-        `Manipuler sous le type \`${target.name}\` ; seul \`${a.name}\` connaît \`${head(cand[0].f.f.type)}\`.`,
+        `Manipuler sous le type \`${target.name}\` ; seul \`${a.name}\` connaît \`${head(cand[0].field.field.type)}\`.`,
       ],
     );
   }
@@ -1809,22 +1944,26 @@ class PatternDetector {
     fs: RField[],
     a: TypeDecl,
     target: TypeDecl,
-  ): { f: RField; ms: Fn[]; renamed: boolean }[] {
+  ): { field: RField; methods: Fn[]; renamed: boolean }[] {
     const cand = fs
-      .map((f) => {
-        const ms = this.pub(a).filter(
-          (m) => this.own(target).some((o) => o.name === m.name) && this.callsOn(m, a, f.f.name).length,
+      .map((field) => {
+        const methods = this.publicMethods(a).filter(
+          (m) =>
+            this.own(target).some((o) => o.name === m.name) && this.callsOn(m, a, field.field.name).length,
         );
 
         return {
-          f,
-          ms,
-          renamed: ms.some((m) => this.callsOn(m, a, f.f.name).some((c) => c.name !== m.name)),
+          field,
+          methods,
+          renamed: methods.some((m) => this.callsOn(m, a, field.field.name).some((c) => c.name !== m.name)),
         };
       })
       .filter(
         (x) =>
-          x.ms.length && x.renamed && x.f.type !== target && !(x.f.type && this.ix.isSub(x.f.type, target)),
+          x.methods.length &&
+          x.renamed &&
+          x.field.type !== target &&
+          !(x.field.type && this.index.isSub(x.field.type, target)),
       );
 
     return cand;
@@ -1869,7 +2008,7 @@ class PatternDetector {
             .map((d) => d.name)
             .slice(0, SHOWN.handful)
             .join(', ')})`,
-          `${callers.length} appelant${callers.length > 1 ? 's' : ''} dans d’autres ${this.ix.projects.filter((p) => p.files).length > 1 ? 'modules' : 'dossiers'}`,
+          `${callers.length} appelant${callers.length > 1 ? 's' : ''} dans d’autres ${this.index.projects.filter((p) => p.files).length > 1 ? 'modules' : 'dossiers'}`,
         ],
         [`Point d’entrée : \`${s.name}\`.`, 'Éviter d’appeler directement les dossiers qu’elle coordonne.'],
         undefined,
@@ -1907,7 +2046,7 @@ class PatternDetector {
     const kinds = new Set(sub.map((f) => f.type));
 
     const orch = this.own(t).filter(
-      (m) => new Set(sub.filter((f) => this.callsOn(m, t, f.f.name).length).map((f) => f.type)).size >= 2,
+      (m) => new Set(sub.filter((f) => this.callsOn(m, t, f.field.name).length).map((f) => f.type)).size >= 2,
     );
 
     const named = FACADE_NAME.test(t.name);
@@ -1922,7 +2061,7 @@ class PatternDetector {
       [this.role('Façade', t), ...[...kinds].map((k) => this.role('Sous-système', k!))],
       [`\`${orch[0].name}()\` coordonne plusieurs des ${kinds.size} collaborateurs`],
       [
-        `Point d’entrée : ${this.sigs(t)}.`,
+        `Point d’entrée : ${this.signatures(t)}.`,
         'Éviter d’appeler directement les sous-systèmes depuis l’extérieur.',
       ],
     );
@@ -1930,21 +2069,23 @@ class PatternDetector {
 
   private detectFlyweights(): void {
     for (const t of this.types.filter((x) => ['class', 'struct'].includes(x.kind))) {
-      const cache = this.fieldsOf(t).find((f) => KEYED.test(f.f.type) && f.type && f.type !== t);
+      const cache = this.fieldsOf(t).find((f) => KEYED.test(f.field.type) && f.type && f.type !== t);
 
       if (!cache) continue;
 
       const m = t.methods.find(
         (x) =>
-          x.params.length &&
-          this.ix.typeIn(x.ret, t) === cache.type &&
-          this.callsOn(x, t, cache.f.name).some((c) => CACHE_LOOKUP.test(c.name)) &&
-          this.ix.creates(x, t.file).some((c) => c.type === cache.type || this.ix.isSub(c.type, cache.type!)),
+          x.parameters.length &&
+          this.index.typeIn(x.returnType, t) === cache.type &&
+          this.callsOn(x, t, cache.field.name).some((c) => CACHE_LOOKUP.test(c.name)) &&
+          this.index
+            .creates(x, t.file)
+            .some((c) => c.type === cache.type || this.index.isSub(c.type, cache.type!)),
       );
 
       if (!m) continue;
 
-      const mutable = [cache.type!, ...this.ix.allSubs(cache.type!)].some((x) =>
+      const mutable = [cache.type!, ...this.index.allSubs(cache.type!)].some((x) =>
         x.methods.some((y) => SETTER.test(y.name)),
       );
 
@@ -1954,7 +2095,7 @@ class PatternDetector {
         START.good + (FLYWEIGHT_NAME.test(t.name) ? CLUE.solid : 0) - (mutable ? CLUE.solid : 0),
         [this.role('Fabrique de flyweights', t), this.role('Flyweight', cache.type!)],
         [
-          `\`${m.name}()\` réutilise une instance de \`${cache.f.name}\` ou la crée`,
+          `\`${m.name}()\` réutilise une instance de \`${cache.field.name}\` ou la crée`,
           ...(mutable ? ['attention : l’objet partagé a des setters'] : []),
         ],
         [
@@ -1965,7 +2106,7 @@ class PatternDetector {
     }
   }
 
-  private pub(t: TypeDecl): Fn[] {
+  private publicMethods(t: TypeDecl): Fn[] {
     return t.methods.filter((m) => m.kind === 'method' && !m.isStatic);
   }
 
@@ -1975,15 +2116,15 @@ class PatternDetector {
     if (!r) {
       r = t.fields
         .filter((f) => f.name !== '=')
-        .map((f) => {
-          const many = MANY.test(f.type);
+        .map((field) => {
+          const many = MANY.test(field.type);
 
-          const all = idents(f.type)
-            .map((i) => this.ix.typeIn(i, t))
+          const all = idents(field.type)
+            .map((i) => this.index.typeIn(i, t))
             .filter((x): x is TypeDecl => !!x);
 
           // Map<Clé, Valeur> : c'est la valeur qui porte le rôle.
-          return { f, many, type: many ? all[all.length - 1] : all[0] };
+          return { field, many, type: many ? all[all.length - 1] : all[0] };
         });
 
       this.fieldCache.set(t.id, r);
@@ -2003,7 +2144,7 @@ class PatternDetector {
     if (!id || depth > MAX_CHAIN_DEPTH) return undefined;
 
     for (const l of fn.loops)
-      if (l.vars.includes(id) && l.over !== id) {
+      if (l.variables.includes(id) && l.over !== id) {
         const o = this.origin(l.over, fn, t, depth + 1);
 
         if (o) return { ...o, each: true };
@@ -2015,7 +2156,7 @@ class PatternDetector {
       if (o) return o;
     }
 
-    if (fn.params.some((p) => p.name === id)) return { param: id, each: false };
+    if (fn.parameters.some((p) => p.name === id)) return { param: id, each: false };
     if (t.fields.some((f) => f.name === id)) return { field: id, each: false };
 
     return undefined;
@@ -2023,7 +2164,7 @@ class PatternDetector {
 
   private callsOn(fn: Fn, t: TypeDecl, field: string, each?: boolean): Call[] {
     return fn.calls.filter((c) => {
-      const o = this.origin(c.recv ?? c.name, fn, t);
+      const o = this.origin(c.receiver ?? c.name, fn, t);
 
       return o?.field === field && (each === undefined || o.each === each);
     });
@@ -2033,7 +2174,7 @@ class PatternDetector {
     const seen = new Set<TypeDecl>();
 
     const walk = (x: TypeDecl) =>
-      this.ix.supers(x).forEach((s) => {
+      this.index.supers(x).forEach((s) => {
         if (s !== t && !seen.has(s)) {
           seen.add(s);
           walk(s);
@@ -2046,21 +2187,21 @@ class PatternDetector {
   }
 
   private concrete(t: TypeDecl): TypeDecl[] {
-    return this.ix.allSubs(t).filter((s) => !s.isAbstract);
+    return this.index.allSubs(t).filter((s) => !s.isAbstract);
   }
 
   private own(t: TypeDecl): Fn[] {
-    return this.pub(t).filter((m) => m.visibility !== 'private');
+    return this.publicMethods(t).filter((m) => m.visibility !== 'private');
   }
 
-  private sig(m: Fn): string {
-    return `${m.name}(${m.params.map((p) => p.type || p.name).join(', ')})${m.ret && !EMPTY_RETURN.test(m.ret) ? ` → ${m.ret}` : ''}`;
+  private signatureOf(m: Fn): string {
+    return `${m.name}(${m.parameters.map((p) => p.type || p.name).join(', ')})${m.returnType && !EMPTY_RETURN.test(m.returnType) ? ` → ${m.returnType}` : ''}`;
   }
 
-  private sigs(t: TypeDecl, n = 3): string {
+  private signatures(t: TypeDecl, n = 3): string {
     return this.own(t)
       .slice(0, n)
-      .map((m) => `\`${this.sig(m)}\``)
+      .map((m) => `\`${this.signatureOf(m)}\``)
       .join(', ');
   }
 
@@ -2141,7 +2282,7 @@ class PatternDetector {
 
     for (const e of this.edges)
       if (e.to === subject.id && !inside.has(e.from)) {
-        const from = this.ix.byId.get(e.from)!;
+        const from = this.index.byId.get(e.from)!;
 
         if (!sites.some((s) => s.file === from.file))
           sites.push({
@@ -2170,7 +2311,7 @@ class PatternDetector {
   ): string | undefined {
     if (
       this.fieldsOf(d).some(
-        (f) => KEYED.test(f.f.type) && deleg.some((m) => this.callsOn(m, d, f.f.name).length),
+        (f) => KEYED.test(f.field.type) && deleg.some((m) => this.callsOn(m, d, f.field.name).length),
       )
     )
       return 'cache';
@@ -2202,7 +2343,7 @@ class PatternDetector {
       (x) =>
         x.kind === 'method' &&
         x.name !== m.name &&
-        x.params.some((p) => this.ix.typeIn(p.type, holder) === s),
+        x.parameters.some((p) => this.index.typeIn(p.type, holder) === s),
     );
 
     this.emit(
@@ -2231,9 +2372,9 @@ class PatternDetector {
   // ================================================================ Fabriques
 
   private makes(t: TypeDecl, m: Fn): TypeDecl | undefined {
-    const p = this.ix.typeIn(m.ret, t);
+    const p = this.index.typeIn(m.returnType, t);
 
-    return p && p !== t && p.isAbstract && !this.taken.has(m.ret!) ? p : undefined;
+    return p && p !== t && p.isAbstract && !this.taken.has(m.returnType!) ? p : undefined;
   }
 }
 
@@ -2242,7 +2383,7 @@ function findAccess(t: TypeDecl, st: Field[]): Fn | undefined {
     t.methods.find(
       (m) =>
         m.isStatic &&
-        head(m.ret ?? '') === t.name &&
+        head(m.returnType ?? '') === t.name &&
         new RegExp(`\\b${st[0].name.replace('#', '')}\\b`).test(m.body),
     ) ??
     // Variante « holder » : l'accès passe par une classe interne.

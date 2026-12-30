@@ -25,7 +25,7 @@ const own = (t: TypeDecl, re: RegExp) => t.annotations.some((a) => re.test(a.nam
 
 export const angularState: StateAdapter = {
   member(f: Field): Member {
-    const i = f.init ?? '';
+    const i = f.initializer ?? '';
     const is = (re: RegExp) => re.exec(i)?.[1];
     const note = f.annotations[0]?.name;
 
@@ -41,13 +41,13 @@ export const angularState: StateAdapter = {
     if (k === 'toSignal') return { kind: 'calcul', note: 'toSignal' };
     if (k === 'input') return { kind: 'entrée', note: 'input' };
     if (k && RESOURCE_SUFFIX.test(k)) return { kind: 'chargement', note: k };
-    if (k === 'inject' || (!f.init && UPPERCASE_START.test(f.type)))
+    if (k === 'inject' || (!f.initializer && UPPERCASE_START.test(f.type)))
       return { kind: 'service', note: 'service' };
 
     return { kind: 'valeur', note: 'valeur' };
   },
   writes(c: Call) {
-    const m = THIS_FIELD.exec(c.recv ?? '');
+    const m = THIS_FIELD.exec(c.receiver ?? '');
 
     return m && STATE_WRITE_METHOD.test(c.name) ? m[1] : undefined;
   },

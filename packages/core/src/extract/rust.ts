@@ -96,7 +96,7 @@ function format(tree: N | undefined): Str | undefined {
   }
 
   const toStr = (t: string): Str =>
-    PLAIN_STRING.test(t) ? lit(t.slice(1, -1)) : [{ ref: t.replace(LEADING_REFERENCE, '') }];
+    PLAIN_STRING.test(t) ? lit(t.slice(1, -1)) : [{ reference: t.replace(LEADING_REFERENCE, '') }];
 
   const out: Str = [];
   let last = 0;
@@ -104,7 +104,7 @@ function format(tree: N | undefined): Str | undefined {
   const s = litText(f);
 
   for (const m of s.matchAll(FORMAT_PLACEHOLDER)) {
-    out.push({ lit: s.slice(last, m.index) });
+    out.push({ literal: s.slice(last, m.index) });
     const id = m[1];
 
     if (!id) out.push(...toStr(pos[next++] ?? '?'));
@@ -113,7 +113,7 @@ function format(tree: N | undefined): Str | undefined {
     last = m.index + m[0].length;
   }
 
-  out.push({ lit: s.slice(last) });
+  out.push({ literal: s.slice(last) });
 
   return out;
 }
@@ -126,7 +126,7 @@ function str(n: N): Str | undefined {
     case 'identifier':
     case 'scoped_identifier':
     case 'field_expression':
-      return [{ ref: n.text }];
+      return [{ reference: n.text }];
     case 'reference_expression':
     case 'parenthesized_expression':
     case 'try_expression':
@@ -160,20 +160,22 @@ function callText(n: N): Str | undefined {
       const o = str(obj);
       const d = args[0].type === 'closure_expression' ? fld(args[0], 'body')! : args[0];
 
-      return o && o.length === 1 && 'ref' in o[0] ? [{ ref: o[0].ref, dflt: str(d) }] : o;
+      return o && o.length === 1 && 'reference' in o[0]
+        ? [{ reference: o[0].reference, fallback: str(d) }]
+        : o;
     }
 
-    return [{ ref: `${m}()` }];
+    return [{ reference: `${m}()` }];
   }
 
-  if (ENV_VAR_FUNCTION.test(callee.text) && args[0]) return [{ ref: litText(args[0]) }];
+  if (ENV_VAR_FUNCTION.test(callee.text) && args[0]) return [{ reference: litText(args[0]) }];
   if (STRING_CONSTRUCTOR.test(callee.text) && args[0]) return str(args[0]);
 
-  return [{ ref: `${callee.text}()` }];
+  return [{ reference: `${callee.text}()` }];
 }
 
 function arg(n: N): Arg {
-  const a: Arg = { text: compact(n), str: str(n), start: n.startIndex, end: n.endIndex };
+  const a: Arg = { text: compact(n), string: str(n), start: n.startIndex, end: n.endIndex };
   const inner = n.type === 'reference_expression' ? kids(n).find((k) => k.type !== 'mutable_specifier') : n;
 
   if (inner?.type === 'array_expression') a.items = kids(inner).map(arg);
@@ -186,7 +188,7 @@ function arg(n: N): Arg {
 }
 
 const hooks: BodyHooks = {
-  str,
+  evaluate: str,
   visit(n, fn) {
     switch (n.type) {
       case 'call_expression':
@@ -202,7 +204,7 @@ const hooks: BodyHooks = {
       case 'for_expression':
         fn.loops.push({
           over: compact(fld(n, 'value')).replace(BORROW_PREFIX, ''),
-          vars: identsIn(fld(n, 'pattern')!),
+          variables: identsIn(fld(n, 'pattern')!),
         });
 
         break;
@@ -268,7 +270,7 @@ function visitCall(n: N, fn: Fn): void {
       if (a.type === 'closure_expression') {
         const vars = fld(a, 'parameters') ? identsIn(fld(a, 'parameters')!) : [];
 
-        fn.loops.push({ over: recv, vars });
+        fn.loops.push({ over: recv, variables: vars });
         if (name === 'for_each' || ITERATOR_CALL.test(recv)) fn.flows.push(eachFlow(a, recv, vars));
       }
 }
@@ -281,7 +283,7 @@ function visitMatch(n: N, fn: Fn): void {
 
     if (v && p)
       for (const id of identsIn(p))
-        if (LOWERCASE_START.test(id)) fn.locals[id] ??= { ...mkLocal(v, hooks), str: undefined };
+        if (LOWERCASE_START.test(id)) fn.locals[id] ??= { ...mkLocal(v, hooks), string: undefined };
   }
 }
 
@@ -324,7 +326,7 @@ function func(n: N, kind: Fn['kind'], annos: Annotation[]): Fn {
   const ps = kids(fld(n, 'parameters'));
   const hasSelf = ps.some((p) => p.type === 'self_parameter');
 
-  fn.params = ps
+  fn.parameters = ps
     .filter((p) => p.type === 'parameter')
     .map((p): Param => ({
       name: compact(fld(p, 'pattern')),
@@ -334,7 +336,7 @@ function func(n: N, kind: Fn['kind'], annos: Annotation[]): Fn {
 
   const ret = fld(n, 'return_type');
 
-  fn.ret = ret ? compact(ret) : undefined;
+  fn.returnType = ret ? compact(ret) : undefined;
   if (ASYNC_FUNCTION.test(n.text.slice(0, SIGNATURE_START))) fn.isAsync = true;
   fn.annotations = annos;
   fn.visibility = visOf(n);
@@ -344,7 +346,7 @@ function func(n: N, kind: Fn['kind'], annos: Annotation[]): Fn {
   // Remplace les paramètres génériques par leurs bornes : `s: S` où S: Strategy devient `s: Strategy`.
   const tp = typeParams(n);
 
-  for (const p of fn.params) p.type = p.type.replace(TYPE_WORD, (x) => tp[x] || x);
+  for (const p of fn.parameters) p.type = p.type.replace(TYPE_WORD, (x) => tp[x] || x);
   collect(body, fn, hooks);
 
   return fn;
@@ -386,22 +388,22 @@ export function extractRust(path: string, root: N): FileFacts {
 class RustFile {
   private readonly path: string;
   private readonly root: N;
-  private readonly f: FileFacts;
+  private readonly file: FileFacts;
 
   constructor(path: string, root: N) {
     this.path = path;
     this.root = root;
-    this.f = emptyFile(this.path, 'rust', this.root);
+    this.file = emptyFile(this.path, 'rust', this.root);
   }
 
   run(): FileFacts {
     this.items(kids(this.root), '');
 
-    this.f.top.endLine = endLine(this.root);
+    this.file.top.endLine = endLine(this.root);
 
-    this.f.top.line = line(this.root);
+    this.file.top.line = line(this.root);
 
-    return this.f;
+    return this.file;
   }
 
   private fields(t: TypeDecl, body: N | null): void {
@@ -441,7 +443,7 @@ class RustFile {
         t.annotations = annos;
         t.isExported = visOf(n) !== 'private';
         t.typeParams = typeParams(n);
-        this.f.types.push(t);
+        this.file.types.push(t);
 
         return t;
       };
@@ -474,7 +476,7 @@ class RustFile {
 
         break;
       case 'function_item':
-        this.f.functions.push(func(n, 'function', annos));
+        this.file.functions.push(func(n, 'function', annos));
         break;
       case 'const_item':
       case 'static_item':
@@ -499,8 +501,8 @@ class RustFile {
   private readUse(n: N): void {
     const a = fld(n, 'argument')!;
 
-    useTree(a, '', this.f.imports);
-    if (visOf(n) !== 'private') useTree(a, '', this.f.reexports);
+    useTree(a, '', this.file.imports);
+    if (visOf(n) !== 'private') useTree(a, '', this.file.reexports);
   }
 
   private readImpl(n: N): void {
@@ -519,11 +521,11 @@ class RustFile {
       } else if (m.type === 'const_item' && fld(m, 'value')) {
         const s = str(fld(m, 'value')!);
 
-        if (s) this.f.constants[fld(m, 'name')!.text] = s;
+        if (s) this.file.constants[fld(m, 'name')!.text] = s;
       }
     }
 
-    this.f.impls.push({
+    this.file.impls.push({
       type: compact(fld(n, 'type')),
       trait: trait ? compact(trait) : undefined,
       typeParams: typeParams(n),
@@ -539,7 +541,7 @@ class RustFile {
 
     if (STATIC_MACRO.test(fld(m, 'macro')!.text.split('::').pop()!))
       for (const x of body.matchAll(STATIC_DECLARATION))
-        this.f.statics.push(mkField(x[1], `Lazy<${x[2]}>`, m, { isStatic: true, readonly: true }));
+        this.file.statics.push(mkField(x[1], `Lazy<${x[2]}>`, m, { isStatic: true, readonly: true }));
   }
 
   private readConstant(n: N): void {
@@ -547,14 +549,14 @@ class RustFile {
     const name = fld(n, 'name')!.text;
     const s = v && str(v);
 
-    if (s) this.f.constants[name] = s;
+    if (s) this.file.constants[name] = s;
 
-    this.f.statics.push(
+    this.file.statics.push(
       mkField(name, compact(fld(n, 'type')), n, {
         isStatic: true,
         readonly: n.type === 'const_item',
         visibility: visOf(n),
-        init: v ? compact(v) : undefined,
+        initializer: v ? compact(v) : undefined,
       }),
     );
   }

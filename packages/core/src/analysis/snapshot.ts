@@ -188,12 +188,13 @@ function namesUsedBy(f: FileFacts): Set<string> {
     ])
       idents(s).forEach((i) => refs.add(i));
     for (const m of t.methods)
-      for (const s of [m.ret, ...m.params.map((p) => p.type), ...m.refs])
+      for (const s of [m.returnType, ...m.parameters.map((p) => p.type), ...m.references])
         idents(s).forEach((i) => refs.add(i));
   }
 
   for (const m of [...f.functions, f.top])
-    for (const s of [m.ret, ...m.params.map((p) => p.type), ...m.refs]) idents(s).forEach((i) => refs.add(i));
+    for (const s of [m.returnType, ...m.parameters.map((p) => p.type), ...m.references])
+      idents(s).forEach((i) => refs.add(i));
 
   return refs;
 }
@@ -249,21 +250,21 @@ function moduleRefs(ws: Workspace, edges: ReturnType<typeof fileEdges>): ModuleR
   };
 
   for (const r of map.values()) {
-    setStatus({ r, structural, byId, reachable, tooling });
+    setStatus({ reference: r, structural, byId, reachable, tooling });
   }
 
   return [...map.values()].sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
 }
 
 interface SetStatusInput {
-  r: ModuleRef;
+  reference: ModuleRef;
   structural: (d: ModuleRef['declared'][number]) => boolean;
   byId: Map<string, Project>;
   reachable: (a: string, b: string) => boolean;
   tooling: (d: ModuleRef['declared'][number]) => boolean;
 }
 
-function setStatus({ r, structural, byId, reachable, tooling }: SetStatusInput): void {
+function setStatus({ reference: r, structural, byId, reachable, tooling }: SetStatusInput): void {
   const real = r.declared.filter((d) => !structural(d));
   const from = byId.get(r.from)!;
 
@@ -341,7 +342,7 @@ export function checkBoundaries(
       });
 
     for (const c of mine) {
-      checkConstraint({ c, b, out, a, used, byId });
+      checkConstraint({ constraint: c, target: b, out, origin: a, used, byId });
     }
   }
 
@@ -349,15 +350,22 @@ export function checkBoundaries(
 }
 
 interface CheckConstraintInput {
-  c: DepConstraint;
-  b: Project;
+  constraint: DepConstraint;
+  target: Project;
   out: BoundaryViolation[];
-  a: Project;
+  origin: Project;
   used: ModuleRef[];
   byId: Map<string, Project>;
 }
 
-function checkConstraint({ c, b, out, a, used, byId }: CheckConstraintInput): void {
+function checkConstraint({
+  constraint: c,
+  target: b,
+  out,
+  origin: a,
+  used,
+  byId,
+}: CheckConstraintInput): void {
   const src = c.allSourceTags?.join(' + ') ?? c.sourceTag;
 
   if (c.onlyDependOnLibsWithTags && !c.onlyDependOnLibsWithTags.some((t) => hasTag(b, t)))
@@ -387,7 +395,7 @@ export async function analyze(tree: SourceTree, opts: AnalyzeOptions = {}): Prom
   const warnings: string[] = [];
   const all = tree.list().filter((f) => !opts.exclude?.some((r) => r.test(f)));
   const ws = detectWorkspace(tree, all, warnings);
-  const files = await readFiles({ all, opts, tree, warnings, ws });
+  const files = await readFiles({ all, options: opts, tree, warnings, workspace: ws });
 
   const ix = new Index(files, ws);
   const typeEdges = ix.typeEdges();
@@ -422,7 +430,7 @@ export async function analyze(tree: SourceTree, opts: AnalyzeOptions = {}): Prom
     interfaces,
     links,
     boundaryViolations: checkBoundaries(ws.projects, refs, ws.constraints),
-    moduleCycles: packageGraph({ modules, ws, files, fe, moduleEdges })(),
+    moduleCycles: packageGraph({ modules, workspace: ws, files, fileEdges: fe, moduleEdges })(),
     // Une page qui appelle le serveur qui la livre n'est pas un cycle : elle ne dépend pas de son code.
     projectCycles: cycles(projectIds, cyclicLinks(links, refs)),
     patterns: [...detectArchitecture(ix, fe, interfaces, links), ...detectPatterns(ix, typeEdges)],
@@ -434,13 +442,19 @@ export async function analyze(tree: SourceTree, opts: AnalyzeOptions = {}): Prom
 
 interface ReadFilesInput {
   all: string[];
-  opts: AnalyzeOptions;
+  options: AnalyzeOptions;
   tree: SourceTree;
   warnings: string[];
-  ws: Workspace;
+  workspace: Workspace;
 }
 
-async function readFiles({ all, opts, tree, warnings, ws }: ReadFilesInput): Promise<FileFacts[]> {
+async function readFiles({
+  all,
+  options: opts,
+  tree,
+  warnings,
+  workspace: ws,
+}: ReadFilesInput): Promise<FileFacts[]> {
   const sources = all.filter((f) => isSource(f) && (opts.includeTests || !isTest(f)));
 
   opts.onProgress?.(`${tree.label} : ${sources.length} fichiers source`);
@@ -492,13 +506,19 @@ function cyclicLinks(links: ProjectLink[], refs: ModuleRef[]): ProjectLink[] {
 
 interface PackageGraphInput {
   modules: ModuleInfo[];
-  ws: Workspace;
+  workspace: Workspace;
   files: FileFacts[];
-  fe: FileEdge[];
+  fileEdges: FileEdge[];
   moduleEdges: Edge[];
 }
 
-function packageGraph({ modules, ws, files, fe, moduleEdges }: PackageGraphInput): () => string[][] {
+function packageGraph({
+  modules,
+  workspace: ws,
+  files,
+  fileEdges: fe,
+  moduleEdges,
+}: PackageGraphInput): () => string[][] {
   const nested = (a: string, b: string) =>
     a === 'crate' || b === 'crate' || a.startsWith(b + '::') || b.startsWith(a + '::');
 
@@ -609,7 +629,7 @@ function moduleGraph(
   edges: ReturnType<typeof fileEdges>,
 ): { modules: ModuleInfo[]; moduleEdges: Edge[] } {
   const id = (f: FileFacts) => `${f.project}::${f.module}`;
-  const mods = new Map<string, ModuleInfo & { abs: number }>();
+  const mods = new Map<string, ModuleInfo & { absolute: number }>();
 
   countModules(ix, mods, id);
 
@@ -628,7 +648,7 @@ function moduleGraph(
   }
 
   const modules = [...mods.values()]
-    .map(({ abs, ...m }) => ({
+    .map(({ absolute: abs, ...m }) => ({
       ...m,
       instability: m.afferent + m.efferent ? m.efferent / (m.afferent + m.efferent) : 0,
       abstractness: m.types ? abs / m.types : 0,
@@ -640,7 +660,7 @@ function moduleGraph(
 
 function countModules(
   ix: Index,
-  mods: Map<string, ModuleInfo & { abs: number }>,
+  mods: Map<string, ModuleInfo & { absolute: number }>,
   id: (f: FileFacts) => string,
 ): void {
   for (const f of ix.files) {
@@ -657,12 +677,12 @@ function countModules(
           efferent: 0,
           instability: 0,
           abstractness: 0,
-          abs: 0,
+          absolute: 0,
         })
         .get(id(f))!;
 
     m.files++;
     m.types += f.types.length;
-    m.abs += f.types.filter((t) => t.isAbstract).length;
+    m.absolute += f.types.filter((t) => t.isAbstract).length;
   }
 }

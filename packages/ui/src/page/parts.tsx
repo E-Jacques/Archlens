@@ -199,7 +199,7 @@ export type { DiagramResult } from './diagram.ts';
 const draw = diagram;
 
 /** Un diagramme Mermaid. Il se redessine quand la source ou le thème change. */
-export function Diagram({ src, ...o }: { src: string } & DiagramOptions) {
+export function Diagram({ source: src, ...o }: { source: string } & DiagramOptions) {
   const at = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -215,11 +215,11 @@ export function useDrawer(
   into: (d: Drawer | undefined) => void,
   o: { onchange?: () => void; onclose?: () => void } = {},
 ) {
-  const el = useRef<HTMLElement>(null);
+  const element = useRef<HTMLElement>(null);
   const knob = useRef<HTMLSpanElement>(null);
 
   useLayoutEffect(() => {
-    const d = drawer(el.current!, { at, ...o });
+    const d = drawer(element.current!, { at, ...o });
 
     knob.current!.append(d.knob);
     into(d);
@@ -230,7 +230,7 @@ export function useDrawer(
     };
   }, []);
 
-  return { el, knob: <span style="display:contents" ref={knob} /> };
+  return { el: element, knob: <span style="display:contents" ref={knob} /> };
 }
 
 export type { Pad };

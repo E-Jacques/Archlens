@@ -158,24 +158,24 @@ function adopt(fn: Fn, names: Scope): Fn {
   const mine = new Map(
     [...names].filter(
       ([k]) =>
-        !fn.params.some((p) =>
+        !fn.parameters.some((p) =>
           new RegExp(`(?<![\\w$.])${k.replace(DOLLARS, '\\$')}(?![\\w$])`).test(p.name),
         ) && !(fn.kind === 'method' && fn.locals[k]),
     ),
   );
 
   for (const c of fn.calls) {
-    if (c.recv === undefined) {
+    if (c.receiver === undefined) {
       const n = mine.get(c.name);
 
       if (n && typeof n !== 'string') {
         const i = n.call.lastIndexOf('.');
 
-        c.recv = n.call.slice(0, i);
+        c.receiver = n.call.slice(0, i);
         c.name = n.call.slice(i + 1);
       }
-    } else c.recv = rewrite(c.recv, mine);
-    for (const a of c.args) a.text = rewrite(a.text, mine);
+    } else c.receiver = rewrite(c.receiver, mine);
+    for (const a of c.argumentList) a.text = rewrite(a.text, mine);
   }
 
   for (const l of fn.loops) l.over = rewrite(l.over, mine);
@@ -225,13 +225,13 @@ class ComponentReader {
   private readonly tools: Tools;
   // ---- Ses méthodes, et ce qui reste : le corps, lu comme sa création
   private all!: Fn;
-  private f!: N;
-  private t!: TypeDecl;
+  private declaration!: N;
+  private type!: TypeDecl;
   private readonly names: Scope = new Map();
   private body!: N | null;
   private whole = '';
   // ---- Ce qu'il déclare
-  private readonly inner: { name: string; at: N; f: N; hidden?: boolean }[] = [];
+  private readonly inner: { name: string; at: N; declaration: N; hidden?: boolean }[] = [];
   private readonly effects: N[] = [];
   private stmts!: N[];
 
@@ -245,20 +245,21 @@ class ComponentReader {
     const f = core(v);
 
     if (!f || !draws(f)) return undefined;
-    this.f = f;
+    this.declaration = f;
 
-    this.t = emptyType(name, 'class', 'typescript', file, at);
+    this.type = emptyType(name, 'class', 'typescript', file, at);
 
-    this.t.annotations = [annotation('Component', '')];
+    this.type.annotations = [annotation('Component', '')];
 
-    this.body = fld(this.f, 'body');
+    this.body = fld(this.declaration, 'body');
 
     // ---- Ce que donne le parent
-    const first = kids(fld(this.f, 'parameters') ?? fld(this.f, 'parameter'))[0];
+    const first = kids(fld(this.declaration, 'parameters') ?? fld(this.declaration, 'parameter'))[0];
 
     const pat = first && (fld(first, 'pattern') ?? first);
 
-    if (pat?.type === 'object_pattern') for (const p of this.patterns(pat)) this.prop(p.key, p.local, p.node);
+    if (pat?.type === 'object_pattern')
+      for (const p of this.patterns(pat)) this.addProperty(p.key, p.local, p.node);
     else if (pat?.type === 'identifier') {
       this.whole = pat.text;
       for (const m of new Set(
@@ -275,11 +276,11 @@ class ComponentReader {
     this.readStatements();
     this.readBody();
     this.readMutations();
-    if (this.all.calls.length || this.all.refs.length) this.t.methods.push(this.all);
+    if (this.all.calls.length || this.all.references.length) this.type.methods.push(this.all);
 
-    this.t.ui = markup(this.f, this.names, this.all, this.tools);
+    this.type.markup = markup(this.declaration, this.names, this.all, this.tools);
 
-    return this.t;
+    return this.type;
   }
 
   private readStatements(): void {
@@ -288,7 +289,7 @@ class ComponentReader {
         const n = fld(s, 'name')!.text;
 
         this.names.set(n, this.member(n));
-        this.inner.push({ name: n, at: s, f: s });
+        this.inner.push({ name: n, at: s, declaration: s });
         continue;
       }
 
@@ -349,7 +350,7 @@ class ComponentReader {
   private fresh(n: string): string {
     let k = n;
 
-    for (let i = 2; this.t.fields.some((x) => x.name === k); i++) k = `${n}${i}`;
+    for (let i = 2; this.type.fields.some((x) => x.name === k); i++) k = `${n}${i}`;
 
     return k;
   }
@@ -364,7 +365,7 @@ class ComponentReader {
 
     if (isFn(val) || (hook && CALLBACK_HOOK.test(hook) && isFn(bare(a[0])))) {
       this.names.set(to.text, this.member(to.text));
-      this.inner.push({ name: to.text, at: d, f: isFn(val) ? val : bare(a[0])! });
+      this.inner.push({ name: to.text, at: d, declaration: isFn(val) ? val : bare(a[0])! });
 
       return;
     }
@@ -380,7 +381,7 @@ class ComponentReader {
       this.names.set(to.text, this.member(to.text));
     } else if (to.type === 'object_pattern')
       for (const p of this.patterns(to)) {
-        if (val.text === this.whole && this.whole) this.prop(p.key.split('.')[0], p.local, p.node);
+        if (val.text === this.whole && this.whole) this.addProperty(p.key.split('.')[0], p.local, p.node);
         else {
           this.add(p.local, '', d, `(${compact(val, MAX_EXPRESSION)}).${p.key}`);
           this.names.set(p.local, this.member(p.local));
@@ -395,22 +396,27 @@ class ComponentReader {
   }
 
   private readBody(): void {
-    this.all = this.tools.fill(emptyFn('<init>', 'constructor', this.body ?? this.f), this.f);
+    this.all = this.tools.fill(
+      emptyFn('<init>', 'constructor', this.body ?? this.declaration),
+      this.declaration,
+    );
 
-    this.all.params = [];
+    this.all.parameters = [];
 
     this.all.visibility = 'private';
 
-    const ranges = this.inner.map((m) => m.f);
+    const ranges = this.inner.map((m) => m.declaration);
 
     for (const m of this.inner)
-      this.t.methods.push(adopt(this.tools.fill(emptyFn(m.name, 'method', m.at), m.f), this.names));
+      this.type.methods.push(
+        adopt(this.tools.fill(emptyFn(m.name, 'method', m.at), m.declaration), this.names),
+      );
 
     for (const e of this.effects) {
       const m = adopt(this.tools.fill(emptyFn('useEffect', 'method', e), e), this.names);
 
       m.visibility = 'private';
-      this.t.methods.push(m);
+      this.type.methods.push(m);
       ranges.push(e);
     }
 
@@ -420,20 +426,20 @@ class ComponentReader {
 
     this.all.body = '';
 
-    for (const x of this.t.fields) if (x.init) x.init = rewrite(x.init, this.names);
+    for (const x of this.type.fields) if (x.initializer) x.initializer = rewrite(x.initializer, this.names);
   }
 
   private readMutations(): void {
     // `const del = useDeleteLoan({ onSuccess })` puis `del.mutate(id)` : l'envoi, et ce qui le suit, forment une méthode.
-    for (const x of this.t.fields) {
+    for (const x of this.type.fields) {
       if (!HOOK.test(x.type) || x.type === 'useMemo') continue;
-      const sends = (c: Call) => c.recv === `this.${x.name}` && MUTATE_CALL.test(c.name);
+      const sends = (c: Call) => c.receiver === `this.${x.name}` && MUTATE_CALL.test(c.name);
       const span = x.span!;
       const mine = this.all.calls.filter((c) => c.start >= span[0] && c.end <= span[1]);
 
       const used =
         MUTATION_TYPE.test(x.type) ||
-        [...this.t.methods.flatMap((m) => m.calls), ...this.all.calls].some(sends) ||
+        [...this.type.methods.flatMap((m) => m.calls), ...this.all.calls].some(sends) ||
         new RegExp(
           `(?<![\\w$.])${[...this.names].find(([, n]) => typeof n !== 'string' && n.read === `this.${x.name}`)?.[0] ?? '\\0'}\\.mutate`,
         ).test(this.body?.text ?? '');
@@ -442,29 +448,29 @@ class ComponentReader {
       x.annotations.push(annotation('envoi', ''));
 
       const m: Fn = {
-        ...emptyFn(`${x.name}.mutate`, 'method', this.f),
+        ...emptyFn(`${x.name}.mutate`, 'method', this.declaration),
         visibility: 'private',
         line: x.line,
         endLine: x.endLine ?? x.line,
         span,
         calls: mine,
-        body: x.init ?? '',
-        params: [],
+        body: x.initializer ?? '',
+        parameters: [],
       };
 
       // Ce qu'elle fait en réussissant n'est pas ce qu'elle montre.
-      x.init = `${x.type}()`;
-      this.t.methods.push(m);
+      x.initializer = `${x.type}()`;
+      this.type.methods.push(m);
       this.all.calls = this.all.calls.filter((c) => !mine.includes(c));
     }
   }
 
   private add(n: string, type: string, node: N, init?: N | string | null, note?: string): void {
-    if (!this.t.fields.some((x) => x.name === n))
-      this.t.fields.push(
+    if (!this.type.fields.some((x) => x.name === n))
+      this.type.fields.push(
         mkField(n, type, node, {
           visibility: note === 'Input' ? 'public' : 'private',
-          ...(init ? { init: typeof init === 'string' ? init : compact(init, MAX_INIT) } : {}),
+          ...(init ? { initializer: typeof init === 'string' ? init : compact(init, MAX_INIT) } : {}),
           ...(note ? { annotations: [annotation(note, '')] } : {}),
         }),
       );
@@ -499,7 +505,7 @@ class ComponentReader {
     });
   }
 
-  private prop(key: string, local: string, node: N): void {
+  private addProperty(key: string, local: string, node: N): void {
     this.add(key, '', node, undefined, 'Input');
     this.names.set(local, { read: `this.${key}`, call: `this.${key}.emit` });
   }
@@ -515,10 +521,10 @@ function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
 }
 
 interface ReadAttributeInput {
-  a: { name: string; node: N };
+  attribute: { name: string; node: N };
   to: { name: string; node: N } | undefined;
-  sc: Scope;
-  n: N;
+  scope: Scope;
+  node: N;
   label: string;
   child: string | undefined;
   given: { [k: string]: string };
@@ -527,21 +533,21 @@ interface ReadAttributeInput {
 
 class MarkupReader {
   private readonly names: Scope;
-  private readonly f: N;
+  private readonly declaration: N;
   private readonly all: Fn;
   private readonly tools: Tools;
-  private readonly out: Markup = { acts: [], shows: [], children: [] };
+  private readonly out: Markup = { actions: [], shows: [], children: [] };
   private readonly seen = new Map<number, boolean>();
 
   constructor(f: N, names: Scope, all: Fn, tools: Tools) {
     this.names = names;
-    this.f = f;
+    this.declaration = f;
     this.all = all;
     this.tools = tools;
   }
 
   run(): Markup {
-    this.walk(fld(this.f, 'body')!, this.names);
+    this.walk(fld(this.declaration, 'body')!, this.names);
 
     return this.out;
   }
@@ -620,7 +626,7 @@ class MarkupReader {
     return s.length > MAX_TEXT ? `${s.slice(0, MAX_TEXT - 1).trimEnd()}…` : s;
   }
 
-  private attr(n: N, ...ks: string[]): string {
+  private attributeOf(n: N, ...ks: string[]): string {
     const as = this.attrsOf(n);
 
     for (const k of ks) {
@@ -636,9 +642,9 @@ class MarkupReader {
     const own = this.inText(n);
 
     return this.short(
-      this.attr(n, 'aria-label') ||
+      this.attributeOf(n, 'aria-label') ||
         (LETTER_OR_DIGIT.test(own) && own.length < MAX_LABEL ? own : '') ||
-        this.attr(n, 'label', 'title', 'placeholder', 'alt', 'text', 'name'),
+        this.attributeOf(n, 'label', 'title', 'placeholder', 'alt', 'text', 'name'),
     );
   }
 
@@ -663,7 +669,8 @@ class MarkupReader {
 
       if (
         isJsx(x) &&
-        (this.attr(x, 'type') === 'submit' || (this.tagOf(x).name === 'button' && !this.attr(x, 'type'))) &&
+        (this.attributeOf(x, 'type') === 'submit' ||
+          (this.tagOf(x).name === 'button' && !this.attributeOf(x, 'type'))) &&
         this.said(x)
       )
         return this.said(x);
@@ -675,8 +682,8 @@ class MarkupReader {
 
   /** Le bouton d'envoi est parfois à côté du formulaire, pas dedans. */
   private anySubmit(): string {
-    for (const x of this.f.descendantsOfType(['jsx_element', 'jsx_self_closing_element']))
-      if (x && this.attr(x, 'type') === 'submit' && this.said(x)) return this.said(x);
+    for (const x of this.declaration.descendantsOfType(['jsx_element', 'jsx_self_closing_element']))
+      if (x && this.attributeOf(x, 'type') === 'submit' && this.said(x)) return this.said(x);
 
     return '';
   }
@@ -738,7 +745,7 @@ class MarkupReader {
       return;
     }
 
-    if (isFn(n) && n.id !== this.f.id) {
+    if (isFn(n) && n.id !== this.declaration.id) {
       const own: Scope = new Map(sc);
 
       for (const p of kids(fld(n, 'parameters') ?? fld(n, 'parameter')))
@@ -795,26 +802,35 @@ class MarkupReader {
         : undefined;
 
     if (to?.node) {
-      const a = this.tools.arg(to.node);
+      const a = this.tools.readArgument(to.node);
 
-      this.out.acts.push({
+      this.out.actions.push({
         label: label || near || '',
         event: 'lien',
         code: '',
         line: line(n),
         to: address(a),
-        ...(a.str ? {} : { code: code(to.node) }),
+        ...(a.string ? {} : { code: code(to.node) }),
       });
     }
 
     for (const a of as) {
-      this.readAttribute({ a, to, sc, n, label, child, given, code });
+      this.readAttribute({ attribute: a, to, scope: sc, node: n, label, child, given, code });
     }
 
     for (const k of kids(n)) if (!JSX_TAG.test(k.type)) this.walk(k, sc, label);
   }
 
-  private readAttribute({ a, to, sc, n, label, child, given, code }: ReadAttributeInput): void {
+  private readAttribute({
+    attribute: a,
+    to,
+    scope: sc,
+    node: n,
+    label,
+    child,
+    given,
+    code,
+  }: ReadAttributeInput): void {
     if (!a.node || a === to) return;
     const v = bare(a.node)!;
 
@@ -829,13 +845,13 @@ class MarkupReader {
 
       const called = CALLED_MEMBER.exec(h.code)?.[1];
 
-      this.out.acts.push({
+      this.out.actions.push({
         label:
           (event === 'submit' ? this.submit(n) || this.anySubmit() : '') ||
           label ||
           (child ? '' : this.words(called ?? a.name.replace(HANDLER_PREFIX, ''))),
         event,
-        prop: a.name,
+        property: a.name,
         line: line(n),
         ...h,
         ...(this.valueOf(n) ? { value: this.valueOf(n) } : {}),
@@ -852,7 +868,8 @@ class MarkupReader {
 }
 
 /** L'adresse d'un `to="/x"` ou d'un `to={{ pathname: '/x' }}`. */
-const address = (a: Arg): Str | undefined => a.props?.pathname?.str ?? a.props?.to?.str ?? a.str;
+const address = (a: Arg): Str | undefined =>
+  a.properties?.pathname?.string ?? a.properties?.to?.string ?? a.string;
 
 /** Un magasin Zustand : `create<T>()(persist((set, get) => ({ … })))`. */
 export function zustand(name: string, v: N | null, file: string, at: N, tools: Tools): TypeDecl | undefined {
@@ -889,7 +906,7 @@ export function zustand(name: string, v: N | null, file: string, at: N, tools: T
 
   const read = (o: N | null): void => {
     for (const p of kids(o)) {
-      readStoreProperty({ p, tools, own, t, name, read });
+      readStoreProperty({ property: p, tools, own, type: t, name, read });
     }
   };
 
@@ -899,15 +916,15 @@ export function zustand(name: string, v: N | null, file: string, at: N, tools: T
 }
 
 interface ReadStorePropertyInput {
-  p: N;
+  property: N;
   tools: Tools;
   own: (s: string) => string;
-  t: TypeDecl;
+  type: TypeDecl;
   name: string;
   read: (o: N | null) => void;
 }
 
-function readStoreProperty({ p, tools, own, t, name, read }: ReadStorePropertyInput): void {
+function readStoreProperty({ property: p, tools, own, type: t, name, read }: ReadStorePropertyInput): void {
   const key =
     (fld(p, 'key') ?? fld(p, 'name'))?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : '');
 
@@ -918,8 +935,8 @@ function readStoreProperty({ p, tools, own, t, name, read }: ReadStorePropertyIn
     const m = tools.fill(emptyFn(key, 'method', p), val!);
 
     for (const c of m.calls) {
-      if (c.recv) c.recv = own(c.recv);
-      for (const a of c.args) a.text = own(a.text);
+      if (c.receiver) c.receiver = own(c.receiver);
+      for (const a of c.argumentList) a.text = own(a.text);
     }
 
     for (const l of Object.values(m.locals)) l.text = own(l.text);
@@ -937,7 +954,7 @@ function readStoreProperty({ p, tools, own, t, name, read }: ReadStorePropertyIn
   if (!t.fields.some((q) => q.name === key))
     t.fields.push(
       mkField(key, part ? name : '', p, {
-        init: part ? undefined : compact(val, MAX_EXPRESSION),
+        initializer: part ? undefined : compact(val, MAX_EXPRESSION),
         annotations: [annotation('état', '')],
       }),
     );
@@ -976,7 +993,7 @@ export function routesOf(n: N, name: string, tools: Tools): Arg | undefined {
   if (ROUTER_FACTORY.test(name) && a[0]) {
     const x = bare(a[0]);
 
-    if (x?.type === 'array') return tools.arg(x);
+    if (x?.type === 'array') return tools.readArgument(x);
     if (callee(x) === 'createRoutesFromElements')
       return { text: '', start: n.startIndex, end: n.endIndex, items: rowsOf(argsOf(x), tools) };
 
@@ -987,22 +1004,22 @@ export function routesOf(n: N, name: string, tools: Tools): Arg | undefined {
     text: '',
     start: at.startIndex,
     end: at.endIndex,
-    items: [{ text: '', start: at.startIndex, end: at.endIndex, props }],
+    items: [{ text: '', start: at.startIndex, end: at.endIndex, properties: props }],
   });
 
   const f = bare(fld(n, 'function'));
 
   if (f?.type === 'call_expression' && FILE_ROUTE_FACTORY.test(callee(f))) {
-    const o = tools.arg(a[0]);
+    const o = tools.readArgument(a[0]);
     const id = argsOf(f)[0];
 
-    return o.props && id ? mark({ ...o.props, fileRoute: tools.arg(id) }, n) : undefined;
+    return o.properties && id ? mark({ ...o.properties, fileRoute: tools.readArgument(id) }, n) : undefined;
   }
 
   if (ROUTE_FACTORY.test(name) && a[0]) {
-    const o = tools.arg(a[0]);
+    const o = tools.readArgument(a[0]);
 
-    return o.props?.getParentRoute ? mark(o.props, n) : undefined;
+    return o.properties?.getParentRoute ? mark(o.properties, n) : undefined;
   }
 
   return undefined;
@@ -1023,14 +1040,14 @@ const rowsOf = (xs: N[], tools: Tools): Arg[] =>
       const [k, v] = kids(at);
       const e = v?.type === 'jsx_expression' ? kids(v)[0] : v;
 
-      props[k.text] = e ? tools.arg(e) : { text: 'true', start: at.startIndex, end: at.endIndex };
+      props[k.text] = e ? tools.readArgument(e) : { text: 'true', start: at.startIndex, end: at.endIndex };
     }
 
     const deeper = rowsOf(inner, tools);
 
     if (deeper.length) props.children = { text: '', start: x.startIndex, end: x.endIndex, items: deeper };
 
-    return [{ text: '', start: x.startIndex, end: x.endIndex, props }];
+    return [{ text: '', start: x.startIndex, end: x.endIndex, properties: props }];
   });
 
 /** `<Routes>…</Routes>` écrit dans un composant. */

@@ -23,12 +23,12 @@ export type { Point };
 export interface Block {
   id: string;
   name: string;
-  sub?: string;
+  subtitle?: string;
   title?: string;
   x: number;
   y: number;
-  w: number;
-  h: number;
+  width: number;
+  height: number;
   round?: boolean;
   outside?: boolean;
   status?: string;
@@ -39,7 +39,7 @@ export const NOTE = 18;
 /** `flat` : la flèche quitte et rejoint les blocs à l'horizontale. */
 export interface Arrow {
   id: string;
-  pts: Point[];
+  points: Point[];
   dashed?: boolean;
   flat?: boolean;
   status?: string;
@@ -48,8 +48,8 @@ export interface Zone {
   name?: string;
   x: number;
   y: number;
-  w: number;
-  h: number;
+  width: number;
+  height: number;
   hex?: boolean;
 }
 export interface Plan {
@@ -82,7 +82,7 @@ const tone = (s?: string) => (s ? `.${TONE[s]}` : '');
 const TIP = 10;
 const HEXAGON_SLOPE = 60;
 
-function road({ pts, flat }: Arrow): { line: string; tip: string } {
+function road({ points: pts, flat }: Arrow): { line: string; tip: string } {
   const z = pts.at(-1)!;
   const y = pts.at(-2)!;
   const bow = flat && pts.length === 2 && y[0] === z[0];
@@ -119,7 +119,7 @@ function road({ pts, flat }: Arrow): { line: string; tip: string } {
 }
 
 /** Les sommets d'une zone à six côtés. */
-function hexagon({ x, y, w, h }: Zone): string {
+function hexagon({ x, y, width: w, height: h }: Zone): string {
   const s = HEXAGON_SLOPE;
 
   return [
@@ -146,14 +146,14 @@ function box(ps: Point[], m: number): Box {
 const corners = (plan: Plan): Point[] => [
   ...[...plan.blocks, ...plan.zones].flatMap((b): Point[] => [
     [b.x, b.y],
-    [b.x + b.w, b.y + b.h],
+    [b.x + b.width, b.y + b.height],
   ]),
   ...plan.titles.map((t): Point => [t.x, t.y - TITLE_HEIGHT]),
-  ...plan.arrows.flatMap((a) => a.pts),
+  ...plan.arrows.flatMap((a) => a.points),
 ];
 
 export interface BoardOptions {
-  pad: Pad;
+  padding: Pad;
   label: string;
   onpick: (id: string) => void;
   /** Ce qu'une remarque viserait, par bloc. */ target?: (id: string) => string | undefined;
@@ -169,16 +169,16 @@ const zoneShape = (z: Zone) =>
     ? svg('polygon.hexa', {
         points: hexagon(z),
       })
-    : svg('rect.module', { x: z.x, y: z.y, width: z.w, height: z.h, rx: 14 });
+    : svg('rect.module', { x: z.x, y: z.y, width: z.width, height: z.height, rx: 14 });
 
 const zoneName = (z: Zone) =>
   svg(
     'text.titre-module',
     z.hex
-      ? { x: z.x + z.w / 2, y: z.y + ZONE_NAME.hexY, 'text-anchor': 'middle' }
+      ? { x: z.x + z.width / 2, y: z.y + ZONE_NAME.hexY, 'text-anchor': 'middle' }
       : { x: z.x + ZONE_NAME.left, y: z.y + ZONE_NAME.y },
     svg('title', {}, z.name!),
-    clip(z.name!, ZONE_NAME.size, z.w - (z.hex ? ZONE_NAME.hexMargins : ZONE_NAME.margins)),
+    clip(z.name!, ZONE_NAME.size, z.width - (z.hex ? ZONE_NAME.hexMargins : ZONE_NAME.margins)),
   );
 
 function arrowShape(a: Arrow) {
@@ -197,16 +197,16 @@ const background = (b: Block) =>
     svg(`rect.${c}`, {
       x: b.x,
       y: b.y,
-      width: b.w,
-      height: b.h,
-      rx: b.round ? Math.min(b.h / 2, BLOCK.mostRadius) : BLOCK.radius,
+      width: b.width,
+      height: b.height,
+      rx: b.round ? Math.min(b.height / 2, BLOCK.mostRadius) : BLOCK.radius,
     }),
   );
 
 /** Les précisions sous un bloc. `own` : la hauteur du bloc sans elles. */
 function notes(b: Block, own: number) {
-  const room = b.w - BLOCK.margins;
-  const x = b.x + b.w / 2;
+  const room = b.width - BLOCK.margins;
+  const x = b.x + b.width / 2;
 
   return (b.notes ?? []).map((q, i) =>
     svg(
@@ -218,26 +218,30 @@ function notes(b: Block, own: number) {
 }
 
 function blockShape(b: Block, o: BoardOptions) {
-  const room = b.w - BLOCK.margins;
-  const x = b.x + b.w / 2;
-  const own = b.h - (b.notes?.length ?? 0) * NOTE;
+  const room = b.width - BLOCK.margins;
+  const x = b.x + b.width / 2;
+  const own = b.height - (b.notes?.length ?? 0) * NOTE;
 
   return svg(
     `g.bloc.pick${b.outside ? '.dehors' : ''}${tone(b.status)}`,
     {
       'data-cible': o.target?.(b.id),
-      'aria-label': `${b.name}${b.sub ? `, ${b.sub}` : ''}${b.status ? `, ${b.status}` : ''}`,
+      'aria-label': `${b.name}${b.subtitle ? `, ${b.subtitle}` : ''}${b.status ? `, ${b.status}` : ''}`,
       ...press(() => o.onpick(b.id)),
     },
-    svg('title', {}, b.title ?? [b.name, b.sub].filter(Boolean).join('\n')),
+    svg('title', {}, b.title ?? [b.name, b.subtitle].filter(Boolean).join('\n')),
     ...background(b),
     svg(
       'text.nom',
-      { x, y: b.y + (b.sub ? own / 2 - 2 : own / 2 + BLOCK.nameY) },
+      { x, y: b.y + (b.subtitle ? own / 2 - 2 : own / 2 + BLOCK.nameY) },
       clip(sign(b.status) + b.name, BLOCK.name, room),
     ),
-    b.sub
-      ? svg('text.sous', { x, y: b.y + own / 2 + BLOCK.subY }, clip(b.sub, BLOCK.sub, room, b.sub[0] === '/'))
+    b.subtitle
+      ? svg(
+          'text.sous',
+          { x, y: b.y + own / 2 + BLOCK.subY },
+          clip(b.subtitle, BLOCK.sub, room, b.subtitle[0] === '/'),
+        )
       : null,
     ...notes(b, own),
   );
@@ -249,17 +253,17 @@ export function board(plan: Plan, o: BoardOptions): Surface {
 
 class PlanBoard {
   private readonly plan: Plan;
-  private readonly o: BoardOptions;
-  private readonly el: HTMLDivElement;
+  private readonly options: BoardOptions;
+  private readonly element: HTMLDivElement;
   private whole!: Box;
-  private cam!: Camera;
+  private camera!: Camera;
   private readonly items = new Map<string, Element>();
   private lit: Lit | undefined;
 
   constructor(plan: Plan, o: BoardOptions) {
     this.plan = plan;
-    this.o = o;
-    this.el = h('div.seq.plan', { tabindex: 0, ariaLabel: this.o.label });
+    this.options = o;
+    this.element = h('div.seq.plan', { tabindex: 0, ariaLabel: this.options.label });
   }
 
   run(): Surface {
@@ -267,7 +271,7 @@ class PlanBoard {
 
     const root = svg('svg', {}, world);
 
-    this.el.append(root);
+    this.element.append(root);
 
     const all = corners(this.plan);
 
@@ -280,35 +284,35 @@ class PlanBoard {
       ...this.plan.zones.filter((z) => z.name).map(zoneName),
       ...this.plan.arrows.map((a) => this.hold(`e${a.id}`, arrowShape(a))),
       ...this.plan.titles.map((t) => svg('text.titre-module.titre-haut', { x: t.x, y: t.y }, t.text)),
-      ...this.plan.blocks.map((b) => this.hold(`n${b.id}`, blockShape(b, this.o))),
+      ...this.plan.blocks.map((b) => this.hold(`n${b.id}`, blockShape(b, this.options))),
     );
 
     const seen = this.watchSize();
 
-    return Object.assign(this.el, {
-      zoom: (f: number) => this.cam.zoom(f),
-      fit: () => this.cam.fly(this.cam.view(this.whole, ZOOM.fit)),
-      shift: () => this.cam.apply(),
+    return Object.assign(this.element, {
+      zoom: (f: number) => this.camera.zoom(f),
+      fit: () => this.camera.fly(this.camera.view(this.whole, ZOOM.fit)),
+      shift: () => this.camera.apply(),
       keep: () => {
         seen.disconnect();
-        this.o.save?.({ ...this.cam.v });
+        this.options.save?.({ ...this.camera.eye });
       },
       light: (to?: unknown) => this.light(root, to as Lit | undefined),
     });
   }
 
   private aimCamera(world: Element): void {
-    this.cam = camera(this.el, {
-      draw: ({ x, y, k }) => world.setAttribute('transform', `translate(${x} ${y}) scale(${k})`),
+    this.camera = camera(this.element, {
+      draw: ({ x, y, scale: k }) => world.setAttribute('transform', `translate(${x} ${y}) scale(${k})`),
       world: () => this.whole,
       min: 0.08,
       max: 2.5,
-      pad: this.o.pad,
+      padding: this.options.padding,
       onempty: (q) => {
-        const r = this.el.getBoundingClientRect();
+        const r = this.element.getBoundingClientRect();
 
         if (document.elementFromPoint(q[0] + r.left, q[1] + r.top)?.closest('.pick')) return false;
-        this.o.onempty();
+        this.options.onempty();
 
         return true;
       },
@@ -320,21 +324,21 @@ class PlanBoard {
     let was = 0;
 
     const seen = new ResizeObserver(() => {
-      const w = this.el.clientWidth;
+      const w = this.element.clientWidth;
 
       if (!w || w === was) return;
       const first = !was;
 
       was = w;
 
-      if (first && this.o.at?.k) this.cam.set({ ...this.o.at });
+      if (first && this.options.at?.scale) this.camera.set({ ...this.options.at });
       else {
-        this.cam.set(this.home());
+        this.camera.set(this.home());
         this.reveal();
       }
     });
 
-    seen.observe(this.el);
+    seen.observe(this.element);
 
     return seen;
   }
@@ -366,7 +370,7 @@ class PlanBoard {
       ? box(
           bs.flatMap((b): Point[] => [
             [b.x, b.y],
-            [b.x + b.w, b.y + b.h],
+            [b.x + b.width, b.y + b.height],
           ]),
           MARGIN.lit,
         )
@@ -374,19 +378,19 @@ class PlanBoard {
   }
 
   private home(): Eye {
-    const v = this.cam.view(this.whole, ZOOM.fit);
+    const v = this.camera.view(this.whole, ZOOM.fit);
     const least = 0.5;
 
-    if (v.k >= least) return v;
+    if (v.scale >= least) return v;
     // Trop grand pour être lu d'un coup : on part du haut, à gauche.
-    const [t, r, , l] = this.o.pad();
-    const room = this.el.clientWidth - l - r;
-    const high = this.whole[1] + (this.el.clientHeight - t - this.o.pad()[2]) / least;
+    const [t, r, , l] = this.options.padding();
+    const room = this.element.clientWidth - l - r;
+    const high = this.whole[1] + (this.element.clientHeight - t - this.options.padding()[2]) / least;
     const left = Math.min(...this.plan.blocks.filter((b) => b.y < high).map((b) => b.x));
     const fits = this.whole[2] * least <= room;
 
     return {
-      k: least,
+      scale: least,
       x: fits
         ? l + (room - this.whole[2] * least) / 2 - this.whole[0] * least
         : l + MARGIN.left - left * least,
@@ -396,36 +400,36 @@ class PlanBoard {
 
   /** Rend visible ce qui est allumé, sans bouger s'il l'est déjà. */
   private reveal(): void {
-    if (!this.lit || !this.el.clientWidth) return;
+    if (!this.lit || !this.element.clientWidth) return;
     const b = this.spot();
-    const [t, r, bo, l] = this.o.pad();
-    const { x, y, k } = this.cam.v;
+    const [t, r, bo, l] = this.options.padding();
+    const { x, y, scale: k } = this.camera.eye;
 
     if (
       b[0] * k + x >= l &&
       b[1] * k + y >= t &&
-      (b[0] + b[2]) * k + x <= this.el.clientWidth - r &&
-      (b[1] + b[3]) * k + y <= this.el.clientHeight - bo
+      (b[0] + b[2]) * k + x <= this.element.clientWidth - r &&
+      (b[1] + b[3]) * k + y <= this.element.clientHeight - bo
     )
       return;
-    const v = this.cam.view(b, Math.max(k, ZOOM.near));
+    const v = this.camera.view(b, Math.max(k, ZOOM.near));
     const least = PHONE.matches ? ZOOM.litPhone : ZOOM.lit;
     const c = this.plan.blocks.find((q) => q.id === this.lit!.chosen);
 
     // Un chemin trop large pour être lu d'un coup : on reste lisible, sur le bloc choisi.
-    if (v.k < least && c) {
+    if (v.scale < least && c) {
       const left = c.x < this.whole[0] + this.whole[2] / BLOCKS_ON_LEFT;
 
-      this.cam.fly(
+      this.camera.fly(
         {
-          k: least,
+          scale: least,
           x: left
             ? l + MARGIN.left - c.x * least
-            : (this.el.clientWidth - r + l) / 2 - (c.x + c.w / 2) * least,
-          y: (this.el.clientHeight - bo + t) / 2 - (c.y + c.h / 2) * least,
+            : (this.element.clientWidth - r + l) / 2 - (c.x + c.width / 2) * least,
+          y: (this.element.clientHeight - bo + t) / 2 - (c.y + c.height / 2) * least,
         },
         FLY_MS,
       );
-    } else this.cam.fly(v, FLY_MS);
+    } else this.camera.fly(v, FLY_MS);
   }
 }

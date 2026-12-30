@@ -25,7 +25,7 @@ export interface Recent {
 }
 /** Ce que chaque appli fournit à l'accueil. */
 export interface HomeHost {
-  gh: GitHub;
+  gitHub: GitHub;
   /** « ce téléphone » ou « cet ordinateur ». */
   here: string;
   connected(): boolean;
@@ -113,12 +113,12 @@ function Frame({ back, children }: { back?: [string, string]; children: Componen
 
 const Row = ({
   title,
-  sub,
+  subtitle: sub,
   badge,
   onClick,
 }: {
   title: string;
-  sub: string;
+  subtitle: string;
   badge?: string;
   onClick: () => void;
 }) => (
@@ -130,7 +130,7 @@ const Row = ({
 );
 
 /** Un souci dit ce qui ne va pas, et ce qu'on peut faire. */
-const Problem = ({ e, retry }: { e: Trouble; retry?: () => void }) => (
+const Problem = ({ trouble: e, retry }: { trouble: Trouble; retry?: () => void }) => (
   <div class="souci" role="alert">
     <p>{e.message}</p>
     {retry ? (
@@ -161,7 +161,7 @@ function Pages<T>({
   children: (x: T) => ComponentChildren;
 }) {
   const [items, setItems] = useState<T[]>([]);
-  const [page, setPage] = useState({ n: 1, attempt: 0 });
+  const [page, setPage] = useState({ index: 1, attempt: 0 });
   const [state, setState] = useState<'lecture' | 'suite' | 'fin' | Trouble>('lecture');
 
   useTask(
@@ -169,10 +169,10 @@ function Pages<T>({
       setState('lecture');
 
       try {
-        const x = await read(page.n, signal);
+        const x = await read(page.index, signal);
 
         if (signal.aborted) return;
-        setItems((old) => (page.n === 1 ? x.items : [...old, ...x.items]));
+        setItems((old) => (page.index === 1 ? x.items : [...old, ...x.items]));
         setState(x.more ? 'suite' : 'fin');
       } catch (e) {
         if (!signal.aborted) setState(asTrouble(e));
@@ -191,8 +191,8 @@ function Pages<T>({
 
 interface PageStateProps {
   state: Trouble | 'lecture' | 'suite' | 'fin';
-  setPage: (value: { n: number; attempt: number }) => void;
-  page: { n: number; attempt: number };
+  setPage: (value: { index: number; attempt: number }) => void;
+  page: { index: number; attempt: number };
   items: unknown[];
   none: string;
 }
@@ -203,7 +203,7 @@ function PageState({ state, setPage, page, items, none }: PageStateProps) {
       Lecture sur GitHub…
     </p>
   ) : state === 'suite' ? (
-    <button class="btn" onClick={() => setPage({ n: page.n + 1, attempt: 0 })}>
+    <button class="btn" onClick={() => setPage({ index: page.index + 1, attempt: 0 })}>
       Voir la suite
     </button>
   ) : state === 'fin' ? (
@@ -211,7 +211,7 @@ function PageState({ state, setPage, page, items, none }: PageStateProps) {
       <p class="soft">{none}</p>
     )
   ) : (
-    <Problem e={state} retry={() => setPage({ ...page, attempt: page.attempt + 1 })} />
+    <Problem trouble={state} retry={() => setPage({ ...page, attempt: page.attempt + 1 })} />
   );
 }
 
@@ -377,7 +377,7 @@ function BranchChoices({ open, id, rows, value, choose }: BranchChoicesProps) {
 
 /** Le dossier ouvert, et les deux branches choisies pour les comparer. */
 function useFolder() {
-  const [f, setF] = useState<Folder | Trouble>();
+  const [folder, setF] = useState<Folder | Trouble>();
   const [base, setBase] = useState('');
   const [head, setHead] = useState(COPY);
   const [attempt, setAttempt] = useState(0);
@@ -408,7 +408,7 @@ function useFolder() {
     return () => document.removeEventListener('visibilitychange', again);
   }, []);
 
-  return { f, base, setBase, head, setHead, retry: () => setAttempt(attempt + 1) };
+  return { f: folder, base, setBase, head, setHead, retry: () => setAttempt(attempt + 1) };
 }
 
 function FolderHome() {
@@ -425,7 +425,7 @@ function FolderHome() {
   if (f instanceof Error)
     return (
       <Frame>
-        <Problem e={f} retry={retry} />
+        <Problem trouble={f} retry={retry} />
       </Frame>
     );
   const same = head === base;
@@ -434,14 +434,14 @@ function FolderHome() {
     <Frame>
       <h1>{f.name}</h1>
       <p class="lead">{f.root}</p>
-      <RequestPanel f={f} />
-      <ComparePanel f={f} head={head} setHead={setHead} base={base} setBase={setBase} same={same} />
-      <GitHubPanel f={f} />
+      <RequestPanel folder={f} />
+      <ComparePanel folder={f} head={head} setHead={setHead} base={base} setBase={setBase} same={same} />
+      <GitHubPanel folder={f} />
     </Frame>
   );
 }
 
-function RequestPanel({ f }: { f: Folder }) {
+function RequestPanel({ folder: f }: { folder: Folder }) {
   return (
     <section class="pan bloc-accueil">
       <h2>{f.request.kind === 'branche' ? 'Ce qui change en ce moment' : 'Le dépôt'}</h2>
@@ -464,7 +464,7 @@ function RequestPanel({ f }: { f: Folder }) {
 }
 
 interface ComparePanelProps {
-  f: Folder;
+  folder: Folder;
   head: string;
   setHead: (value: string) => void;
   base: string;
@@ -472,7 +472,7 @@ interface ComparePanelProps {
   same: boolean;
 }
 
-function ComparePanel({ f, head, setHead, base, setBase, same }: ComparePanelProps) {
+function ComparePanel({ folder: f, head, setHead, base, setBase, same }: ComparePanelProps) {
   return f.branches.length ? (
     <section class="pan bloc-accueil">
       <h2>Comparer deux branches</h2>
@@ -508,7 +508,7 @@ function ComparePanel({ f, head, setHead, base, setBase, same }: ComparePanelPro
   ) : null;
 }
 
-function GitHubPanel({ f }: { f: Folder }) {
+function GitHubPanel({ folder: f }: { folder: Folder }) {
   return (
     <section class="pan bloc-accueil">
       <h2>GitHub</h2>
@@ -544,7 +544,7 @@ function Connect() {
     try {
       await host.connect(t);
       setText('');
-      const me = await host.gh.user();
+      const me = await host.gitHub.user();
 
       toast(`Bonjour ${me.login}`);
       location.hash = host.folder ? 'github' : '';
@@ -562,7 +562,7 @@ function Connect() {
       <h1>Connecter GitHub</h1>
       <p class="lead">archlens lit vos dépôts et vos pull requests. Il n’y écrit rien.</p>
       <TokenSteps input={input} text={text} setText={setText} connect={connect} />
-      {problem ? <Problem e={problem} /> : null}
+      {problem ? <Problem trouble={problem} /> : null}
       <button class="cta" disabled={busy} onClick={connect}>
         Se connecter
       </button>
@@ -712,7 +712,7 @@ function RecentReviews({ recents }: { recents: Recent[] }) {
         <Row
           key={`${x.repo}#${x.number}`}
           title={x.title}
-          sub={`${x.repo}${x.number ? ` #${x.number}` : ''}, ${ago(x.at)}`}
+          subtitle={`${x.repo}${x.number ? ` #${x.number}` : ''}, ${ago(x.at)}`}
           onClick={() => (x.number ? goTarget(x) : goRepo('lire', x.repo))}
         />
       ))}
@@ -726,7 +726,7 @@ function RepoList({ token, shown }: { token: boolean; shown: (r: Repo) => boolea
       <h2>Dépôts</h2>
       <Pages<Repo>
         id="depots"
-        read={(p, s) => host.gh.repos(p, s)}
+        read={(p, s) => host.gitHub.repos(p, s)}
         none="Ce jeton ne donne accès à aucun dépôt."
       >
         {(r) =>
@@ -734,7 +734,7 @@ function RepoList({ token, shown }: { token: boolean; shown: (r: Repo) => boolea
             <Row
               key={r.full_name}
               title={r.full_name}
-              sub={[r.language, r.pushed_at && ago(r.pushed_at)].filter(Boolean).join(', ')}
+              subtitle={[r.language, r.pushed_at && ago(r.pushed_at)].filter(Boolean).join(', ')}
               badge={r.private ? 'privé' : undefined}
               onClick={() => goRepo('depot', r.full_name)}
             />
@@ -775,14 +775,14 @@ function Pulls({ repo }: { repo: string }) {
       <Pages<Pull>
         key={state}
         id={`${repo}${state}`}
-        read={(p, s) => host.gh.pulls(repo, state, p, s)}
+        read={(p, s) => host.gitHub.pulls(repo, state, p, s)}
         none={state === 'open' ? 'Aucune pull request ouverte.' : 'Aucune pull request fermée.'}
       >
         {(p) => (
           <Row
             key={p.number}
             title={p.title}
-            sub={`#${p.number} de ${p.user?.login ?? 'compte supprimé'}, ${p.head.ref} → ${p.base.ref}, ${ago(p.updated_at)}`}
+            subtitle={`#${p.number} de ${p.user?.login ?? 'compte supprimé'}, ${p.head.ref} → ${p.base.ref}, ${ago(p.updated_at)}`}
             badge={p.draft ? 'brouillon' : p.merged_at ? 'fusionnée' : undefined}
             onClick={() => goTarget({ repo, number: p.number })}
           />
@@ -822,7 +822,7 @@ function StateSwitch({
 
 // ---------------------------------------------------------------- Analyse en cours
 interface RunProps {
-  q: Request;
+  request: Request;
   title: string;
   lead: string;
   back: [string, string];
@@ -833,7 +833,7 @@ function useOpening(q: Request, title: string) {
   const [at, setAt] = useState<Step>({ step: q.kind === 'distant' ? 0 : 2 });
   const [name, setName] = useState(title);
   const [attempt, setAttempt] = useState(0);
-  const [failed, setFailed] = useState<{ e: Trouble; kept?: { at: number; url: string } }>();
+  const [failed, setFailed] = useState<{ trouble: Trouble; kept?: { at: number; url: string } }>();
 
   useTask(
     async (signal) => {
@@ -855,7 +855,7 @@ function useOpening(q: Request, title: string) {
         if (!signal.aborted) {
           const kept = await host.kept?.(q).catch(() => undefined);
 
-          if (!signal.aborted) setFailed({ e: asTrouble(e), kept });
+          if (!signal.aborted) setFailed({ trouble: asTrouble(e), kept });
         }
       }
     },
@@ -865,7 +865,7 @@ function useOpening(q: Request, title: string) {
   return { at, name, failed, attempt, setAttempt };
 }
 
-function Run({ q, title, lead, back }: RunProps) {
+function Run({ request: q, title, lead, back }: RunProps) {
   const far = q.kind === 'distant';
 
   const steps = far
@@ -897,7 +897,7 @@ function Run({ q, title, lead, back }: RunProps) {
 }
 
 interface ProgressProps {
-  failed: { e: Trouble; kept?: { at: number; url: string } } | undefined;
+  failed: { trouble: Trouble; kept?: { at: number; url: string } } | undefined;
   setAttempt: (value: number) => void;
   attempt: number;
   steps: string[];
@@ -908,7 +908,7 @@ interface ProgressProps {
 function Progress({ failed, setAttempt, attempt, steps, here, detail }: ProgressProps) {
   return failed ? (
     <>
-      <Problem e={failed.e} retry={() => setAttempt(attempt + 1)} />
+      <Problem trouble={failed.trouble} retry={() => setAttempt(attempt + 1)} />
       {failed.kept ? (
         <button
           class="btn"
@@ -954,7 +954,7 @@ function folderScreen(name: string, a: string, b: string) {
   if (name === 'comparer' && a)
     return (
       <Run
-        q={b ? { kind: 'branche', base: a, head: b } : { kind: 'branche', base: a }}
+        request={b ? { kind: 'branche', base: a, head: b } : { kind: 'branche', base: a }}
         title={b || 'Copie de travail'}
         lead={a === 'HEAD' ? 'comparée au dernier commit' : `par rapport à ${a}`}
         back={home}
@@ -963,7 +963,7 @@ function folderScreen(name: string, a: string, b: string) {
   if (name === 'dossier')
     return (
       <Run
-        q={a ? { kind: 'depot', ref: a } : { kind: 'depot' }}
+        request={a ? { kind: 'depot', ref: a } : { kind: 'depot' }}
         title="Architecture du dépôt"
         lead={a || 'Copie de travail'}
         back={home}
@@ -983,14 +983,14 @@ function Screen() {
   if (name === 'revue' && b && POSITIVE_INTEGER.test(c ?? ''))
     return (
       <Run
-        q={{ kind: 'distant', repo, number: Number(c) }}
+        request={{ kind: 'distant', repo, number: Number(c) }}
         title={`Pull request #${c}`}
         lead={repo}
         back={[`depot/${a}/${b}`, b]}
       />
     );
   if (name === 'lire' && b)
-    return <Run q={{ kind: 'distant', repo }} title={b} lead={repo} back={[`depot/${a}/${b}`, b]} />;
+    return <Run request={{ kind: 'distant', repo }} title={b} lead={repo} back={[`depot/${a}/${b}`, b]} />;
 
   if (host.folder) return folderScreen(name, a, b);
 

@@ -90,7 +90,7 @@ export const repoSurface =
   (pad: Pad): Surface =>
     drawRepo({
       relief: ui.view === 'relief',
-      pad,
+      padding: pad,
       onmodule: showProject,
       onsystem: showSystem,
       onflow: (k: string) => go('echanges', k),
@@ -187,7 +187,7 @@ function LegendFilter() {
   );
 }
 
-export const TouchRow = ({ t }: { t: Touch }) => (
+export const TouchRow = ({ touch: t }: { touch: Touch }) => (
   <button class={`touche-ligne ${TONES[t.status]}`} onClick={() => pick(t)}>
     <b class="signe" aria-label={t.status}>
       {SIGNS[t.status]}
@@ -222,7 +222,7 @@ function TouchList() {
       {mods.map((m) => {
         const xs = listed(m.id);
 
-        return <ModuleTouches key={`${m.id}${uml}`} mods={mods} m={m} xs={xs} />;
+        return <ModuleTouches key={`${m.id}${uml}`} modules={mods} module={m} touches={xs} />;
       })}
       {!mods.length && !uml ? <p class="soft">Aucun élément de code ne change de fonctionnement.</p> : null}
     </section>
@@ -245,7 +245,15 @@ function OthersNote({ others }: { others: number }) {
   ) : null;
 }
 
-function ModuleTouches({ mods, m, xs }: { mods: TouchedModule[]; m: TouchedModule; xs: Touch[] }) {
+function ModuleTouches({
+  modules: mods,
+  module: m,
+  touches: xs,
+}: {
+  modules: TouchedModule[];
+  module: TouchedModule;
+  touches: Touch[];
+}) {
   return (
     <details open={mods.length < MOST_OPEN_MODULES + 1 || undefined}>
       <summary>
@@ -256,7 +264,7 @@ function ModuleTouches({ mods, m, xs }: { mods: TouchedModule[]; m: TouchedModul
       <div>
         <Link onClick={() => showChanges(m.id, true)}>Voir le module</Link>
         {xs.slice(0, MOST.changed).map((t) => (
-          <TouchRow key={t.id} t={t} />
+          <TouchRow key={t.id} touch={t} />
         ))}
         {xs.length > MOST.changed ? (
           <p class="soft">{`et ${xs.length - MOST.changed} autres sur la carte`}</p>
@@ -352,7 +360,7 @@ const Fold = ({ title, children }: { title: string; children: Kids }) => (
   </details>
 );
 
-const Minor = ({ f }: { f: FindingRow }) => (
+const Minor = ({ finding: f }: { finding: FindingRow }) => (
   <div class="mineur">
     <b>{f.title}</b>
     <p>
@@ -544,7 +552,7 @@ function Refresh() {
 
 const changesSurface = (uml: boolean) => (pad: Pad) =>
   drawDelta({
-    pad,
+    padding: pad,
     uml,
     only: ui.umlOf,
     keep: uml ? ui.umlAt : ui.mapAt,
@@ -615,7 +623,7 @@ function OverviewPanel({ branch, uml }: { branch: boolean; uml: boolean }) {
       {minor.length && (branch || !R) ? (
         <Fold title={n(minor.length, 'point mineur', 'points mineurs')}>
           {minor.map((f, i) => (
-            <Minor key={i} f={f} />
+            <Minor key={i} finding={f} />
           ))}
         </Fold>
       ) : null}

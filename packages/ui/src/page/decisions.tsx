@@ -60,7 +60,7 @@ function score(d: Draft, o: Option, weights = d.criteria.map((c) => c.weight)): 
 }
 
 /** Qui gagne, et ce qu'on peut en dire. */
-function conclude(d: Draft): { win: number; say: string } {
+function conclude(d: Draft): { winner: number; say: string } {
   const sc = d.options.map((o) => score(d, o));
   const total = d.options.length * d.criteria.length;
 
@@ -70,16 +70,16 @@ function conclude(d: Draft): { win: number; say: string } {
   const top = Math.max(...sc);
   const best = sc.filter((x) => Math.abs(x - top) < TIE).length === 1 ? sc.indexOf(top) : -1;
 
-  if (!total) return { win: -1, say: 'Ajoutez un critère pour comparer.' };
+  if (!total) return { winner: -1, say: 'Ajoutez un critère pour comparer.' };
   if (missing)
     return {
-      win: -1,
+      winner: -1,
       say:
         missing === total
           ? 'Notez chaque option ci-dessous : les blocs montent avec la note.'
           : `Encore ${n(missing, 'note')} pour départager les options.`,
     };
-  if (best < 0) return { win: -1, say: 'Égalité. La notation ne tranche pas : à vous.' };
+  if (best < 0) return { winner: -1, say: 'Égalité. La notation ne tranche pas : à vous.' };
 
   const flips = d.criteria
     .filter((c, i) =>
@@ -95,7 +95,7 @@ function conclude(d: Draft): { win: number; say: string } {
     .map((c) => c.name);
 
   return {
-    win: best,
+    winner: best,
     say: `« ${d.options[best].name} » arrive en tête. ${flips.length ? `Le résultat bascule si le poids change pour : ${flips.join(', ')}.` : 'Le résultat tient, même en doublant ou en annulant un poids.'}`,
   };
 }
@@ -136,7 +136,7 @@ function markdown(d: Draft, say: string): string {
   ].join('\n');
 }
 
-function Block({ v }: { v: number }) {
+function Block({ value: v }: { value: number }) {
   const H = TOWER.least + v * TOWER.perPoint;
   const y = TOWER.floor - H;
   const p = (...xs: [number, number][]) => xs.map((q) => q.join()).join(' ');
@@ -178,7 +178,7 @@ export function Decisions({ focus }: { focus?: string }) {
   const [name, setName] = useState('');
   const d = load(focus === FREE ? undefined : (list.find((f) => f.decision!.question === focus) ?? list[0]));
   const free = d.q === FREE;
-  const { win, say } = conclude(d);
+  const { winner: win, say } = conclude(d);
 
   const change = (fn: () => void) => {
     fn();
@@ -198,9 +198,9 @@ export function Decisions({ focus }: { focus?: string }) {
 
   return (
     <div class="page">
-      <QuestionChoice questions={questions} d={d} />
-      <QuestionTitle free={free} d={d} change={change} say={say} />
-      <Results d={d} win={win} change={change} free={free} />
+      <QuestionChoice questions={questions} draft={d} />
+      <QuestionTitle free={free} draft={d} change={change} say={say} />
+      <Results draft={d} winner={win} change={change} free={free} />
       <p class="conclusion" role="status">
         {say}
       </p>
@@ -211,13 +211,13 @@ export function Decisions({ focus }: { focus?: string }) {
           </Link>
         </p>
       ) : null}
-      <Criteria d={d} change={change} name={name} setName={setName} add={add} />
-      <Context d={d} change={change} />
+      <Criteria draft={d} change={change} name={name} setName={setName} add={add} />
+      <Context draft={d} change={change} />
     </div>
   );
 }
 
-function QuestionChoice({ questions, d }: { questions: string[]; d: Draft }) {
+function QuestionChoice({ questions, draft: d }: { questions: string[]; draft: Draft }) {
   return questions.length > 1 ? (
     <div class="choix-question">
       <label for="question">Question</label>
@@ -234,12 +234,12 @@ function QuestionChoice({ questions, d }: { questions: string[]; d: Draft }) {
 
 interface QuestionTitleProps {
   free: boolean;
-  d: Draft;
+  draft: Draft;
   change: (fn: () => void) => void;
   say: string;
 }
 
-function QuestionTitle({ free, d, change, say }: QuestionTitleProps) {
+function QuestionTitle({ free, draft: d, change, say }: QuestionTitleProps) {
   return (
     <div class="entre">
       <div class="grow">
@@ -270,35 +270,54 @@ function QuestionTitle({ free, d, change, say }: QuestionTitleProps) {
 }
 
 interface ResultsProps {
-  d: Draft;
-  win: number;
+  draft: Draft;
+  winner: number;
   change: (fn: () => void) => void;
   free: boolean;
 }
 
-function Results({ d, win, change, free }: ResultsProps) {
+function Results({ draft: d, winner: win, change, free }: ResultsProps) {
   return (
     <section class="resultat" aria-label="Résultat">
       {d.options.map((o, i) => {
         const s = score(d, o);
 
-        return <OptionResult key={i} i={i} win={win} s={s} o={o} change={change} d={d} free={free} />;
+        return (
+          <OptionResult
+            key={i}
+            index={i}
+            winner={win}
+            score={s}
+            option={o}
+            change={change}
+            draft={d}
+            free={free}
+          />
+        );
       })}
     </section>
   );
 }
 
 interface OptionResultProps {
-  i: number;
-  win: number;
-  s: number;
-  o: Option;
+  index: number;
+  winner: number;
+  score: number;
+  option: Option;
   change: (fn: () => void) => void;
-  d: Draft;
+  draft: Draft;
   free: boolean;
 }
 
-function OptionResult({ i, win, s, o, change, d, free }: OptionResultProps) {
+function OptionResult({
+  index: i,
+  winner: win,
+  score: s,
+  option: o,
+  change,
+  draft: d,
+  free,
+}: OptionResultProps) {
   return (
     <div class={`bloc${i === win ? ' gagne' : ''}`}>
       <b class="note">
@@ -311,7 +330,7 @@ function OptionResult({ i, win, s, o, change, d, free }: OptionResultProps) {
           <span class="soft">Pas encore notée</span>
         )}
       </b>
-      <Block v={s} />
+      <Block value={s} />
       <label class="soft" for={`option-${i}`}>{`Option ${i + 1}`}</label>
       <input
         id={`option-${i}`}
@@ -325,7 +344,7 @@ function OptionResult({ i, win, s, o, change, d, free }: OptionResultProps) {
         }}
       />
       <div class="tete">{i === win ? <Tag bad>En tête</Tag> : null}</div>
-      <Pros o={o} />
+      <Pros option={o} />
       {d.options.length > 2 && free ? (
         <Link onClick={() => change(() => d.options.splice(i, 1))}>Retirer</Link>
       ) : null}
@@ -333,7 +352,7 @@ function OptionResult({ i, win, s, o, change, d, free }: OptionResultProps) {
   );
 }
 
-function Pros({ o }: { o: Option }) {
+function Pros({ option: o }: { option: Option }) {
   return o.pros.length + o.cons.length ? (
     <ul class="pour">
       {o.pros.map((p) => (
@@ -353,14 +372,14 @@ function Pros({ o }: { o: Option }) {
 }
 
 interface CriteriaProps {
-  d: Draft;
+  draft: Draft;
   change: (fn: () => void) => void;
   name: string;
   setName: (value: string) => void;
   add: () => void;
 }
 
-function Criteria({ d, change, name, setName, add }: CriteriaProps) {
+function Criteria({ draft: d, change, name, setName, add }: CriteriaProps) {
   return (
     <section class="pan criteres">
       <h2>Critères</h2>
@@ -370,7 +389,16 @@ function Criteria({ d, change, name, setName, add }: CriteriaProps) {
             c.weight = Math.min(MOST_NOTE, Math.max(0, v));
           });
 
-        return <CriterionRow key={c.name} c={c} heavy={heavy} d={d} change={change} ci={ci} />;
+        return (
+          <CriterionRow
+            key={c.name}
+            criterion={c}
+            heavy={heavy}
+            draft={d}
+            change={change}
+            criterionIndex={ci}
+          />
+        );
       })}
       <NewCriterion name={name} setName={setName} add={add} />
     </section>
@@ -378,21 +406,21 @@ function Criteria({ d, change, name, setName, add }: CriteriaProps) {
 }
 
 interface CriterionRowProps {
-  c: { name: string; weight: number };
+  criterion: { name: string; weight: number };
   heavy: (v: number) => void;
-  d: Draft;
+  draft: Draft;
   change: (fn: () => void) => void;
-  ci: number;
+  criterionIndex: number;
 }
 
-function CriterionRow({ c, heavy, d, change, ci }: CriterionRowProps) {
+function CriterionRow({ criterion: c, heavy, draft: d, change, criterionIndex: ci }: CriterionRowProps) {
   return (
     <div class="critere">
-      <Weight c={c} heavy={heavy} />
+      <Weight criterion={c} heavy={heavy} />
       {d.options.map((o, oi) => {
         const v = o.scores[c.name] ?? 0;
 
-        return <ScoreRow key={oi} o={o} c={c} v={v} change={change} />;
+        return <ScoreRow key={oi} option={o} criterion={c} value={v} change={change} />;
       })}
       <button
         class="fant"
@@ -405,7 +433,13 @@ function CriterionRow({ c, heavy, d, change, ci }: CriterionRowProps) {
   );
 }
 
-function Weight({ c, heavy }: { c: { name: string; weight: number }; heavy: (v: number) => void }) {
+function Weight({
+  criterion: c,
+  heavy,
+}: {
+  criterion: { name: string; weight: number };
+  heavy: (v: number) => void;
+}) {
   return (
     <div>
       <b>{c.name}</b>
@@ -424,13 +458,13 @@ function Weight({ c, heavy }: { c: { name: string; weight: number }; heavy: (v: 
 }
 
 interface ScoreRowProps {
-  o: Option;
-  c: { name: string; weight: number };
-  v: number;
+  option: Option;
+  criterion: { name: string; weight: number };
+  value: number;
   change: (fn: () => void) => void;
 }
 
-function ScoreRow({ o, c, v, change }: ScoreRowProps) {
+function ScoreRow({ option: o, criterion: c, value: v, change }: ScoreRowProps) {
   return (
     <div class="note-ligne">
       <span class="soft">{o.name}</span>
@@ -487,7 +521,7 @@ function NewCriterion({
   );
 }
 
-function Context({ d, change }: { d: Draft; change: (fn: () => void) => void }) {
+function Context({ draft: d, change }: { draft: Draft; change: (fn: () => void) => void }) {
   return (
     <section class="pan">
       <label class="gras" for="contexte">

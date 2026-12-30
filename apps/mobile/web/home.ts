@@ -7,7 +7,7 @@ import { shelf } from './shelf.ts';
 
 const MAX_ARCHIVE = 250e6;
 
-const gh = gitHub(
+const relay = gitHub(
   (path, signal) => fetch(`/gh/${path}`, { signal, cache: 'no-store' }),
   () => native.hasToken(),
 );
@@ -58,7 +58,7 @@ syncTheme();
 native.busy(false);
 
 startHome({
-  gh,
+  gitHub: relay,
   here: 'ce téléphone',
   connected: () => native.hasToken(),
   canDisconnect: () => native.hasToken(),
@@ -85,11 +85,16 @@ startHome({
 
     try {
       on({ step: 0 });
-      const t = await gh.target(repo, number, native.version(), signal);
+      const t = await relay.target(repo, number, native.version(), signal);
 
       if ((await shelf.meta(key).catch(() => undefined))?.id === t.id) return pageOf(key);
       on({ step: 1, title: t.title });
-      const job = await gh.load(t, { signal, max: MAX_ARCHIVE, onBytes: (bytes) => on({ step: 1, bytes }) });
+
+      const job = await relay.load(t, {
+        signal,
+        max: MAX_ARCHIVE,
+        onBytes: (bytes) => on({ step: 1, bytes }),
+      });
 
       on({ step: 2 });
       const view = await compute(job, signal, (detail) => on({ step: 2, detail }));

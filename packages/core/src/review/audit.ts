@@ -41,13 +41,13 @@ export function audit(s: Snapshot, config: Config = DEFAULTS, reference?: Diagra
 }
 
 class Auditor {
-  private readonly s: Snapshot;
+  private readonly snapshot: Snapshot;
   private readonly config: Config;
   private readonly reference: Diagram | undefined;
   private readonly out: KeyedFinding[] = [];
 
   constructor(s: Snapshot, config: Config = DEFAULTS, reference?: Diagram) {
-    this.s = s;
+    this.snapshot = s;
     this.config = config;
     this.reference = reference;
   }
@@ -67,11 +67,13 @@ class Auditor {
     return this.out;
   }
 
-  private readonly name = (id: string): string => projectName(this.s, id);
+  private readonly name = (id: string): string => projectName(this.snapshot, id);
 
   private checkProjectCycles(): void {
-    for (const c of this.s.projectCycles) {
-      const ls = this.s.links.filter((l) => l.kind !== 'message' && c.includes(l.from) && c.includes(l.to));
+    for (const c of this.snapshot.projectCycles) {
+      const ls = this.snapshot.links.filter(
+        (l) => l.kind !== 'message' && c.includes(l.from) && c.includes(l.to),
+      );
 
       this.add(c.join(), {
         rule: 'CYCLE-MODULES',
@@ -106,11 +108,11 @@ class Auditor {
   }
 
   private checkModuleCycles(): void {
-    for (const c of this.s.moduleCycles) {
+    for (const c of this.snapshot.moduleCycles) {
       const p = c[0].slice(0, c[0].indexOf('::'));
       const short = c.map((m) => m.slice(m.indexOf('::') + 2));
 
-      const edges = this.s.moduleEdges
+      const edges = this.snapshot.moduleEdges
         .filter((e) => c.includes(e.from) && c.includes(e.to))
         .sort((a, b) => a.weight - b.weight);
 
@@ -119,20 +121,20 @@ class Auditor {
         severity: 'moyenne',
         title: `Cycle de packages dans ${this.name(p)} : ${short.slice(0, MAX_CYCLE_NAMES).join(' ↔ ')}${short.length > MAX_CYCLE_NAMES ? ` (+${short.length - MAX_CYCLE_NAMES})` : ''}`,
         detail: `Lien le plus faible, donc le plus simple à couper : ${edges[0] ? `${edges[0].from.slice(edges[0].from.indexOf('::') + 2)} → ${edges[0].to.slice(edges[0].to.indexOf('::') + 2)} (${edges[0].weight} fichier(s))` : 'inconnu'}.`,
-        locs: edges[0] ? crossing(this.s, edges[0].from, edges[0].to) : [],
+        locs: edges[0] ? crossing(this.snapshot, edges[0].from, edges[0].to) : [],
         recommendation: 'Déplacer le type partagé, ou inverser le lien le plus faible.',
       });
     }
   }
 
   private checkBoundaries(): void {
-    for (const v of this.s.boundaryViolations)
+    for (const v of this.snapshot.boundaryViolations)
       this.add(`${v.from}>${v.to}>${v.message}`, {
         rule: 'FRONTIERE-NX',
         severity: 'haute',
         title: `Frontière Nx franchie : ${this.name(v.from)} → ${this.name(v.to)}`,
         detail: `${v.message[0].toUpperCase()}${v.message.slice(1)}.`,
-        locs: crossingProjects(this.s, v.from, v.to),
+        locs: crossingProjects(this.snapshot, v.from, v.to),
         recommendation:
           'Passer par une librairie autorisée, ou faire évoluer la contrainte si la règle ne correspond plus à l’architecture voulue.',
         decision: {
@@ -154,14 +156,14 @@ class Auditor {
   }
 
   private checkReferences(): void {
-    for (const r of this.s.refs) {
+    for (const r of this.snapshot.refs) {
       if (r.status === 'non déclarée')
         this.add(`${r.from}>${r.to}`, {
           rule: 'REF-NON-DECLAREE',
           severity: 'moyenne',
           title: `${this.name(r.from)} utilise ${this.name(r.to)} sans le déclarer`,
-          detail: `${r.uses} fichier(s) référencent ce module, absent de ${this.s.projects.find((p) => p.id === r.from)?.manifest || 'son manifeste'}.`,
-          locs: crossingProjects(this.s, r.from, r.to),
+          detail: `${r.uses} fichier(s) référencent ce module, absent de ${this.snapshot.projects.find((p) => p.id === r.from)?.manifest || 'son manifeste'}.`,
+          locs: crossingProjects(this.snapshot, r.from, r.to),
           recommendation: 'Déclarer la dépendance dans le manifeste, ou supprimer l’usage.',
         });
       if (r.status === 'déclarée non utilisée')
@@ -188,21 +190,21 @@ class Auditor {
           id.slice(0, id.indexOf('::')),
         ].some((x) => re.test(x));
 
-      for (const e of this.s.moduleEdges)
+      for (const e of this.snapshot.moduleEdges)
         if (hit(a, e.from) && hit(b, e.to))
           this.add(`${rule.from}>${rule.to}|${e.from}>${e.to}`, {
             rule: 'REGLE-INTERDITE',
             severity: 'haute',
-            title: `Dépendance interdite : ${packageLabel(this.s, e.from)} → ${packageLabel(this.s, e.to)}`,
+            title: `Dépendance interdite : ${packageLabel(this.snapshot, e.from)} → ${packageLabel(this.snapshot, e.to)}`,
             detail: `Règle « ${rule.from} ↛ ${rule.to} »${rule.reason ? ` : ${rule.reason}` : ''}.`,
-            locs: crossing(this.s, e.from, e.to),
+            locs: crossing(this.snapshot, e.from, e.to),
             recommendation: 'Respecter la règle, ou la modifier dans archlens.json avec une justification.',
           });
     }
   }
 
   private checkPatterns(): void {
-    for (const p of this.s.patterns)
+    for (const p of this.snapshot.patterns)
       for (const v of p.violations ?? [])
         this.add(`${p.pattern}|${p.project}|${v.from}>${v.to}`, {
           rule: 'COUCHE-INVERSEE',
@@ -218,17 +220,23 @@ class Auditor {
 
   private checkCalls(): void {
     // Interfaces
-    for (const c of this.s.interfaces.filter((p) => p.kind === 'http' && p.role === 'client' && p.resolved)) {
+    for (const c of this.snapshot.interfaces.filter(
+      (p) => p.kind === 'http' && p.role === 'client' && p.resolved,
+    )) {
       const target = projectFromHints(
-        this.s.projects.filter((p) => p.files > 0),
+        this.snapshot.projects.filter((p) => p.files > 0),
         c.hints,
         c.host,
       );
 
-      if (!target || target.id === c.project || matchHttp(this.s.interfaces, this.s.projects, c).length)
+      if (
+        !target ||
+        target.id === c.project ||
+        matchHttp(this.snapshot.interfaces, this.snapshot.projects, c).length
+      )
         continue;
 
-      const routes = this.s.interfaces.filter(
+      const routes = this.snapshot.interfaces.filter(
         (p) => p.kind === 'http' && p.role === 'server' && p.project === target.id,
       );
 
@@ -247,9 +255,9 @@ class Auditor {
   }
 
   private checkChannels(): void {
-    const subs = this.s.interfaces.filter((p) => p.role === 'subscribe' && p.resolved);
+    const subs = this.snapshot.interfaces.filter((p) => p.role === 'subscribe' && p.resolved);
 
-    const pubs = this.s.interfaces.filter((p) => p.role === 'publish' && p.resolved);
+    const pubs = this.snapshot.interfaces.filter((p) => p.role === 'publish' && p.resolved);
 
     for (const c of subs)
       if (pubs.length && !pubs.some((p) => messageMatches(p, c)))
@@ -277,8 +285,8 @@ class Auditor {
   private checkThresholds(): void {
     const th = this.config.thresholds;
 
-    for (const t of this.s.types) {
-      const m = this.s.metrics[t.id];
+    for (const t of this.snapshot.types) {
+      const m = this.snapshot.metrics[t.id];
 
       const over = [
         m.methods > th.methods && `${m.methods} méthodes`,
@@ -300,7 +308,7 @@ class Auditor {
 
   private checkReference(): void {
     if (this.reference)
-      for (const d of conform(this.s, this.reference).deviations)
+      for (const d of conform(this.snapshot, this.reference).deviations)
         this.add(d.key, {
           rule: 'ECART-ARCHI-CIBLE',
           severity: d.kind === 'imprévu' ? 'haute' : 'moyenne',
@@ -324,12 +332,13 @@ function nearest(c: InterfacePoint, routes: InterfacePoint[]): InterfacePoint | 
   const mine = seg(c.path!);
 
   return routes
-    .map((r) => ({
-      r,
-      n: seg(r.path!).filter((x) => mine.includes(x)).length * 2 + (r.method === c.method ? 1 : 0),
+    .map((point) => ({
+      r: point,
+      count:
+        seg(point.path!).filter((x) => mine.includes(x)).length * 2 + (point.method === c.method ? 1 : 0),
     }))
-    .filter((x) => x.n > 1)
-    .sort((a, b) => b.n - a.n)[0]?.r;
+    .filter((x) => x.count > 1)
+    .sort((a, b) => b.count - a.count)[0]?.r;
 }
 
 /** Endroits où le package `from` référence le package `to`. */

@@ -29,7 +29,7 @@ const refresh = async (body?: object) => {
 await refresh().catch(() => {});
 
 startHome({
-  gh: gitHub(
+  gitHub: gitHub(
     (path, signal) => fetch(`/gh/${path}`, { signal, cache: 'no-store' }),
     () => account.connected,
   ),

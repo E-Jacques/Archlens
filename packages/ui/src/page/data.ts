@@ -27,7 +27,7 @@ export type Loc = { file: string; line: number };
 export const SEV = ['critique', 'haute', 'moyenne', 'faible', 'info'];
 /** Constats assez graves pour demander un avis, avec leur rang dans `V.findings`. */
 export const points = V.findings
-  .map((f, i) => ({ f, i }))
+  .map((finding, index) => ({ f: finding, i: index }))
   .filter(({ f }) => SEV.indexOf(f.severity) < DECISIVE_SEVERITIES);
 export const ROLE: Record<string, string> = {
   server: 'expose',

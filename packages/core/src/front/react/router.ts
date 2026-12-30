@@ -49,7 +49,7 @@ const clean = (s: string) =>
 /** Une adresse à ouvrir : ce qu'on ne sait pas calculer devient `:x`. */
 export function address(s: Str | undefined, file: FileFacts, cx: Ctx): string[] {
   if (!s) return [];
-  const v = cx.ix.str(s, file).value.replace(QUERY_OR_FRAGMENT, '');
+  const v = cx.index.evaluate(s, file).value.replace(QUERY_OR_FRAGMENT, '');
 
   if (!v || BRACED.test(v) || EXTERNAL_URL.test(v)) return [];
 
@@ -63,7 +63,9 @@ export function address(s: Str | undefined, file: FileFacts, cx: Ctx): string[] 
 }
 
 const tables = (f: FileFacts) => Object.entries(f.routes ?? {}).filter(([, a]) => a.text === 'react');
-const uses = (t: TypeDecl, re: RegExp) => t.fields.filter((f) => re.test(f.init ?? '')).map((f) => f.name);
+
+const uses = (t: TypeDecl, re: RegExp) =>
+  t.fields.filter((f) => re.test(f.initializer ?? '')).map((f) => f.name);
 
 export const reactRouter: RouterAdapter = {
   tech: 'React',
@@ -71,19 +73,25 @@ export const reactRouter: RouterAdapter = {
     return new RouteReader().run(cx);
   },
   opens(c: Call, at: Target, cx: Ctx) {
-    const a = c.args[0];
+    const a = c.argumentList[0];
 
     if (!a) return undefined;
 
     // `throw redirect({ to })`, `navigate('/x')`, `router.push('/x')`, `history.replace('/x')`
     const nav =
       NAVIGATE_CALL.test(c.name) ||
-      (HISTORY_METHOD.test(c.name) && HISTORY_RECEIVER.test(c.recv ?? '')) ||
-      (at.self?.fields.some((f) => f.name === c.name && c.recv === 'this' && NAVIGATE_HOOK.test(f.type)) ??
+      (HISTORY_METHOD.test(c.name) && HISTORY_RECEIVER.test(c.receiver ?? '')) ||
+      (at.self?.fields.some(
+        (f) => f.name === c.name && c.receiver === 'this' && NAVIGATE_HOOK.test(f.type),
+      ) ??
         false);
 
     return nav
-      ? address(a.props?.to?.str ?? a.props?.pathname?.str ?? (a.props ? undefined : a.str), at.file, cx)
+      ? address(
+          a.properties?.to?.string ?? a.properties?.pathname?.string ?? (a.properties ? undefined : a.string),
+          at.file,
+          cx,
+        )
       : undefined;
   },
 };
@@ -94,11 +102,11 @@ class RouteReader {
   private made!: Made[];
   private readonly out: Route[] = [];
   private readonly moves = new Map<string, string>();
-  private ix!: Index;
-  private rs!: Resolver;
+  private index!: Index;
+  private resolver!: Resolver;
 
   run(cx: Ctx): Routing {
-    ({ ix: this.ix, rs: this.rs } = cx);
+    ({ index: this.index, resolver: this.resolver } = cx);
 
     this.findMade();
     this.emitMade();
@@ -117,30 +125,36 @@ class RouteReader {
   private findMade(): void {
     this.made = [];
 
-    for (const f of this.ix.files)
+    for (const f of this.index.files)
       for (const [name, a] of tables(f)) {
-        const p = a.items?.[0]?.props;
+        const p = a.items?.[0]?.properties;
 
-        if (p?.fileRoute) this.made.push({ file: f, name, id: this.ix.str(p.fileRoute.str, f).value, p });
-        else if (p?.getParentRoute) this.made.push({ file: f, name, id: '', p });
+        if (p?.fileRoute)
+          this.made.push({
+            file: f,
+            name,
+            id: this.index.evaluate(p.fileRoute.string, f).value,
+            properties: p,
+          });
+        else if (p?.getParentRoute) this.made.push({ file: f, name, id: '', properties: p });
       }
 
     const nested = new Set(
-      this.ix.files.flatMap((f) =>
+      this.index.files.flatMap((f) =>
         tables(f).flatMap(([, a]) =>
           (a.items ?? []).flatMap((r) =>
-            r.props || !REFERENCE.test(r.text) ? [] : [r.text.replace(SPREAD, '')],
+            r.properties || !REFERENCE.test(r.text) ? [] : [r.text.replace(SPREAD, '')],
           ),
         ),
       ),
     );
 
-    for (const f of this.ix.files)
+    for (const f of this.index.files)
       for (const [name, a] of tables(f))
         if (
           a.items &&
-          !a.items[0]?.props?.fileRoute &&
-          !a.items[0]?.props?.getParentRoute &&
+          !a.items[0]?.properties?.fileRoute &&
+          !a.items[0]?.properties?.getParentRoute &&
           !nested.has(name)
         )
           this.walk(a, f, { app: f.project, path: '', before: [] });
@@ -159,8 +173,9 @@ class RouteReader {
 
     // Une route qui a des enfants n'est qu'un cadre autour d'eux.
     if (
-      m.p.fileRoute
-        ? !m.id.endsWith('/') && this.made.some((x) => x !== m && x.p.fileRoute && x.id.startsWith(file))
+      m.properties.fileRoute
+        ? !m.id.endsWith('/') &&
+          this.made.some((x) => x !== m && x.properties.fileRoute && x.id.startsWith(file))
         : this.made.some((x) => this.parentOf(x) === m)
     )
       return;
@@ -177,7 +192,7 @@ class RouteReader {
       )
       .sort((a, b) => a.id.length - b.id.length);
 
-    const c = m.p.component;
+    const c = m.properties.component;
 
     if (!c) return;
     // Écrit sur place, `component: () => <Page />` ne fait que nommer l'écran.
@@ -186,11 +201,11 @@ class RouteReader {
     if (!view) return;
 
     const before = [...frames, m, ...(twin ? [twin] : [])]
-      .map((x) => this.fn(x.p.beforeLoad, x.file))
+      .map((x) => this.callableOf(x.properties.beforeLoad, x.file))
       .filter((x): x is Target => !!x);
 
     const loaders = [m, ...(twin ? [twin] : [])]
-      .map((x) => this.fn(x.p.loader, x.file))
+      .map((x) => this.callableOf(x.properties.loader, x.file))
       .filter((x): x is Target => !!x);
 
     this.emit(view, { app: m.file.project, path: clean(m.id), before }, loaders);
@@ -199,15 +214,15 @@ class RouteReader {
   private farFile(text: string, file: FileFacts): FileFacts | undefined {
     const m = LAZY_IMPORT.exec(text);
 
-    return m ? this.ix.resolveTsImport(m[2], file.path)?.file : undefined;
+    return m ? this.index.resolveTsImport(m[2], file.path)?.file : undefined;
   }
 
   private pick(f: FileFacts | undefined, name: string): TypeDecl | undefined {
     if (!f) return undefined;
     const real = f.reexports.find((r) => !r.source && r.local === name)?.name ?? name;
-    const t = this.ix.exported(f, name) ?? f.types.find((x) => x.name === real);
+    const t = this.index.exported(f, name) ?? f.types.find((x) => x.name === real);
 
-    return t?.ui ? t : undefined;
+    return t?.markup ? t : undefined;
   }
 
   /** `Page`, `<Guard><Page /></Guard>`, `lazy(() => import('./page'))` : le composant affiché, le plus à l'intérieur. */
@@ -222,9 +237,9 @@ class RouteReader {
     let last: TypeDecl | undefined;
 
     for (const [, name] of text.matchAll(COMPONENT_USE)) {
-      const t = this.ix.resolve(name, file.path);
+      const t = this.index.resolve(name, file.path);
 
-      if (t?.ui) {
+      if (t?.markup) {
         last = t;
         continue;
       }
@@ -237,9 +252,9 @@ class RouteReader {
     return last;
   }
 
-  private fn(a: Arg | undefined, file: FileFacts): Target | undefined {
+  private callableOf(a: Arg | undefined, file: FileFacts): Target | undefined {
     if (!a) return undefined;
-    const t = this.rs.ref(a.text.replace(CALL_ARGUMENTS, ''), { file, fn: file.top });
+    const t = this.resolver.reference(a.text.replace(CALL_ARGUMENTS, ''), { file, callable: file.top });
 
     if (t) return t;
 
@@ -251,7 +266,7 @@ class RouteReader {
     return calls.length
       ? {
           file,
-          fn: {
+          callable: {
             ...file.top,
             name: 'chargement',
             kind: 'function',
@@ -286,12 +301,12 @@ class RouteReader {
   }
 
   private readRoute(r: Arg, file: FileFacts, on: In, depth: number): void {
-    const p = r.props;
+    const p = r.properties;
 
     if (!p) {
       const id = SPREAD_OR_NAME.exec(r.text)?.[1];
       const i = id && file.imports.find((x) => x.local === id);
-      const f = i ? this.ix.resolveTsImport(i.source, file.path)?.file : file;
+      const f = i ? this.index.resolveTsImport(i.source, file.path)?.file : file;
       const t = id && f?.routes?.[i ? i.name : id];
 
       if (t) this.walk(t, f!, on, depth + 1);
@@ -300,7 +315,10 @@ class RouteReader {
     }
 
     const own = p.path
-      ? this.ix.str(p.path.str, file).value.replace(TEMPLATE_HOLE, ':x').replace(QUESTION_MARKS, '')
+      ? this.index
+          .evaluate(p.path.string, file)
+          .value.replace(TEMPLATE_HOLE, ':x')
+          .replace(QUESTION_MARKS, '')
       : '';
 
     const path = own.startsWith('/') ? clean(own) : clean(`${on.path}/${own}`.replace(TRAILING_STAR, '**'));
@@ -316,12 +334,12 @@ class RouteReader {
     }
 
     const load = [
-      this.fn(p.loader, file),
+      this.callableOf(p.loader, file),
       ...(far
         ? ['loader', 'clientLoader'].map((n) => {
-            const x = this.rs.exported(far, n);
+            const x = this.resolver.exported(far, n);
 
-            return x?.fn && { file: x.file, fn: x.fn };
+            return x?.callable && { file: x.file, callable: x.callable };
           })
         : []),
     ].filter((x): x is Target => !!x);
@@ -339,11 +357,11 @@ class RouteReader {
 
   // Une route écrite en code connaît son parent.
   private parentOf(m: Made): Made | undefined {
-    const id = ARROW_TARGET.exec(m.p.getParentRoute?.text ?? '')?.[1];
+    const id = ARROW_TARGET.exec(m.properties.getParentRoute?.text ?? '')?.[1];
 
     if (!id) return undefined;
     const i = m.file.imports.find((x) => x.local === id);
-    const f = i ? this.ix.resolveTsImport(i.source, m.file.path)?.file : m.file;
+    const f = i ? this.index.resolveTsImport(i.source, m.file.path)?.file : m.file;
 
     return this.made.find((x) => x.file === f && x.name === (i ? i.name : id));
   }
@@ -351,7 +369,7 @@ class RouteReader {
   private full(m: Made, d = 0): string {
     const up = d < MAX_ROUTE_DEPTH ? this.parentOf(m) : undefined;
 
-    return `${up ? this.full(up, d + 1) : ''}/${m.p.path ? this.ix.str(m.p.path.str, m.file).value : `_${m.name}`}`;
+    return `${up ? this.full(up, d + 1) : ''}/${m.properties.path ? this.index.evaluate(m.properties.path.string, m.file).value : `_${m.name}`}`;
   }
 }
 
@@ -365,5 +383,5 @@ interface Made {
   file: FileFacts;
   name: string;
   id: string;
-  p: Record<string, Arg>;
+  properties: Record<string, Arg>;
 }

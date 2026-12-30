@@ -11,7 +11,7 @@ import { pname } from './map.ts';
 const EVERYWHERE = { count: 5, share: 0.4 };
 const MAIN_MODULE_SHARE = 0.6;
 /** Un écran dans la carte des écrans : ses bornes, ses textes, ce que prend le signe d'un changement. */
-const SCREEN = { least: 130, most: 270, h: 50, name: 15, path: 12.5, margins: 30, row: 66 };
+const SCREEN = { least: 130, most: 270, height: 50, name: 15, path: 12.5, margins: 30, row: 66 };
 const SIGN_WIDTH = 16;
 const GROUPS_GAP = 34;
 const MOST_DEPTH = 4;
@@ -85,10 +85,10 @@ interface AppPart {
   at: Map<string, Point>;
   zones: Zone[];
   arrows: Arrow[];
-  x0: number;
-  y0: number;
-  w: number;
-  h: number;
+  originX: number;
+  originY: number;
+  width: number;
+  height: number;
   x: number;
   y: number;
 }
@@ -100,9 +100,9 @@ export function appPlan(screens: ScreenView[], aspect: number): Plan {
 interface PlaceGroupsInput {
   groups: Map<string, ScreenView[]>;
   boxed: boolean;
-  g: DGraph;
+  graph: DGraph;
   tied: Set<string>;
-  grids: { id: string; at: [string, number, number][]; w: number; h: number }[];
+  grids: { id: string; at: [string, number, number][]; width: number; height: number }[];
 }
 
 class AppPlanner {
@@ -110,7 +110,7 @@ class AppPlanner {
   private readonly screens: ScreenView[];
   private readonly near: Set<string>;
   private readonly own: Set<string>;
-  private readonly size: Map<string, { w: number; h: number }>;
+  private readonly size: Map<string, { width: number; height: number }>;
   private readonly links: { from: string; to: string; status: Status | undefined }[];
   private readonly group: (s: ScreenView) => string;
   private readonly home: Map<string, string>;
@@ -127,7 +127,7 @@ class AppPlanner {
       this.screens.map((s) => [
         s.key,
         {
-          w: Math.max(
+          width: Math.max(
             SCREEN.least,
             Math.min(
               SCREEN.most,
@@ -135,7 +135,7 @@ class AppPlanner {
                 SCREEN.margins,
             ),
           ),
-          h: 50,
+          height: 50,
         },
       ]),
     );
@@ -170,11 +170,11 @@ class AppPlanner {
     const by = new Map(this.screens.map((s) => [s.key, s]));
 
     for (const p of parts) {
-      const [dx, dy] = [p.x - p.x0, p.y - p.y0];
+      const [dx, dy] = [p.x - p.originX, p.y - p.originY];
 
       for (const z of p.zones) plan.zones.push({ ...z, x: z.x + dx, y: z.y + dy });
       for (const a of p.arrows)
-        plan.arrows.push({ ...a, pts: a.pts.map(([x, y]): Point => [x + dx, y + dy]) });
+        plan.arrows.push({ ...a, points: a.points.map(([x, y]): Point => [x + dx, y + dy]) });
 
       for (const [k, [x, y]] of p.at) {
         const s = by.get(k)!;
@@ -182,7 +182,7 @@ class AppPlanner {
         plan.blocks.push({
           id: k,
           name: s.title,
-          sub: s.path,
+          subtitle: s.path,
           x: x + dx,
           y: y + dy,
           ...this.size.get(k)!,
@@ -224,10 +224,10 @@ class AppPlanner {
 
     g.setGraph({ rankdir: dir, nodesep: 26, ranksep: 70, edgesep: 16 });
     g.setDefaultEdgeLabel(() => ({}));
-    const grids: { id: string; at: [string, number, number][]; w: number; h: number }[] = [];
+    const grids: { id: string; at: [string, number, number][]; width: number; height: number }[] = [];
     const groups = Map.groupBy(list, (s) => this.home.get(s.key)!);
 
-    this.placeGroups({ groups, boxed, g, tied, grids });
+    this.placeGroups({ groups, boxed, graph: g, tied, grids });
 
     for (const l of mine) g.setEdge(l.from, l.to);
     dagre.layout(g);
@@ -237,14 +237,14 @@ class AppPlanner {
 
     const arrows = mine.map((l): Arrow => ({
       id: linkId(l.from, l.to),
-      pts: g.edge(l.from, l.to).points.map((p): Point => [p.x, p.y]),
+      points: g.edge(l.from, l.to).points.map((p): Point => [p.x, p.y]),
       status: l.status,
     }));
 
     return this.bounded(zones, at, arrows);
   }
 
-  private placeGroups({ groups, boxed, g, tied, grids }: PlaceGroupsInput): void {
+  private placeGroups({ groups, boxed, graph: g, tied, grids }: PlaceGroupsInput): void {
     for (const [name, ss] of groups) {
       if (boxed) g.setNode(`z:${name}`, {});
       const free = ss.filter((s) => !tied.has(s.key));
@@ -253,12 +253,12 @@ class AppPlanner {
         if (tied.has(s.key)) {
           const z = this.size.get(s.key)!;
 
-          g.setNode(s.key, { width: z.w, height: z.h });
+          g.setNode(s.key, { width: z.width, height: z.height });
           if (boxed) g.setParent(s.key, `z:${name}`);
         }
 
       if (!free.length) continue;
-      const cw = Math.max(...free.map((s) => this.size.get(s.key)!.w));
+      const cw = Math.max(...free.map((s) => this.size.get(s.key)!.width));
       const cols = Math.max(1, Math.round(Math.sqrt((free.length * SCREEN.row * this.aspect) / (cw + GAP))));
 
       const box = {
@@ -268,12 +268,12 @@ class AppPlanner {
           (i % cols) * (cw + GAP),
           Math.floor(i / cols) * SCREEN.row,
         ]),
-        w: Math.min(cols, free.length) * (cw + GAP) - GAP,
-        h: Math.ceil(free.length / cols) * SCREEN.row - GAP,
+        width: Math.min(cols, free.length) * (cw + GAP) - GAP,
+        height: Math.ceil(free.length / cols) * SCREEN.row - GAP,
       };
 
       grids.push(box);
-      g.setNode(box.id, { width: box.w, height: box.h });
+      g.setNode(box.id, { width: box.width, height: box.height });
       if (boxed) g.setParent(box.id, `z:${name}`);
     }
   }
@@ -282,13 +282,13 @@ class AppPlanner {
     const all = [
       ...zones.flatMap((z) => [
         [z.x, z.y],
-        [z.x + z.w, z.y + z.h],
+        [z.x + z.width, z.y + z.height],
       ]),
       ...[...at].flatMap(([k, [x, y]]) => [
         [x, y],
-        [x + this.size.get(k)!.w, y + SCREEN.h],
+        [x + this.size.get(k)!.width, y + SCREEN.height],
       ]),
-      ...arrows.flatMap((a) => a.pts),
+      ...arrows.flatMap((a) => a.points),
     ];
 
     const [x0, y0] = [0, 1].map((i) => Math.min(...all.map((p) => p[i])));
@@ -297,10 +297,10 @@ class AppPlanner {
       at,
       zones,
       arrows,
-      x0,
-      y0,
-      w: Math.max(...all.map((p) => p[0])) - x0,
-      h: Math.max(...all.map((p) => p[1])) - y0,
+      originX: x0,
+      originY: y0,
+      width: Math.max(...all.map((p) => p[0])) - x0,
+      height: Math.max(...all.map((p) => p[1])) - y0,
       x: 0,
       y: 0,
     };
@@ -318,8 +318,8 @@ class AppPlanner {
           name,
           x,
           y,
-          w: Math.max(...ss.map((s, i) => xs[i] + this.size.get(s.key)!.w)) + PAD - x,
-          h: Math.max(...ys) + SCREEN.h + PAD - y,
+          width: Math.max(...ss.map((s, i) => xs[i] + this.size.get(s.key)!.width)) + PAD - x,
+          height: Math.max(...ys) + SCREEN.height + PAD - y,
         };
       });
 
@@ -330,7 +330,7 @@ class AppPlanner {
     list: ScreenView[],
     tied: Set<string>,
     g: DGraph,
-    grids: { id: string; at: [string, number, number][]; w: number; h: number }[],
+    grids: { id: string; at: [string, number, number][]; width: number; height: number }[],
   ): Map<string, Point> {
     const at = new Map<string, Point>();
 
@@ -339,20 +339,20 @@ class AppPlanner {
         const q = g.node(s.key);
         const z = this.size.get(s.key)!;
 
-        at.set(s.key, [q.x - z.w / 2, q.y - z.h / 2]);
+        at.set(s.key, [q.x - z.width / 2, q.y - z.height / 2]);
       }
 
     for (const b of grids) {
       const q = g.node(b.id);
 
-      for (const [k, x, y] of b.at) at.set(k, [q.x - b.w / 2 + x, q.y - b.h / 2 + y]);
+      for (const [k, x, y] of b.at) at.set(k, [q.x - b.width / 2 + x, q.y - b.height / 2 + y]);
     }
 
     return at;
   }
 
   private fits(p: AppPart): number {
-    return Math.min(this.aspect / p.w, 1 / p.h);
+    return Math.min(this.aspect / p.width, 1 / p.height);
   }
 }
 
@@ -417,21 +417,24 @@ function settle(want: number[], gap: number[]): number[] {
     off.push(sum);
   });
 
-  const runs: { total: number; c: number }[] = [];
+  const runs: { total: number; count: number }[] = [];
 
   want.forEach((w, i) => {
-    runs.push({ total: w - off[i], c: 1 });
+    runs.push({ total: w - off[i], count: 1 });
 
-    while (runs.length > 1 && runs.at(-2)!.total / runs.at(-2)!.c > runs.at(-1)!.total / runs.at(-1)!.c) {
+    while (
+      runs.length > 1 &&
+      runs.at(-2)!.total / runs.at(-2)!.count > runs.at(-1)!.total / runs.at(-1)!.count
+    ) {
       const b = runs.pop()!;
       const a = runs.at(-1)!;
 
       a.total += b.total;
-      a.c += b.c;
+      a.count += b.count;
     }
   });
 
-  return runs.flatMap((r) => Array<number>(r.c).fill(r.total / r.c)).map((v, i) => v + off[i]);
+  return runs.flatMap((r) => Array<number>(r.count).fill(r.total / r.count)).map((v, i) => v + off[i]);
 }
 
 /** Les actions dont la séquence raconte ce bloc. Pour une donnée affichée : celles qui remplissent ses sources. */
@@ -466,24 +469,24 @@ const TOP = 38;
 /** Un bloc, ou la place gardée par une flèche qui traverse la colonne. `l` et `r` : ce qui lui est relié de chaque côté. */
 interface Cell {
   id: string;
-  n?: ScreenNodeView;
-  h: number;
+  node?: ScreenNodeView;
+  height: number;
   y: number;
   part: number;
-  l: Cell[];
-  r: Cell[];
+  lefts: Cell[];
+  rights: Cell[];
 }
 
 /** Un lien lu depuis l'utilisateur : de `a` vers `b`. */
 interface Outward {
-  e: ScreenView['edges'][number];
-  a: string;
-  b: string;
+  edge: ScreenView['edges'][number];
+  from: string;
+  to: string;
 }
 
 /** Le trajet d'une flèche, colonne par colonne. `flip` : elle va vers la gauche. */
 interface Way {
-  e: ScreenView['edges'][number];
+  edge: ScreenView['edges'][number];
   chain: Cell[];
   same: boolean;
   flip: boolean;
@@ -495,44 +498,44 @@ export function screenPlan(s: ScreenView, only?: Lit): Plan {
 }
 
 class ScreenPlanner {
-  private readonly s: ScreenView;
+  private readonly screen: ScreenView;
   private x!: number[];
   private readonly nodes: ScreenNodeView[];
   private readonly by: Map<string, ScreenNodeView>;
   private readonly edges: ScreenEdgeView[];
   // Une action s'éloigne de l'utilisateur, une donnée s'en rapproche : lues depuis lui, toutes vont vers la droite.
-  private readonly outward: { e: ScreenEdgeView; a: string; b: string }[];
-  private readonly next: Map<string, { e: ScreenEdgeView; a: string; b: string }[]>;
+  private readonly outward: { edge: ScreenEdgeView; from: string; to: string }[];
+  private readonly next: Map<string, { edge: ScreenEdgeView; from: string; to: string }[]>;
   private readonly depth = new Map<string, number>();
   private readonly state = new Map<string, number>();
   private readonly order: string[] = [];
   private readonly back = new Set<object>();
   private rows!: number;
-  private cols!: Cell[][];
+  private columns!: Cell[][];
   private readonly cell = new Map<string, Cell>();
   private ways!: Way[];
   private last!: number;
-  private w!: number[];
+  private widths!: number[];
   private colAt!: Map<Cell, number>;
   // Les flèches d'un même côté d'un bloc se répartissent sur sa hauteur.
   private readonly port = new Map<string, number>();
 
   constructor(s: ScreenView, only?: Lit) {
-    this.s = s;
-    this.nodes = this.s.nodes.filter((n) => !only || only.nodes.has(n.id));
+    this.screen = s;
+    this.nodes = this.screen.nodes.filter((n) => !only || only.nodes.has(n.id));
     this.by = new Map(this.nodes.map((n) => [n.id, n]));
 
-    this.edges = this.s.edges.filter(
+    this.edges = this.screen.edges.filter(
       (e) => this.by.has(e.from) && this.by.has(e.to) && e.from !== e.to && (!only || only.edges.has(e.id)),
     );
 
-    this.outward = this.edges.map((e) => ({
-      e,
-      a: e.kind === 'action' ? e.from : e.to,
-      b: e.kind === 'action' ? e.to : e.from,
+    this.outward = this.edges.map((edge) => ({
+      edge,
+      from: edge.kind === 'action' ? edge.from : edge.to,
+      to: edge.kind === 'action' ? edge.to : edge.from,
     }));
 
-    this.next = Map.groupBy(this.outward, (o) => o.a);
+    this.next = Map.groupBy(this.outward, (o) => o.from);
   }
 
   run(): Plan {
@@ -545,29 +548,29 @@ class ScreenPlanner {
         .map((n) => Math.min(MOST_DEPTH, this.depth.get(n.id) ?? 1)),
     );
 
-    this.cols = Array.from({ length: this.rows + OUTER_COLUMNS }, () => []);
+    this.columns = Array.from({ length: this.rows + OUTER_COLUMNS }, () => []);
 
     this.fillColumns();
     this.ways = this.outward.map(this.thread);
 
     this.settleFirst();
-    this.last = this.cols.length - 1;
+    this.last = this.columns.length - 1;
 
     this.settleRows();
 
-    this.w = this.cols.map((col, i) => this.widthOf(col, i));
+    this.widths = this.columns.map((col, i) => this.widthOf(col, i));
 
     this.measure();
-    const flat = this.cols.flat();
+    const flat = this.columns.flat();
 
     const [hi, lo] = this.limits(flat);
 
-    this.colAt = new Map(this.cols.flatMap((col, i) => col.map((c) => [c, i] as const)));
+    this.colAt = new Map(this.columns.flatMap((col, i) => col.map((c) => [c, i] as const)));
 
     this.spreadPorts();
     const arrows = this.ways.map(this.arrowOf);
 
-    const blocks = flat.filter((c) => c.n).map(this.blockOf);
+    const blocks = flat.filter((c) => c.node).map(this.blockOf);
 
     return { blocks, arrows, zones: this.zones(hi, lo), titles: [] };
   }
@@ -579,13 +582,13 @@ class ScreenPlanner {
       Math.max(
         i === 0 ? COLUMN.firstLeast : COLUMN.least,
         ...col
-          .filter((c) => c.n)
+          .filter((c) => c.node)
           .map(
             (c) =>
               Math.max(
-                wide(this.label(c.n!), SCREEN.name) + (c.n!.status ? SIGN_WIDTH : 0),
-                wide(under(c.n!) ?? '', SCREEN.path),
-                ...(notesOf(c.n!) ?? []).map((q) => wide(q.text, NOTE_TEXT.size) + NOTE_TEXT.margins),
+                wide(this.label(c.node!), SCREEN.name) + (c.node!.status ? SIGN_WIDTH : 0),
+                wide(under(c.node!) ?? '', SCREEN.path),
+                ...(notesOf(c.node!) ?? []).map((q) => wide(q.text, NOTE_TEXT.size) + NOTE_TEXT.margins),
               ) + SCREEN.margins,
           ),
       ),
@@ -594,12 +597,12 @@ class ScreenPlanner {
 
   /** Haut et bas du cadre de l'écran, autour de ses blocs. */
   private limits(flat: Cell[]): [number, number] {
-    const top = Math.min(...flat.map((c) => c.y - c.h / 2));
-    const low = Math.max(...flat.map((c) => c.y + c.h / 2));
-    const inner = this.cols.slice(1, this.rows + 1).flat();
+    const top = Math.min(...flat.map((c) => c.y - c.height / 2));
+    const low = Math.max(...flat.map((c) => c.y + c.height / 2));
+    const inner = this.columns.slice(1, this.rows + 1).flat();
 
     const mid = inner.length
-      ? [Math.min(...inner.map((c) => c.y - c.h / 2)), Math.max(...inner.map((c) => c.y + c.h / 2))]
+      ? [Math.min(...inner.map((c) => c.y - c.height / 2)), Math.max(...inner.map((c) => c.y + c.height / 2))]
       : [top, low];
 
     const hi = Math.min(mid[0] - FRAME.above, (mid[0] + mid[1]) / 2 - FRAME.leastHalf);
@@ -623,29 +626,29 @@ class ScreenPlanner {
     return [
       ...groups,
       {
-        name: this.s.title,
+        name: this.screen.title,
         hex: true,
         x: this.x[1] - FRAME.side,
         y: hi,
-        w: this.x[this.rows] + this.w[this.rows] + FRAME.side - (this.x[1] - FRAME.side),
-        h: lo - hi,
+        width: this.x[this.rows] + this.widths[this.rows] + FRAME.side - (this.x[1] - FRAME.side),
+        height: lo - hi,
       },
     ];
   }
 
   private readonly blockOf = (c: Cell): Block => {
     const i = this.colAt.get(c)!;
-    const n = c.n!;
+    const n = c.node!;
 
     return {
       id: n.id,
       name: this.label(n),
-      sub: under(n),
+      subtitle: under(n),
       title: titleOf(n),
       x: this.x[i],
-      y: c.y - c.h / 2,
-      w: this.w[i],
-      h: c.h,
+      y: c.y - c.height / 2,
+      width: this.widths[i],
+      height: c.height,
       round: n.side === 'agit',
       outside: n.side === 'externe' || n.side === 'écran',
       status: n.status,
@@ -653,13 +656,13 @@ class ScreenPlanner {
     };
   };
 
-  private readonly arrowOf = ({ e, chain, same, flip }: Way): Arrow => {
+  private readonly arrowOf = ({ edge: e, chain, same, flip }: Way): Arrow => {
     const [ya, yb] = [this.port.get(`${e.id}|0`)!, this.port.get(`${e.id}|1`)!];
     const ca = this.colAt.get(chain[0])!;
     let pts: Point[];
 
     if (same) {
-      const rx = this.x[ca] + this.w[ca];
+      const rx = this.x[ca] + this.widths[ca];
 
       pts = [
         [rx, ya],
@@ -667,13 +670,13 @@ class ScreenPlanner {
       ];
     } else
       pts = [
-        [this.x[ca] + this.w[ca], ya],
+        [this.x[ca] + this.widths[ca], ya],
         ...chain.slice(1, -1).flatMap((c): Point[] => {
           const i = this.colAt.get(c)!;
 
           return [
             [this.x[i], c.y],
-            [this.x[i] + this.w[i], c.y],
+            [this.x[i] + this.widths[i], c.y],
           ];
         }),
         [this.x[this.colAt.get(chain.at(-1)!)!], yb],
@@ -681,11 +684,11 @@ class ScreenPlanner {
     // `flip` et le sens de lecture : la pointe va toujours du côté de `to`.
     if ((e.kind === 'donnée') !== flip) pts.reverse();
 
-    return { id: e.id, pts, dashed: e.kind === 'donnée', flat: true, status: e.status };
+    return { id: e.id, points: pts, dashed: e.kind === 'donnée', flat: true, status: e.status };
   };
 
   // Une flèche qui saute une colonne y garde une place, pour ne passer derrière aucun bloc.
-  private readonly thread = ({ e, a, b }: Outward): Way => {
+  private readonly thread = ({ edge: e, from: a, to: b }: Outward): Way => {
     let [p, q] = [this.cell.get(a)!, this.cell.get(b)!];
     const [ca, cb] = [this.colOf(this.by.get(a)!), this.colOf(this.by.get(b)!)];
     const flip = ca > cb;
@@ -696,7 +699,7 @@ class ScreenPlanner {
     for (let c = Math.min(ca, cb) + 1; c < Math.max(ca, cb); c++) {
       const d: Cell = {
         id: `${e.id}@${c}`,
-        h: 6,
+        height: 6,
         y: 0,
         part:
           c === this.rows + 1
@@ -704,22 +707,22 @@ class ScreenPlanner {
               ? -1
               : 1
             : 0,
-        l: [],
-        r: [],
+        lefts: [],
+        rights: [],
       };
 
-      this.cols[c].push(d);
+      this.columns[c].push(d);
       chain.push(d);
     }
 
     chain.push(q);
     if (ca !== cb)
       chain.slice(1).forEach((c, i) => {
-        chain[i].r.push(c);
-        c.l.push(chain[i]);
+        chain[i].rights.push(c);
+        c.lefts.push(chain[i]);
       });
 
-    return { e, chain, same: ca === cb, flip };
+    return { edge: e, chain, same: ca === cb, flip };
   };
 
   private rank(): void {
@@ -730,11 +733,11 @@ class ScreenPlanner {
 
     for (const id of this.order)
       for (const o of this.next.get(id) ?? [])
-        if (!this.back.has(o) && this.by.get(o.b)!.side === 'dedans')
+        if (!this.back.has(o) && this.by.get(o.to)!.side === 'dedans')
           this.depth.set(
-            o.b,
+            o.to,
             Math.max(
-              this.depth.get(o.b) ?? 1,
+              this.depth.get(o.to) ?? 1,
               this.by.get(id)!.side === 'dedans' ? (this.depth.get(id) ?? 1) + 1 : 1,
             ),
           );
@@ -744,26 +747,26 @@ class ScreenPlanner {
     for (const n of this.nodes) {
       const c: Cell = {
         id: n.id,
-        n,
-        h: (n.side === 'écran' ? BLOCK_H.screen : BLOCK_H.other) + (notesOf(n)?.length ?? 0) * NOTE,
+        node: n,
+        height: (n.side === 'écran' ? BLOCK_H.screen : BLOCK_H.other) + (notesOf(n)?.length ?? 0) * NOTE,
         y: 0,
         part: this.partOf(n),
-        l: [],
-        r: [],
+        lefts: [],
+        rights: [],
       };
 
       this.cell.set(n.id, c);
-      this.cols[this.colOf(n)].push(c);
+      this.columns[this.colOf(n)].push(c);
     }
   }
 
   private settleFirst(): void {
-    this.cols[0].sort((a, b) => a.part - b.part);
+    this.columns[0].sort((a, b) => a.part - b.part);
 
     let y0 = 0;
 
-    this.cols[0].forEach((c, i) => {
-      y0 += i ? this.gaps(this.cols[0])[i] : 0;
+    this.columns[0].forEach((c, i) => {
+      y0 += i ? this.gaps(this.columns[0])[i] : 0;
       c.y = y0;
     });
   }
@@ -773,16 +776,20 @@ class ScreenPlanner {
       const right = turn % 2 === 0;
 
       for (let i = 1; i <= this.last; i++) {
-        const col = this.cols[right ? i : this.last - i + 1];
+        const col = this.columns[right ? i : this.last - i + 1];
 
         if (!col.length) continue;
-        const want = new Map(col.map((c) => [c, this.mean(right || !c.r.length ? c.l : c.r, c)]));
+
+        const want = new Map(
+          col.map((c) => [c, this.mean(right || !c.rights.length ? c.lefts : c.rights, c)]),
+        );
 
         if (turn < SORTING_TURNS) {
           col.sort(
             (a, b) =>
-              (col === this.cols[this.last] || col === this.cols[this.rows + 1] ? a.part - b.part : 0) ||
-              want.get(a)! - want.get(b)!,
+              (col === this.columns[this.last] || col === this.columns[this.rows + 1]
+                ? a.part - b.part
+                : 0) || want.get(a)! - want.get(b)!,
           );
 
           this.put(
@@ -792,7 +799,7 @@ class ScreenPlanner {
         } else
           this.put(
             col,
-            col.map((c) => this.mean([...c.l, ...c.r], c)),
+            col.map((c) => this.mean([...c.lefts, ...c.rights], c)),
           );
       }
     }
@@ -801,11 +808,11 @@ class ScreenPlanner {
   private measure(): void {
     this.x = [];
 
-    this.cols.forEach((_, i) =>
+    this.columns.forEach((_, i) =>
       this.x.push(
         i
           ? this.x[i - 1] +
-              this.w[i - 1] +
+              this.widths[i - 1] +
               (i === 1 || i === this.rows + 1
                 ? COLUMN_GAP.frame
                 : i === this.last
@@ -817,24 +824,24 @@ class ScreenPlanner {
   }
 
   private spreadPorts(): void {
-    const ends = this.ways.flatMap((q) =>
-      q.same
+    const ends = this.ways.flatMap((way) =>
+      way.same
         ? [
-            { c: q.chain[0], side: 'r', to: q.chain[1], q, i: 0 },
-            { c: q.chain[1], side: 'r', to: q.chain[0], q, i: 1 },
+            { cell: way.chain[0], side: 'r', to: way.chain[1], q: way, end: 0 },
+            { cell: way.chain[1], side: 'r', to: way.chain[0], q: way, end: 1 },
           ]
         : [
-            { c: q.chain[0], side: 'r', to: q.chain[1], q, i: 0 },
-            { c: q.chain.at(-1)!, side: 'l', to: q.chain.at(-2)!, q, i: 1 },
+            { cell: way.chain[0], side: 'r', to: way.chain[1], q: way, end: 0 },
+            { cell: way.chain.at(-1)!, side: 'l', to: way.chain.at(-2)!, q: way, end: 1 },
           ],
     );
 
-    for (const group of Map.groupBy(ends, (p) => `${p.side}${p.c.id}`).values()) {
+    for (const group of Map.groupBy(ends, (p) => `${p.side}${p.cell.id}`).values()) {
       group.sort((a, b) => a.to.y - b.to.y);
-      const step = Math.min(PORT.most, (group[0].c.h - PORT.margins) / group.length);
+      const step = Math.min(PORT.most, (group[0].cell.height - PORT.margins) / group.length);
 
       group.forEach((p, i) =>
-        this.port.set(`${p.q.e.id}|${p.i}`, p.c.y + (i - (group.length - 1) / 2) * step),
+        this.port.set(`${p.q.edge.id}|${p.end}`, p.cell.y + (i - (group.length - 1) / 2) * step),
       );
     }
   }
@@ -843,8 +850,8 @@ class ScreenPlanner {
     this.state.set(id, 1);
 
     for (const o of this.next.get(id) ?? []) {
-      if (this.state.get(o.b) === 1) this.back.add(o);
-      else if (!this.state.has(o.b)) this.visit(o.b);
+      if (this.state.get(o.to) === 1) this.back.add(o);
+      else if (!this.state.has(o.to)) this.visit(o.to);
     }
 
     this.state.set(id, 2);
@@ -872,8 +879,8 @@ class ScreenPlanner {
   private gaps(col: Cell[]): number[] {
     return col.map((c, i) =>
       i
-        ? (col[i - 1].h + c.h) / 2 +
-          (col[i - 1].n && c.n ? ROW_GAP.blocks : ROW_GAP.passing) +
+        ? (col[i - 1].height + c.height) / 2 +
+          (col[i - 1].node && c.node ? ROW_GAP.blocks : ROW_GAP.passing) +
           (col[i - 1].part !== c.part ? BOX * 2 + TOP + ROW_GAP.parts : 0)
         : 0,
     );
@@ -890,18 +897,18 @@ class ScreenPlanner {
   }
 
   private groupZone(c: number, part: number, name: string): Zone[] {
-    const own = this.cols[c].filter((q) => q.n && q.part === part);
+    const own = this.columns[c].filter((q) => q.node && q.part === part);
 
     if (!own.length) return [];
-    const y = Math.min(...own.map((q) => q.y - q.h / 2)) - TOP;
+    const y = Math.min(...own.map((q) => q.y - q.height / 2)) - TOP;
 
     return [
       {
         name,
         x: this.x[c] - BOX,
         y,
-        w: this.w[c] + BOX * 2,
-        h: Math.max(...own.map((q) => q.y + q.h / 2)) + BOX - y,
+        width: this.widths[c] + BOX * 2,
+        height: Math.max(...own.map((q) => q.y + q.height / 2)) + BOX - y,
       },
     ];
   }

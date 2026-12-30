@@ -509,7 +509,7 @@ function List() {
       {all.length ? (
         <ul class="remarques">
           {all.map((r) => (
-            <RemarkRow key={r.id} r={r} all={all} />
+            <RemarkRow key={r.id} remark={r} all={all} />
           ))}
         </ul>
       ) : (
@@ -538,7 +538,7 @@ function Published({ urls }: { urls: string[] }) {
   );
 }
 
-function RemarkRow({ r, all }: { r: Remark; all: Remark[] }) {
+function RemarkRow({ remark: r, all }: { remark: Remark; all: Remark[] }) {
   return (
     <li>
       <Aimed of={r.elements} />

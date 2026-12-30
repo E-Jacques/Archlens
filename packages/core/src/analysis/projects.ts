@@ -77,7 +77,7 @@ export interface DeclaredRef {
   file: string;
 }
 export interface TsPaths {
-  dir: string;
+  folder: string;
   base: string;
   paths: Record<string, string[]>;
 }
@@ -143,9 +143,9 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
 }
 
 interface ResolveMavenRefsInput {
-  sub: (s?: string) => string;
+  substitute: (s?: string) => string;
   parentXml: string;
-  dir: string;
+  folder: string;
   file: string;
   xml: string;
 }
@@ -261,11 +261,17 @@ class WorkspaceDetector {
       this.joinMember(dir, joinId(dir, m.trim().replace(POM_SUFFIX, '')), 'maven <modules>', file);
 
     this.later.push(() => {
-      this.resolveMavenRefs({ sub, parentXml, dir, file, xml });
+      this.resolveMavenRefs({ substitute: sub, parentXml, folder: dir, file, xml });
     });
   }
 
-  private resolveMavenRefs({ sub, parentXml, dir, file, xml }: ResolveMavenRefsInput): void {
+  private resolveMavenRefs({
+    substitute: sub,
+    parentXml,
+    folder: dir,
+    file,
+    xml,
+  }: ResolveMavenRefsInput): void {
     const lookup = (x: string) => {
       const a = sub(tagOf(x, 'artifactId'));
       const g = sub(tagOf(x, 'groupId'));
@@ -273,13 +279,13 @@ class WorkspaceDetector {
       return this.maven.get(`${g}:${a}`);
     };
 
-    if (parentXml) this.ref(dir, lookup(parentXml), 'maven', 'parent', file);
+    if (parentXml) this.addReference(dir, lookup(parentXml), 'maven', 'parent', file);
     const mgmt = blocks(xml, 'dependencyManagement').join('');
 
     for (const d of blocks(mgmt, 'dependency'))
-      if (tagOf(d, 'scope') === 'import') this.ref(dir, lookup(d), 'maven', 'bom', file);
+      if (tagOf(d, 'scope') === 'import') this.addReference(dir, lookup(d), 'maven', 'bom', file);
     for (const d of blocks(xml.replace(POM_MANAGEMENT_SECTION, ''), 'dependency'))
-      this.ref(
+      this.addReference(
         dir,
         lookup(d.replace(POM_EXCLUSIONS, '')),
         'maven',
@@ -368,9 +374,15 @@ class WorkspaceDetector {
         );
 
         for (const m of src.matchAll(GRADLE_PROJECT_DEPENDENCY))
-          this.ref(dir, map.get(m[2]), 'gradle', m[1], file);
+          this.addReference(dir, map.get(m[2]), 'gradle', m[1], file);
         for (const m of src.matchAll(GRADLE_ACCESSOR_DEPENDENCY))
-          this.ref(dir, accessor.get(m[2].replace(GRADLE_ACCESSOR_SUFFIX, '')), 'gradle', m[1], file);
+          this.addReference(
+            dir,
+            accessor.get(m[2].replace(GRADLE_ACCESSOR_SUFFIX, '')),
+            'gradle',
+            m[1],
+            file,
+          );
       });
     });
   }
@@ -413,7 +425,7 @@ class WorkspaceDetector {
               const d = inherited ? wsDeps[n] : v;
               const to = d?.path ? joinId(inherited ? wsDir : dir, d.path) : byName.get(d?.package ?? n);
 
-              this.ref(dir, to, 'cargo', scope, file);
+              this.addReference(dir, to, 'cargo', scope, file);
             }
       });
     });
@@ -482,7 +494,8 @@ class WorkspaceDetector {
         ['peerDependencies', 'peer'],
         ['optionalDependencies', 'optional'],
       ])
-        for (const n of Object.keys(j[k] ?? {})) this.ref(dir, this.npmNames.get(n), 'npm', scope, file);
+        for (const n of Object.keys(j[k] ?? {}))
+          this.addReference(dir, this.npmNames.get(n), 'npm', scope, file);
     });
   }
 
@@ -538,7 +551,7 @@ class WorkspaceDetector {
       const j = JSON.parse(stripJsonc(src));
       const o = j.compilerOptions ?? {};
 
-      if (o.paths) this.tsPaths.push({ dir, base: joinId(dir, o.baseUrl ?? '.'), paths: o.paths });
+      if (o.paths) this.tsPaths.push({ folder: dir, base: joinId(dir, o.baseUrl ?? '.'), paths: o.paths });
 
       this.later.push(() => {
         for (const r of j.references ?? []) {
@@ -548,7 +561,7 @@ class WorkspaceDetector {
             .sort((a, b) => depth(b.id) - depth(a.id))
             .find((p) => p.id === '.' || dir === p.id || dir.startsWith(p.id + '/'));
 
-          if (from) this.ref(from.id, target, 'tsconfig', 'references', file);
+          if (from) this.addReference(from.id, target, 'tsconfig', 'references', file);
         }
       });
     });
@@ -657,7 +670,7 @@ class WorkspaceDetector {
     return p;
   }
 
-  private ref(from: string, to: string | undefined, via: string, scope: string, file: string): void {
+  private addReference(from: string, to: string | undefined, via: string, scope: string, file: string): void {
     if (to && to !== from && this.byId.has(to)) this.declared.push({ from, to, via, scope, file });
   }
 
@@ -721,7 +734,7 @@ class WorkspaceDetector {
 
         for (const [n, id] of this.nxNames)
           if ((n === d || (d.includes('*') && re.test(n))) && !excluded.has(n))
-            this.ref(dir, id, 'nx', 'implicitDependencies', file);
+            this.addReference(dir, id, 'nx', 'implicitDependencies', file);
       }
     });
   }

@@ -130,7 +130,7 @@ const whyQuiet = (path: string) =>
             : undefined;
 
 const callName = (c: Fn['calls'][number]) => {
-  const recv = c.recv?.replace(SELF_PREFIX, '');
+  const recv = c.receiver?.replace(SELF_PREFIX, '');
 
   return c.isNew
     ? `new ${c.name}`
@@ -164,9 +164,9 @@ const same = (a: Fn, b: Fn) => a.code === b.code && marks(a) === marks(b);
 const label = (m: Fn) => (m.kind === 'constructor' ? `new ${msig(m)}` : msig(m));
 
 /** Compare des fonctions par signature, puis rapproche par nom celles dont seule la signature a bougé. */
-function functions(a: Fn[], b: Fn[]): { a?: Fn; b?: Fn }[] {
+function functions(a: Fn[], b: Fn[]): { after?: Fn; before?: Fn }[] {
   const old = [...a];
-  const out: { a?: Fn; b?: Fn }[] = [];
+  const out: { after?: Fn; before?: Fn }[] = [];
   const rest: Fn[] = [];
 
   const take = (ok: (x: Fn) => boolean) => {
@@ -179,16 +179,16 @@ function functions(a: Fn[], b: Fn[]): { a?: Fn; b?: Fn }[] {
     const o = take((x) => msig(x) === msig(m) && x.kind === m.kind);
 
     if (o) {
-      if (!same(o, m)) out.push({ a: o, b: m });
+      if (!same(o, m)) out.push({ after: o, before: m });
     } else rest.push(m);
   }
 
-  for (const m of rest) out.push({ a: take((x) => x.name === m.name && x.kind === m.kind), b: m });
+  for (const m of rest) out.push({ after: take((x) => x.name === m.name && x.kind === m.kind), before: m });
 
-  return [...out, ...old.map((o) => ({ a: o }))];
+  return [...out, ...old.map((o) => ({ after: o }))];
 }
 
-function fnPart({ a, b }: { a?: Fn; b?: Fn }): Part {
+function fnPart({ after: a, before: b }: { after?: Fn; before?: Fn }): Part {
   if (!a || !b) return { status: a ? 'retiré' : 'ajouté', text: label((b ?? a)!) };
 
   return {
@@ -273,7 +273,7 @@ function compareFields(a: TypeDecl, b: TypeDecl, fields: Part[]): void {
     if (!o) fields.push({ status: 'ajouté', text: show(f) });
     else if (o.type !== f.type)
       fields.push({ status: 'modifié', text: show(f), notes: [`était ${show(o)}`] });
-    else if (o.init !== f.init)
+    else if (o.initializer !== f.initializer)
       fields.push({ status: 'modifié', text: show(f), notes: ['valeur initiale différente'] });
   }
 
@@ -292,7 +292,7 @@ function classNode(t: TypeDecl, status?: Status, p?: TypeParts): ClassNode {
   return {
     id: t.id,
     name: t.name,
-    kind: t.ui ? 'composant' : t.kind,
+    kind: t.markup ? 'composant' : t.kind,
     role: roleOf(t)?.role,
     abstract: t.isAbstract || undefined,
     status,
@@ -321,16 +321,16 @@ export function delta(r: Review): Delta {
 }
 
 class DeltaBuilder {
-  private readonly r: Review;
-  private bt!: Map<string, TypeDecl>;
+  private readonly review: Review;
+  private baseTypes!: Map<string, TypeDecl>;
   private edges!: { from: string; to: string; kind: string; status: 'ajouté' | 'retiré' }[];
   private classes!: { nodes: ClassNode[]; relations: Relation[] };
   private head!: Snapshot;
   private base!: Snapshot;
   private readonly touches: Touch[] = [];
   private readonly quiet: Delta['quiet'] = [];
-  private bf!: Map<string, FileFacts>;
-  private hf!: Map<string, FileFacts>;
+  private baseFiles!: Map<string, FileFacts>;
+  private headFiles!: Map<string, FileFacts>;
   // ---- Types : les ajouts, retraits et déplacements viennent de la revue ; les autres se comparent ici, corps compris.
   private readonly moved = new Map<string, string>();
   private readonly known = new Set<string>();
@@ -343,17 +343,19 @@ class DeltaBuilder {
   private readonly links = new Map<string, TouchedLink>();
 
   constructor(r: Review) {
-    this.r = r;
+    this.review = r;
   }
 
   run(): Delta {
-    ({ head: this.head, base: this.base } = this.r);
+    ({ head: this.head, base: this.base } = this.review);
 
-    [this.bf, this.hf] = [this.base, this.head].map((s) => new Map(s.files.map((f) => [f.path, f])));
+    [this.baseFiles, this.headFiles] = [this.base, this.head].map(
+      (s) => new Map(s.files.map((f) => [f.path, f])),
+    );
 
     this.readTypes();
 
-    this.files = this.r.files.filter((c) => {
+    this.files = this.review.files.filter((c) => {
       const why = whyQuiet(c.path);
 
       if (why) this.quiet.push({ path: c.path, why });
@@ -384,14 +386,14 @@ class DeltaBuilder {
 
   private touchedModules(): TouchedModule[] {
     // ---- Modules : ceux qui portent un élément touché, et les bouts de liens qui changent
-    const added = new Set(this.r.modules.added.map((p) => p.id));
+    const added = new Set(this.review.modules.added.map((p) => p.id));
 
-    const removed = new Set(this.r.modules.removed.map((p) => p.id));
+    const removed = new Set(this.review.modules.removed.map((p) => p.id));
 
     const touched = new Set([
       ...this.touches.map((t) => t.project),
-      ...this.r.modules.added.filter((p) => p.files).map((p) => p.id),
-      ...this.r.modules.removed.filter((p) => p.files).map((p) => p.id),
+      ...this.review.modules.added.filter((p) => p.files).map((p) => p.id),
+      ...this.review.modules.removed.filter((p) => p.files).map((p) => p.id),
     ]);
 
     const all = new Set([...touched, ...[...this.links.values()].flatMap((l) => [l.from, l.to])]);
@@ -416,7 +418,7 @@ class DeltaBuilder {
     `${this.now(e.from)}\n${this.now(e.to)}\n${e.kind}`;
 
   private readTypes(): void {
-    for (const c of this.r.types) {
+    for (const c of this.review.types) {
       if (c.status === 'ajouté') this.type(c.type, 'ajouté');
       else if (c.status === 'supprimé') this.type(c.type, 'retiré');
       else {
@@ -425,10 +427,10 @@ class DeltaBuilder {
       }
     }
 
-    this.bt = new Map(this.base.types.map((t) => [t.id, t]));
+    this.baseTypes = new Map(this.base.types.map((t) => [t.id, t]));
 
     for (const t of this.head.types) {
-      const o = this.bt.get(t.id);
+      const o = this.baseTypes.get(t.id);
 
       if (o && !this.known.has(t.id)) {
         const parts = typeParts(o, t);
@@ -452,17 +454,17 @@ class DeltaBuilder {
     }
 
     const before = this.touches.length + this.lost.length + this.fresh.length;
-    const [a, b] = [this.bf.get(c.from ?? c.path), this.hf.get(c.path)];
+    const [a, b] = [this.baseFiles.get(c.from ?? c.path), this.headFiles.get(c.path)];
 
     for (const p of functions(a?.functions ?? [], b?.functions ?? [])) {
-      if (p.a && p.b) {
+      if (p.after && p.before) {
         const part = fnPart(p);
 
-        this.put(c.path, this.head, p.b, kindOf(p.b, c.path), 'modifié', [
+        this.put(c.path, this.head, p.before, kindOf(p.before, c.path), 'modifié', [
           { ...part, notes: part.notes?.length ? part.notes : undefined },
         ]);
-      } else if (p.a) this.lost.push({ fn: p.a, path: a!.path });
-      else this.fresh.push({ fn: p.b!, path: b!.path });
+      } else if (p.after) this.lost.push({ callable: p.after, path: a!.path });
+      else this.fresh.push({ callable: p.before!, path: b!.path });
     }
 
     this.readStatics(a, b, c);
@@ -545,11 +547,11 @@ class DeltaBuilder {
 
   private matchMoved(): void {
     // Une fonction de même nom et de même code, ailleurs : elle a déménagé.
-    for (const { fn, path } of this.fresh) {
+    for (const { callable: fn, path } of this.fresh) {
       const i = this.lost.findIndex(
         (l) =>
-          l.fn.name === fn.name &&
-          (l.fn.code === fn.code || msig(l.fn) === msig(fn)) &&
+          l.callable.name === fn.name &&
+          (l.callable.code === fn.code || msig(l.callable) === msig(fn)) &&
           fn.name !== 'default',
       );
 
@@ -566,16 +568,17 @@ class DeltaBuilder {
         fn,
         kindOf(fn, path),
         'modifié',
-        old.fn.code === fn.code ? [] : [fnPart({ a: old.fn, b: fn })],
+        old.callable.code === fn.code ? [] : [fnPart({ after: old.callable, before: fn })],
         old.path,
       );
     }
 
-    for (const { fn, path } of this.lost) this.put(path, this.base, fn, kindOf(fn, path), 'retiré', []);
+    for (const { callable: fn, path } of this.lost)
+      this.put(path, this.base, fn, kindOf(fn, path), 'retiré', []);
   }
 
   private readInterfaces(): void {
-    for (const i of this.r.interfaces) {
+    for (const i of this.review.interfaces) {
       const p = i.point;
       const gone = i.status === 'supprimée';
 
@@ -610,20 +613,20 @@ class DeltaBuilder {
   }
 
   private readLinks(): void {
-    for (const x of this.r.refs.added)
+    for (const x of this.review.refs.added)
       this.link(x.from, x.to, 'ajouté', 'code', x.uses ? 'utilise' : 'déclare');
 
-    for (const x of this.r.refs.removed)
+    for (const x of this.review.refs.removed)
       this.link(x.from, x.to, 'retiré', 'code', x.uses ? 'utilisait' : 'déclarait');
 
     const cut = new Set(
-      this.r.interfaces.filter((i) => i.status === 'supprimée' && i.breaking).map((i) => i.point.key),
+      this.review.interfaces.filter((i) => i.status === 'supprimée' && i.breaking).map((i) => i.point.key),
     );
 
-    for (const l of this.r.links.added)
+    for (const l of this.review.links.added)
       if (l.kind !== 'library') this.link(l.from, l.to, 'ajouté', l.kind, l.label);
 
-    for (const l of this.r.links.removed)
+    for (const l of this.review.links.removed)
       if (l.kind !== 'library')
         this.link(
           l.from,
@@ -633,7 +636,7 @@ class DeltaBuilder {
           l.label,
           cut.has(l.target ?? '') ||
             (l.kind === 'message' &&
-              this.r.interfaces.some(
+              this.review.interfaces.some(
                 (i) =>
                   i.breaking &&
                   i.status === 'supprimée' &&
@@ -644,7 +647,7 @@ class DeltaBuilder {
         );
 
     const contracts = new Set(
-      this.r.interfaces.filter((i) => i.status === 'contrat modifié').map((i) => i.point.key),
+      this.review.interfaces.filter((i) => i.status === 'contrat modifié').map((i) => i.point.key),
     );
 
     for (const l of this.head.links)
@@ -693,7 +696,7 @@ class DeltaBuilder {
       });
 
       for (const id of [from, to]) {
-        const t = ht.get(id) ?? this.bt.get(id);
+        const t = ht.get(id) ?? this.baseTypes.get(id);
 
         if (t && !this.nodes.has(id)) this.nodes.set(id, classNode(t));
       }
@@ -754,7 +757,7 @@ class DeltaBuilder {
     this.touches.push({
       id: t.id,
       name: t.name,
-      kind: t.ui ? 'composant' : t.kind,
+      kind: t.markup ? 'composant' : t.kind,
       role: roleOf(t)?.role,
       status,
       project: t.project,
@@ -853,6 +856,6 @@ class DeltaBuilder {
 }
 
 interface Bit {
-  fn: Fn;
+  callable: Fn;
   path: string;
 }

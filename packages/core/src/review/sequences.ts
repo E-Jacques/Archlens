@@ -82,8 +82,8 @@ export function sequenceViews(
 }
 
 interface ComparedLanesInput {
-  b: Sequence;
-  a: Sequence;
+  before: Sequence;
+  after: Sequence;
   known: Set<string>;
   hot: Set<string>;
   here: Set<string>;
@@ -292,7 +292,7 @@ class SequenceComparer {
           id: this.id++,
           frame: f.frame,
           status,
-          parts: parts.map(({ p, taken }) => ({
+          parts: parts.map(({ part: p, taken }) => ({
             id: this.id++,
             label: p.label,
             status,
@@ -406,7 +406,7 @@ class SequenceComparer {
     const known = new Set(b.lanes.map((l) => l.id));
     const here = new Set(a.lanes.map((l) => l.id));
 
-    const lanes = this.comparedLanes({ b, a, known, hot, here });
+    const lanes = this.comparedLanes({ before: b, after: a, known, hot, here });
 
     const touched = (n: StepNode): boolean =>
       !!n.status ||
@@ -463,7 +463,7 @@ class SequenceComparer {
     return hot;
   }
 
-  private comparedLanes({ b, a, known, hot, here }: ComparedLanesInput): LaneView[] {
+  private comparedLanes({ before: b, after: a, known, hot, here }: ComparedLanesInput): LaneView[] {
     const lanes = [...b.lanes, ...a.lanes.filter((l) => !known.has(l.id))].map((l): LaneView => {
       const real = l.kind === 'classe' || l.kind === 'fichier';
 
@@ -525,17 +525,17 @@ class SequenceComparer {
 function shareOut(
   f: SeqFrame,
   rest: SeqNode[],
-): { p: { label: string; body: SeqNode[] }; taken: SeqNode[] }[] {
+): { part: { label: string; body: SeqNode[] }; taken: SeqNode[] }[] {
   // Chaque appel d'en face va dans la première branche qui le contient.
-  const parts = f.parts.map((p) => {
-    const own = p.body.flatMap(reach);
+  const parts = f.parts.map((part) => {
+    const own = part.body.flatMap(reach);
     const taken: SeqNode[] = [];
 
     for (let q = 0; q < rest.length;)
       if (common(own, reach(rest[q]))) taken.push(...rest.splice(q, 1));
       else q++;
 
-    return { p, taken };
+    return { part, taken };
   });
 
   parts.at(-1)!.taken.push(...rest);

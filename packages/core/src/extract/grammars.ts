@@ -3,7 +3,7 @@ export interface Grammars {
   /** Où lire la grammaire : chemin de fichier ou adresse. */
   wasm(g: Grammar): string;
   /** Options d'initialisation de web-tree-sitter. */
-  init?: object;
+  options?: object;
 }
 let current: Grammars | undefined;
 

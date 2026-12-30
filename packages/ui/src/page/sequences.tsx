@@ -51,7 +51,7 @@ export function Next({ to }: { to?: string }) {
 
   return q ? (
     <button class="btn" onClick={() => go('sequences', q.key)}>
-      <Ico name="seq" />
+      <Ico name="sequences" />
       Suivre dans l’API
     </button>
   ) : s ? (
@@ -62,10 +62,10 @@ export function Next({ to }: { to?: string }) {
   ) : null;
 }
 
-function StepSheet({ q, s, from }: { q: SequenceRow; s: Step; from: string }) {
+function StepSheet({ sequence: q, step: s, from }: { sequence: SequenceRow; step: Step; from: string }) {
   const lane = (id: string) => q.lanes.find((l) => l.id === id)!;
 
-  const One = ({ l }: { l: LaneView }) =>
+  const One = ({ lane: l }: { lane: LaneView }) =>
     l.kind === 'classe' || l.kind === 'fichier' ? (
       <button class="puce" onClick={() => laneSheet(l)}>
         {l.name}
@@ -82,11 +82,11 @@ function StepSheet({ q, s, from }: { q: SequenceRow; s: Step; from: string }) {
         <h2 class="nom">{s.text}</h2>
       </header>
       <div class="puces">
-        <One l={lane(from)} />
+        <One lane={lane(from)} />
         <Ico name="next" />
-        <One l={lane(s.to)} />
+        <One lane={lane(s.to)} />
       </div>
-      <StepChange s={s} />
+      <StepChange step={s} />
       <Next to={s.next} />
       {s.inside ? (
         <p>
@@ -103,7 +103,7 @@ function StepSheet({ q, s, from }: { q: SequenceRow; s: Step; from: string }) {
   );
 }
 
-function StepChange({ s }: { s: Step }) {
+function StepChange({ step: s }: { step: Step }) {
   return s.was ? (
     <Part title="Ce qui change">
       <p class="soft">Avant</p>
@@ -118,7 +118,7 @@ function StepChange({ s }: { s: Step }) {
   ) : null;
 }
 
-const Row = ({ q, here }: { q: SequenceRow; here: boolean }) => (
+const Row = ({ sequence: q, here }: { sequence: SequenceRow; here: boolean }) => (
   <button
     class={`ligne${here ? ' ici' : ''}${q.status ? ` ${TONES[q.status]}` : ''}`}
     aria-current={here ? 'true' : undefined}
@@ -132,7 +132,7 @@ const Row = ({ q, here }: { q: SequenceRow; here: boolean }) => (
   </button>
 );
 
-function List({ cur }: { cur: SequenceRow }) {
+function List({ current: cur }: { current: SequenceRow }) {
   const [text, setText] = useState('');
   const s = plain(text);
 
@@ -154,21 +154,29 @@ function List({ cur }: { cur: SequenceRow }) {
           onInput={(e) => setText(e.currentTarget.value)}
         />
       ) : null}
-      <ChangedSequences changed={changed} cur={cur} s={s} />
-      <OtherSequences rest={rest} s={s} cur={cur} />
+      <ChangedSequences changed={changed} current={cur} search={s} />
+      <OtherSequences rest={rest} search={s} current={cur} />
       {!hit.length && !R ? <p class="soft">Rien ne correspond.</p> : null}
     </>
   );
 }
 
-function ChangedSequences({ changed, cur, s }: { changed: SequenceView[]; cur: SequenceView; s: string }) {
+function ChangedSequences({
+  changed,
+  current: cur,
+  search: s,
+}: {
+  changed: SequenceView[];
+  current: SequenceView;
+  search: string;
+}) {
   return R ? (
     <section class="touches">
       <h2>Ce que la branche change</h2>
       {changed.length ? (
         <div class="pan">
           <Some of={changed} max={30}>
-            {(q) => <Row key={q.key} q={q} here={q === cur} />}
+            {(q) => <Row key={q.key} sequence={q} here={q === cur} />}
           </Some>
         </div>
       ) : (
@@ -178,7 +186,15 @@ function ChangedSequences({ changed, cur, s }: { changed: SequenceView[]; cur: S
   ) : null;
 }
 
-function OtherSequences({ rest, s, cur }: { rest: SequenceView[]; s: string; cur: SequenceView }) {
+function OtherSequences({
+  rest,
+  search: s,
+  current: cur,
+}: {
+  rest: SequenceView[];
+  search: string;
+  current: SequenceView;
+}) {
   return rest.length ? (
     <section class="touches">
       <h2>{R ? 'Sans changement' : 'Toutes les séquences'}</h2>
@@ -193,7 +209,7 @@ function OtherSequences({ rest, s, cur }: { rest: SequenceView[]; s: string; cur
             </summary>
             <div class="suites">
               <Some of={xs} max={40}>
-                {(q) => <Row key={q.key} q={q} here={q === cur} />}
+                {(q) => <Row key={q.key} sequence={q} here={q === cur} />}
               </Some>
             </div>
           </details>
@@ -231,12 +247,12 @@ export const folds = () => (
 export const isSplit = (): boolean => !!R && split;
 export const drawSequence = (q: SequenceRow) => (pad: Pad) =>
   sequenceSurface(q, {
-    pad,
+    padding: pad,
     split: isSplit(),
     names: [V.base ?? '', V.head ?? V.label],
     onlane: laneSheet,
     onlink: toClass,
-    onstep: (s, from) => openSheet({ body: () => <StepSheet q={q} s={s} from={from} /> }),
+    onstep: (s, from) => openSheet({ body: () => <StepSheet sequence={q} step={s} from={from} /> }),
   });
 
 export function Sequences({ focus, apps }: { focus?: string; apps: Kids }) {
@@ -260,10 +276,10 @@ export function Sequences({ focus, apps }: { focus?: string; apps: Kids }) {
 
   const panel = (
     <>
-      <SequenceHead cur={cur} counts={counts} />
+      <SequenceHead current={cur} counts={counts} />
       <Callers from={from} />
       {cur.cut ? <p class="soft">Séquence très longue : la fin n’est pas montrée.</p> : null}
-      <List cur={cur} />
+      <List current={cur} />
     </>
   );
 
@@ -278,7 +294,13 @@ export function Sequences({ focus, apps }: { focus?: string; apps: Kids }) {
   );
 }
 
-function SequenceHead({ cur, counts }: { cur: SequenceView; counts: (readonly [string, number])[] }) {
+function SequenceHead({
+  current: cur,
+  counts,
+}: {
+  current: SequenceView;
+  counts: (readonly [string, number])[];
+}) {
   return (
     <div class="apercu" data-apercu="1">
       <p class="soft">{`${{ http: 'Route', message: 'Message écouté', commande: 'Commande', action: 'Action' }[cur.kind]}, ${cur.tech}, ${pname(cur.project)}`}</p>

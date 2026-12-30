@@ -21,7 +21,7 @@ const MEGABYTE = 1e6;
 
 const wasm = (f: string) => fileURLToPath(new URL(`./grammaires/${f}`, import.meta.url));
 
-setGrammars({ wasm: (g) => wasm(`${g}.wasm`), init: { locateFile: () => wasm('web-tree-sitter.wasm') } });
+setGrammars({ wasm: (g) => wasm(`${g}.wasm`), options: { locateFile: () => wasm('web-tree-sitter.wasm') } });
 
 const say = (m: Answer) =>
   new Promise<void>((ok) => {

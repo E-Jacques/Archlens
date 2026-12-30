@@ -5,12 +5,12 @@ import { audit } from '@archlens/core/review/audit.ts';
 import { snap, type Files } from './helpers.ts';
 
 const style = async (files: Files, name: string) => {
-  const s = await snap({ 'package.json': '{"name":"app"}', ...files });
-  const p = s.patterns.find((x) => x.pattern === name);
+  const snapshot = await snap({ 'package.json': '{"name":"app"}', ...files });
+  const pattern = snapshot.patterns.find((x) => x.pattern === name);
 
-  assert.ok(p, `trouvé : ${s.patterns.map((x) => x.pattern).join(', ') || 'rien'}`);
+  assert.ok(pattern, `trouvé : ${snapshot.patterns.map((x) => x.pattern).join(', ') || 'rien'}`);
 
-  return { s, p };
+  return { s: snapshot, p: pattern };
 };
 
 test('atomic design : niveaux reconnus, atome qui utilise un organisme signalé', async () => {

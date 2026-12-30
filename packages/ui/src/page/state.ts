@@ -42,13 +42,13 @@ export const ui = {
   look: 'carte',
   /** Diagramme de classes réduit à ce module. */
   umlOf: undefined as string | undefined,
-  umlAt: { k: 0 },
-  mapAt: { k: 0 },
+  umlAt: { scale: 0 },
+  mapAt: { scale: 0 },
   trail: [] as Sheet[],
   palette: false,
   help: false,
   /** Diagramme à reprendre dans l'atelier. */
-  draft: undefined as { name: string; src: string } | undefined,
+  draft: undefined as { name: string; source: string } | undefined,
   spot: undefined as string | undefined,
   /** Change à chaque nouveau thème : les surfaces dessinées reprennent leurs couleurs. */
   paint: 0,
@@ -175,7 +175,7 @@ export function backSheet(): void {
 export const inClasses = (): boolean => !!R && !ui.repoOnly && ui.look === 'classes';
 
 export function toClasses(id?: string, pick?: string): void {
-  if (ui.umlOf !== id) ui.umlAt = { k: 0 };
+  if (ui.umlOf !== id) ui.umlAt = { scale: 0 };
   ui.umlOf = id;
   ui.look = 'classes';
   ui.repoOnly = !R;

@@ -39,8 +39,8 @@ test('une pull request lue depuis les archives GitHub donne la même revue que l
 
   const v = await run({
     repo: 'library',
-    base: { gz: stream(tar(repo, 'main')), label: 'main' },
-    head: { gz: stream(tar(repo, 'feature')), label: 'feature' },
+    base: { archive: stream(tar(repo, 'main')), label: 'main' },
+    head: { archive: stream(tar(repo, 'feature')), label: 'feature' },
     files,
     pr,
   });
@@ -53,7 +53,7 @@ test('une pull request lue depuis les archives GitHub donne la même revue que l
 
   assert.deepEqual(got, pr);
   assert.deepEqual(rest, local);
-  const alone = await run({ repo: 'library', head: { gz: stream(tar(repo, 'main')), label: 'main' } });
+  const alone = await run({ repo: 'library', head: { archive: stream(tar(repo, 'main')), label: 'main' } });
 
   assert.equal(alone.mode, 'analyze');
   assert.equal(alone.systems.length, 3);

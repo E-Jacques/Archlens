@@ -66,12 +66,12 @@ function str(n: N): Str | undefined {
             if (k.type !== 'template_substitution') return lit(k.text);
             const e = kids(k)[0];
 
-            return (e && str(e)) || [{ ref: '?' }];
+            return (e && str(e)) || [{ reference: '?' }];
           });
     case 'identifier':
     case 'member_expression':
     case 'subscript_expression':
-      return [{ ref: n.text.replace(OPTIONAL_CHAINING, '.') }];
+      return [{ reference: n.text.replace(OPTIONAL_CHAINING, '.') }];
     case 'parenthesized_expression':
     case 'as_expression':
     case 'satisfies_expression':
@@ -102,14 +102,14 @@ function callText(n: N): Str | undefined {
   // config.get('X'), requireEnv('X', 'défaut') : la clé est un bon indice, le défaut une valeur.
   const key = a[0]?.type === 'string' ? a[0].text.slice(1, -1) : undefined;
 
-  if (CONFIG_READER.test(name) && key) return [{ ref: key, dflt: a[1] && str(a[1]) }];
+  if (CONFIG_READER.test(name) && key) return [{ reference: key, fallback: a[1] && str(a[1]) }];
   if (STRING_CONVERSION.test(name) && callee.type === 'member_expression') return str(fld(callee, 'object')!);
   // `joinPaths(BASE, id)`, `urlJoin(…)` : une adresse assemblée.
   if (URL_JOIN.test(name) && a.length > 1 && callee.type !== 'member_expression')
-    return a.flatMap((x, i): Str => [...(i ? lit('/') : []), ...(str(x) ?? [{ ref: '?' }])]);
+    return a.flatMap((x, i): Str => [...(i ? lit('/') : []), ...(str(x) ?? [{ reference: '?' }])]);
   const full = REFERENCE.test(callee.text) ? callee.text : name;
 
-  return [{ ref: `${full}()`, args: a.map((x) => str(x) ?? [{ ref: '?' }]) }];
+  return [{ reference: `${full}()`, argumentList: a.map((x) => str(x) ?? [{ reference: '?' }]) }];
 }
 
 function concatText(n: N): Str | undefined {
@@ -117,8 +117,9 @@ function concatText(n: N): Str | undefined {
   const l = str(fld(n, 'left')!);
   const r = str(fld(n, 'right')!);
 
-  if (op === '+') return l || r ? [...(l ?? [{ ref: '?' }]), ...(r ?? [{ ref: '?' }])] : undefined;
-  if (op === '??' || op === '||') return [{ ref: fld(n, 'left')!.text, dflt: r }];
+  if (op === '+')
+    return l || r ? [...(l ?? [{ reference: '?' }]), ...(r ?? [{ reference: '?' }])] : undefined;
+  if (op === '??' || op === '||') return [{ reference: fld(n, 'left')!.text, fallback: r }];
 
   return undefined;
 }
@@ -137,8 +138,8 @@ function given(f: N): Str | undefined {
   return r && STRING_LIKE_NODE.test(r.type) ? str(r) : undefined;
 }
 
-function arg(n: N): Arg {
-  const a: Arg = { text: compact(n), str: str(n), start: n.startIndex, end: n.endIndex };
+function readArgument(n: N): Arg {
+  const a: Arg = { text: compact(n), string: str(n), start: n.startIndex, end: n.endIndex };
 
   if (n.type === 'arrow_function') {
     const g = given(n);
@@ -146,17 +147,23 @@ function arg(n: N): Arg {
     if (g) a.gives = g;
   }
 
-  if (n.type === 'array') a.items = kids(n).map(arg);
+  if (n.type === 'array') a.items = kids(n).map(readArgument);
 
   if (n.type === 'object') {
-    a.props = dict();
+    a.properties = dict();
 
     for (const p of kids(n)) {
-      if (p.type === 'pair') a.props[fld(p, 'key')!.text.replace(OUTER_QUOTES, '')] = arg(fld(p, 'value')!);
+      if (p.type === 'pair')
+        a.properties[fld(p, 'key')!.text.replace(OUTER_QUOTES, '')] = readArgument(fld(p, 'value')!);
       else if (p.type === 'shorthand_property_identifier')
-        a.props[p.text] = { text: p.text, str: [{ ref: p.text }], start: p.startIndex, end: p.endIndex };
+        a.properties[p.text] = {
+          text: p.text,
+          string: [{ reference: p.text }],
+          start: p.startIndex,
+          end: p.endIndex,
+        };
       else if (p.type === 'method_definition')
-        a.props[fld(p, 'name')!.text] = { text: compact(p), start: p.startIndex, end: p.endIndex };
+        a.properties[fld(p, 'name')!.text] = { text: compact(p), start: p.startIndex, end: p.endIndex };
     }
   }
 
@@ -173,7 +180,7 @@ function closure(fn: Fn, name: string, f: N): void {
   const only = fld(f, 'parameter');
 
   (fn.closures ??= dict())[name] = {
-    params: only ? [only.text] : kids(fld(f, 'parameters')).map((p) => fld(p, 'pattern')?.text ?? ''),
+    parameters: only ? [only.text] : kids(fld(f, 'parameters')).map((p) => fld(p, 'pattern')?.text ?? ''),
     line: line(f),
     start: body.startIndex,
     end: body.endIndex,
@@ -181,7 +188,7 @@ function closure(fn: Fn, name: string, f: N): void {
 }
 
 const hooks: BodyHooks = {
-  str,
+  evaluate: str,
   visit(n, fn) {
     switch (n.type) {
       case 'call_expression':
@@ -190,14 +197,20 @@ const hooks: BodyHooks = {
         break;
       case 'new_expression':
         fn.calls.push(
-          mkCall(n, compact(fld(n, 'constructor')), undefined, kids(fld(n, 'arguments')).map(arg), true),
+          mkCall(
+            n,
+            compact(fld(n, 'constructor')),
+            undefined,
+            kids(fld(n, 'arguments')).map(readArgument),
+            true,
+          ),
         );
 
         break;
       case 'for_in_statement':
         fn.loops.push({
           over: compact(fld(n, 'right')).replace(OPTIONAL_CHAINING, '.'),
-          vars: identsIn(fld(n, 'left')!),
+          variables: identsIn(fld(n, 'left')!),
         });
 
         break;
@@ -251,12 +264,12 @@ function visitCall(n: N, fn: Fn): void {
       n,
       name || compact(callee, MAX_CALLEE),
       recv,
-      args.map((a, i) => arg(i || !url ? a : url)),
+      args.map((a, i) => readArgument(i || !url ? a : url)),
     ),
   );
 
   fn.calls.push(...handed(n, name));
-  loopOverCall({ member, name, args, fn, recv });
+  loopOverCall({ member, name, argumentList: args, callable: fn, receiver: recv });
 }
 
 function visitVariable(n: N, fn: Fn): void {
@@ -278,19 +291,25 @@ function visitVariable(n: N, fn: Fn): void {
 interface LoopOverCallInput {
   member: boolean;
   name: string;
-  args: N[];
-  fn: Fn;
-  recv: string | undefined;
+  argumentList: N[];
+  callable: Fn;
+  receiver: string | undefined;
 }
 
-function loopOverCall({ member, name, args, fn, recv }: LoopOverCallInput): void {
+function loopOverCall({
+  member,
+  name,
+  argumentList: args,
+  callable: fn,
+  receiver: recv,
+}: LoopOverCallInput): void {
   if (member && LOOP_CALLS.has(name))
     for (const a of args)
       if (isFnNode(a)) {
         const p = fld(a, 'parameters') ?? fld(a, 'parameter');
         const vars = p ? identsIn(p) : [];
 
-        fn.loops.push({ over: recv!, vars });
+        fn.loops.push({ over: recv!, variables: vars });
         fn.flows.push(eachFlow(a, recv!, vars));
       } else if (a === args[0] && REFERENCE_NODE.test(a.type)) fn.flows.push(eachFlow(a, recv!, []));
 }
@@ -312,8 +331,8 @@ function decorator(n: N): Annotation {
   const e = kids(n)[0];
 
   if (e?.type !== 'call_expression') return annotation(e?.text.split('.').pop() ?? '', compact(n));
-  const args = kids(fld(e, 'arguments')).map(arg);
-  const props = args[0]?.props ?? dict<Arg>();
+  const args = kids(fld(e, 'arguments')).map(readArgument);
+  const props = args[0]?.properties ?? dict<Arg>();
 
   // Le gabarit écrit sur place se lit en entier.
   const html =
@@ -356,8 +375,8 @@ function params(n: N | null): Param[] {
 function fill(fn: Fn, n: N): Fn {
   const body = fld(n, 'body');
 
-  fn.params = params(fld(n, 'parameters') ?? fld(n, 'parameter'));
-  fn.ret = typeText(fld(n, 'return_type')) || undefined;
+  fn.parameters = params(fld(n, 'parameters') ?? fld(n, 'parameter'));
+  fn.returnType = typeText(fld(n, 'return_type')) || undefined;
   if (ASYNC_FUNCTION.test(n.text.slice(0, SIGNATURE_START))) fn.isAsync = true;
   fn.body = body?.text ?? '';
   const gives = given(n);
@@ -396,29 +415,35 @@ function members(t: TypeDecl, body: N | null, abstractMembers: boolean): void {
     pending = [];
     const name = fld(m, 'name')?.text ?? '';
 
-    readMember({ m, name, t, annos, abstractMembers, init });
+    readMember({ member: m, name, type: t, annotations: annos, abstractMembers, initializer: init });
   }
 
-  if (init && (init.calls.length || init.refs.length)) t.methods.push(init);
+  if (init && (init.calls.length || init.references.length)) t.methods.push(init);
 }
 
 interface ReadMemberInput {
-  m: N;
+  member: N;
   name: string;
-  t: TypeDecl;
-  annos: Annotation[];
+  type: TypeDecl;
+  annotations: Annotation[];
   abstractMembers: boolean;
-  init: Fn | null;
+  initializer: Fn | null;
 }
 
 function readMember(input: ReadMemberInput): void {
-  const { type } = input.m;
+  const { type } = input.member;
 
   if (METHOD_NODE.test(type)) readMethod(input);
   else if (type === 'public_field_definition' || type === 'property_signature') readField(input);
 }
 
-function readMethod({ m, name, t, annos, abstractMembers }: ReadMemberInput): void {
+function readMethod({
+  member: m,
+  name,
+  type: t,
+  annotations: annos,
+  abstractMembers,
+}: ReadMemberInput): void {
   const ctor = name === 'constructor';
   const fn = fill(emptyFn(ctor ? t.name : name, ctor ? 'constructor' : 'method', m), m);
 
@@ -440,7 +465,14 @@ function readMethod({ m, name, t, annos, abstractMembers }: ReadMemberInput): vo
         );
 }
 
-function readField({ m, name, t, annos, abstractMembers, init }: ReadMemberInput): void {
+function readField({
+  member: m,
+  name,
+  type: t,
+  annotations: annos,
+  abstractMembers,
+  initializer: init,
+}: ReadMemberInput): void {
   const v = fld(m, 'value');
   const ty = typeText(fld(m, 'type'));
   const fnType = ARROW.test(ty) && !COLLECTION_TYPE.test(ty);
@@ -472,7 +504,7 @@ function readField({ m, name, t, annos, abstractMembers, init }: ReadMemberInput
       readonly: has(m, 'readonly'),
       annotations: annos,
       value: v ? str(v) : undefined,
-      init: v ? compact(v, MAX_INIT_TEXT) : undefined,
+      initializer: v ? compact(v, MAX_INIT_TEXT) : undefined,
     }),
   );
 
@@ -486,22 +518,22 @@ export function extractTypeScript(path: string, root: N): FileFacts {
 class TypeScriptFile {
   private readonly path: string;
   private readonly root: N;
-  private readonly f: FileFacts;
+  private readonly file: FileFacts;
   private readonly exportedNames = new Set<string>();
-  private readonly tools = { fill, arg };
+  private readonly tools = { fill, readArgument };
 
   constructor(path: string, root: N) {
     this.path = path;
     this.root = root;
-    this.f = emptyFile(this.path, 'typescript', this.root);
+    this.file = emptyFile(this.path, 'typescript', this.root);
   }
 
   run(): FileFacts {
     this.readStatements();
     this.readRouters();
-    for (const t of this.f.types) if (this.exportedNames.has(t.name)) t.isExported = true;
+    for (const t of this.file.types) if (this.exportedNames.has(t.name)) t.isExported = true;
 
-    return this.f;
+    return this.file;
   }
 
   private readStatements(): void {
@@ -510,7 +542,7 @@ class TypeScriptFile {
         this.readImport(n);
       } else if (n.type === 'export_statement') {
         this.readExport(n);
-      } else if (!this.decl(n, false, [], false)) collect(n, this.f.top, hooks);
+      } else if (!this.readDeclaration(n, false, [], false)) collect(n, this.file.top, hooks);
     }
   }
 
@@ -522,31 +554,31 @@ class TypeScriptFile {
     if (src !== undefined) {
       const clause = kids(n).find((k) => k.type === 'export_clause');
 
-      if (!clause) this.f.reexports.push({ source: src, name: '*', local: '*' });
+      if (!clause) this.file.reexports.push({ source: src, name: '*', local: '*' });
       for (const s of kids(clause))
-        this.f.reexports.push({
+        this.file.reexports.push({
           source: src,
           name: fld(s, 'name')!.text,
           local: (fld(s, 'alias') ?? fld(s, 'name'))!.text,
         });
     } else if (d) {
-      if (!this.decl(d, true, decorators(n), isDefault)) collect(d, this.f.top, hooks);
+      if (!this.readDeclaration(d, true, decorators(n), isDefault)) collect(d, this.file.top, hooks);
     } else {
       const v = fld(n, 'value');
 
-      if (v?.type === 'identifier') this.f.reexports.push({ source: '', name: v.text, local: 'default' });
+      if (v?.type === 'identifier') this.file.reexports.push({ source: '', name: v.text, local: 'default' });
       else if (v && this.inReact('default', v, n, true))
-        this.f.reexports.push({ source: '', name: 'default', local: 'default' });
+        this.file.reexports.push({ source: '', name: 'default', local: 'default' });
       else if (v) {
         this.table('default', '', v);
-        collect(v, this.f.top, hooks);
+        collect(v, this.file.top, hooks);
       }
 
       for (const s of kids(kids(n).find((k) => k.type === 'export_clause'))) {
         const name = fld(s, 'name')!.text;
 
         this.exportedNames.add(name);
-        this.f.reexports.push({ source: '', name, local: (fld(s, 'alias') ?? fld(s, 'name'))!.text });
+        this.file.reexports.push({ source: '', name, local: (fld(s, 'alias') ?? fld(s, 'name'))!.text });
       }
     }
   }
@@ -555,15 +587,15 @@ class TypeScriptFile {
     const src = fld(n, 'source')?.text.slice(1, -1) ?? '';
     const clause = kids(n).find((k) => k.type === 'import_clause');
 
-    if (!clause) this.f.imports.push({ source: src, name: '', local: '' });
+    if (!clause) this.file.imports.push({ source: src, name: '', local: '' });
 
     for (const c of kids(clause)) {
-      if (c.type === 'identifier') this.f.imports.push({ source: src, name: 'default', local: c.text });
+      if (c.type === 'identifier') this.file.imports.push({ source: src, name: 'default', local: c.text });
       else if (c.type === 'namespace_import')
-        this.f.imports.push({ source: src, name: '*', local: kids(c)[0].text });
+        this.file.imports.push({ source: src, name: '*', local: kids(c)[0].text });
       else
         for (const s of kids(c))
-          this.f.imports.push({
+          this.file.imports.push({
             source: src,
             name: fld(s, 'name')!.text,
             local: (fld(s, 'alias') ?? fld(s, 'name'))!.text,
@@ -572,7 +604,7 @@ class TypeScriptFile {
   }
 
   private readRouters(): void {
-    if (this.f.imports.some((i) => ROUTER_PACKAGE.test(i.source)))
+    if (this.file.imports.some((i) => ROUTER_PACKAGE.test(i.source)))
       for (const c of this.root.descendantsOfType(['call_expression', 'jsx_element'])) {
         if (!c) continue;
 
@@ -588,7 +620,7 @@ class TypeScriptFile {
             ? fld(c.parent, 'name')!.text
             : `routes@${c.startPosition.row + 1}`;
 
-        (this.f.routes ??= dict())[owner] = { ...r, text: 'react' };
+        (this.file.routes ??= dict())[owner] = { ...r, text: 'react' };
       }
   }
 
@@ -597,8 +629,8 @@ class TypeScriptFile {
 
     if (t) {
       t.isExported = exported;
-      this.f.types = this.f.types.filter((x) => x.name !== name);
-      this.f.types.push(t);
+      this.file.types = this.file.types.filter((x) => x.name !== name);
+      this.file.types.push(t);
     }
   }
 
@@ -606,23 +638,23 @@ class TypeScriptFile {
   private inReact(name: string, v: N | null, at: N, exported: boolean): boolean {
     const t =
       (TSX_FILE.test(this.path) ? component(name, v, this.path, at, this.tools) : undefined) ??
-      (this.f.imports.some((i) => ZUSTAND_PACKAGE.test(i.source))
+      (this.file.imports.some((i) => ZUSTAND_PACKAGE.test(i.source))
         ? zustand(name, v, this.path, at, this.tools)
         : undefined);
 
     if (!t) return false;
     t.isExported = exported;
-    this.f.types.push(t);
+    this.file.types.push(t);
 
     return true;
   }
 
   private table(name: string, type: string, v: N | null): void {
     if (v && isRoutes(type, v))
-      (this.f.routes ??= dict())[name] = arg(v.type === 'satisfies_expression' ? kids(v)[0] : v);
+      (this.file.routes ??= dict())[name] = readArgument(v.type === 'satisfies_expression' ? kids(v)[0] : v);
   }
 
-  private decl(n: N, exported: boolean, annos: Annotation[], isDefault: boolean): boolean {
+  private readDeclaration(n: N, exported: boolean, annos: Annotation[], isDefault: boolean): boolean {
     switch (n.type) {
       case 'class_declaration':
       case 'abstract_class_declaration':
@@ -670,9 +702,9 @@ class TypeScriptFile {
 
     members(t, fld(n, 'body'), false);
     for (const fd of t.fields)
-      if (fd.isStatic && fd.value) this.f.constants[`${t.name}.${fd.name}`] = fd.value;
-    if (isDefault) this.f.reexports.push({ source: '', name: t.name, local: 'default' });
-    this.f.types.push(t);
+      if (fd.isStatic && fd.value) this.file.constants[`${t.name}.${fd.name}`] = fd.value;
+    if (isDefault) this.file.reexports.push({ source: '', name: t.name, local: 'default' });
+    this.file.types.push(t);
 
     return true;
   }
@@ -682,7 +714,7 @@ class TypeScriptFile {
       const name = fld(n, 'name')?.text ?? 'default';
 
       if (this.inReact(name, n, n, exported)) {
-        if (isDefault) this.f.reexports.push({ source: '', name, local: 'default' });
+        if (isDefault) this.file.reexports.push({ source: '', name, local: 'default' });
 
         return true;
       }
@@ -691,17 +723,19 @@ class TypeScriptFile {
     const fn = fill(emptyFn(fld(n, 'name')?.text ?? 'default', 'function', n), n);
 
     fn.visibility = exported ? 'public' : 'private';
-    this.f.functions.push(fn);
+    this.file.functions.push(fn);
     for (const r of kids(fld(n, 'body')).filter((k) => k.type === 'return_statement'))
       this.store(fn.name, kids(r)[0], n, exported, n);
-    if (isDefault) this.f.reexports.push({ source: '', name: fn.name, local: 'default' });
+    if (isDefault) this.file.reexports.push({ source: '', name: fn.name, local: 'default' });
 
     return true;
   }
 
   private readAlias(n: N, exported: boolean): boolean {
     // `type UserStore = InstanceType<typeof UserStore>` : c'est le magasin.
-    if (this.f.types.some((x) => x.name === fld(n, 'name')!.text && x.annotations[0]?.name === 'signalStore'))
+    if (
+      this.file.types.some((x) => x.name === fld(n, 'name')!.text && x.annotations[0]?.name === 'signalStore')
+    )
       return true;
     const v = fld(n, 'value')!;
     const t = emptyType(fld(n, 'name')!.text, 'alias', 'typescript', this.path, n);
@@ -710,7 +744,7 @@ class TypeScriptFile {
     t.typeParams = typeParams(n);
     if (v.type === 'object_type') members(t, v, true);
     else t.fields.push(mkField('=', compact(v), n));
-    this.f.types.push(t);
+    this.file.types.push(t);
 
     return true;
   }
@@ -727,10 +761,10 @@ class TypeScriptFile {
       const v = fld(m, 'value');
       const s = v && str(v);
 
-      if (s) this.f.constants[`${t.name}.${name}`] = s;
+      if (s) this.file.constants[`${t.name}.${name}`] = s;
     }
 
-    this.f.types.push(t);
+    this.file.types.push(t);
 
     return true;
   }
@@ -743,7 +777,7 @@ class TypeScriptFile {
     t.typeParams = typeParams(n);
     t.extends = kids(kids(n).find((k) => k.type === 'extends_type_clause')).map((k) => compact(k));
     members(t, fld(n, 'body'), true);
-    this.f.types.push(t);
+    this.file.types.push(t);
 
     return true;
   }
@@ -763,21 +797,21 @@ class TypeScriptFile {
       return;
     }
 
-    collect(d, this.f.top, hooks);
+    collect(d, this.file.top, hooks);
     let o = v;
 
     while (o && TYPE_ASSERTION.test(o.type)) o = kids(o)[0] ?? null;
     const s = o && str(o);
 
-    if (s) this.f.constants[name] = s;
+    if (s) this.file.constants[name] = s;
 
     // const TOPICS = { created: 'orders.created' } : chaque entrée devient une constante qualifiée.
     const addProps = (a: Arg, prefix: string) => {
-      for (const [k, p] of Object.entries(a.props ?? {})) {
-        const s = p.str ?? p.gives;
+      for (const [k, p] of Object.entries(a.properties ?? {})) {
+        const s = p.string ?? p.gives;
 
-        if (s) this.f.constants[`${prefix}.${k}`] = s;
-        if (p.props) addProps(p, `${prefix}.${k}`);
+        if (s) this.file.constants[`${prefix}.${k}`] = s;
+        if (p.properties) addProps(p, `${prefix}.${k}`);
       }
     };
 
@@ -785,18 +819,18 @@ class TypeScriptFile {
 
     // Au-delà, ce sont des données, pas du code.
     if (o && OBJECT_OR_ARRAY.test(o.type) && o.text.length < MAX_CONSTANT_TEXT)
-      (this.f.objects ??= dict())[name] = { type: said, value: arg(o), line: line(d) };
-    if (o?.type === 'object') addProps(arg(o), name);
+      (this.file.objects ??= dict())[name] = { type: said, value: readArgument(o), line: line(d) };
+    if (o?.type === 'object') addProps(readArgument(o), name);
     if (o?.type === 'call_expression' && fld(o, 'function')?.text === 'Object.freeze')
-      addProps(arg(kids(fld(o, 'arguments'))[0]), name);
+      addProps(readArgument(kids(fld(o, 'arguments'))[0]), name);
     const ty = typeText(fld(d, 'type'));
 
-    this.f.statics.push(
+    this.file.statics.push(
       mkField(name, ty || (v?.type === 'new_expression' ? compact(fld(v, 'constructor')) : ''), d, {
         visibility: exported ? 'public' : 'private',
         isStatic: true,
         readonly: true,
-        init: v ? compact(v) : undefined,
+        initializer: v ? compact(v) : undefined,
       }),
     );
   }
@@ -805,7 +839,7 @@ class TypeScriptFile {
     const fn = fill(emptyFn(name, 'function', d), v!);
 
     fn.visibility = exported ? 'public' : 'private';
-    this.f.functions.push(fn);
+    this.file.functions.push(fn);
     this.store(name, fld(v!, 'body'), d, exported, v!);
   }
 }

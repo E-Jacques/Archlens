@@ -62,7 +62,7 @@ export interface Target {
 }
 /** De quoi lancer `run`, avec les archives en mémoire. */
 export type Loaded = Omit<Job, 'head' | 'base'> &
-  Record<'head', { gz: Blob; label: string }> & { base?: { gz: Blob; label: string } };
+  Record<'head', { archive: Blob; label: string }> & { base?: { archive: Blob; label: string } };
 
 /** Seules ces lectures sont permises, dans toutes les applis. `GitHub.java` porte la même liste. */
 const ALLOWED =
@@ -160,8 +160,8 @@ class GitHubClient {
 
       return {
         repo: t.repo.split('/')[1],
-        head: { gz: h, label: t.labels[0] },
-        base: b && { gz: b, label: t.labels[1] },
+        head: { archive: h, label: t.labels[0] },
+        base: b && { archive: b, label: t.labels[1] },
         files,
         total: t.total,
         pr: t.pr,
@@ -317,9 +317,9 @@ export type GitHub = ReturnType<typeof gitHub>;
 
 /** Ouvre les archives téléchargées pour `run`. */
 export const toJob = (l: Loaded): Job => {
-  const open = (s: { gz: Blob; label: string }) => ({
+  const open = (s: { archive: Blob; label: string }) => ({
     ...s,
-    gz: s.gz.stream() as ReadableStream<Uint8Array>,
+    archive: s.archive.stream() as ReadableStream<Uint8Array>,
   });
 
   return { ...l, head: open(l.head), base: l.base && open(l.base) };

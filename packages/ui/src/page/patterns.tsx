@@ -85,9 +85,9 @@ export function Patterns({ focus }: { focus?: string }) {
     if (stacked()) requestAnimationFrame(() => art.current?.scrollIntoView({ block: 'start' }));
   };
 
-  const row = (p: PatternRow) => <PatternRowButton key={p.key} p={p} cur={cur} pick={pick} />;
+  const row = (p: PatternRow) => <PatternRowButton key={p.key} pattern={p} current={cur} pick={pick} />;
 
-  const list = () => <PatternList text={text} setText={setText} row={row} xs={xs} />;
+  const list = () => <PatternList text={text} setText={setText} row={row} patterns={xs} />;
 
   return (
     <Page title="Patterns" lead={lead}>
@@ -99,7 +99,7 @@ export function Patterns({ focus }: { focus?: string }) {
           name={`Pattern, ${n(all.filter((p) => !p.missing).length, 'reconnu')}`}
         />
         <article class="pan pattern" aria-live="polite" ref={art} key={cur.key}>
-          <Detail p={cur} />
+          <Detail pattern={cur} />
         </article>
       </div>
     </Page>
@@ -107,12 +107,12 @@ export function Patterns({ focus }: { focus?: string }) {
 }
 
 function PatternRowButton({
-  p,
-  cur,
+  pattern: p,
+  current: cur,
   pick,
 }: {
-  p: PatternRow;
-  cur: PatternRow;
+  pattern: PatternRow;
+  current: PatternRow;
   pick: (p: PatternRow) => void;
 }) {
   return (
@@ -149,10 +149,10 @@ interface PatternListProps {
   text: string;
   setText: (value: string) => void;
   row: (p: PatternRow) => VNode;
-  xs: PatternRow[];
+  patterns: PatternRow[];
 }
 
-function PatternList({ text, setText, row, xs }: PatternListProps) {
+function PatternList({ text, setText, row, patterns: xs }: PatternListProps) {
   const sure = xs.filter((p) => !p.missing);
   const hints = xs.filter((p) => p.missing);
 
@@ -216,7 +216,7 @@ function FamilyFilter({
   ) : null;
 }
 
-function Detail({ p }: { p: PatternRow }) {
+function Detail({ pattern: p }: { pattern: PatternRow }) {
   const roles = Object.entries(Object.groupBy(p.roles, (r) => r.role));
   const [level, sure] = CONF[p.confidence];
 
@@ -231,10 +231,10 @@ function Detail({ p }: { p: PatternRow }) {
         </div>
         <p class="gros">{p.card.intent}</p>
       </div>
-      <Missing p={p} />
-      <Violations p={p} />
+      <Missing pattern={p} />
+      <Violations pattern={p} />
       <Diagram
-        src={p.diagram}
+        source={p.diagram}
         name={`${p.pattern}-${p.subject}`}
         targets={V.targets[p.key]}
         onpick={showType}
@@ -242,18 +242,18 @@ function Detail({ p }: { p: PatternRow }) {
       />
       <div class="cols">
         <Roles roles={roles} />
-        <Usage p={p} sure={sure} level={level} />
+        <Usage pattern={p} sure={sure} level={level} />
       </div>
       <div class="question">
         <h3 class="soft">La question à poser en revue</h3>
         <p>{p.card.ask}</p>
       </div>
-      <CatalogFacts p={p} />
+      <CatalogFacts pattern={p} />
     </>
   );
 }
 
-function Missing({ p }: { p: PatternRow }) {
+function Missing({ pattern: p }: { pattern: PatternRow }) {
   return p.missing ? (
     <div class="encadre">
       <h3>Ce qui manque pour en être sûr</h3>
@@ -266,7 +266,7 @@ function Missing({ p }: { p: PatternRow }) {
   ) : null;
 }
 
-function Violations({ p }: { p: PatternRow }) {
+function Violations({ pattern: p }: { pattern: PatternRow }) {
   return p.violations?.length ? (
     <div class="encadre-mal">
       <h3>
@@ -316,7 +316,7 @@ function Roles({ roles }: { roles: [string, PatternRole[] | undefined][] }) {
   );
 }
 
-function Usage({ p, sure, level }: { p: PatternRow; sure: string; level: number }) {
+function Usage({ pattern: p, sure, level }: { pattern: PatternRow; sure: string; level: number }) {
   return (
     <section>
       <h3>Comment s’en servir ici</h3>
@@ -354,7 +354,7 @@ function Usage({ p, sure, level }: { p: PatternRow; sure: string; level: number 
   );
 }
 
-function CatalogFacts({ p }: { p: PatternRow }) {
+function CatalogFacts({ pattern: p }: { pattern: PatternRow }) {
   return (
     <details>
       <summary>Ce que ce pattern apporte et ce qu’il coûte</summary>

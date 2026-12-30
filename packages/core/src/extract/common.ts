@@ -82,7 +82,7 @@ export const fld = (n: N, f: NodeField): N | null => n.childForFieldName(f);
 export const dict = <T>(): Record<string, T> => Object.create(null);
 export const line = (n: N): number => n.startPosition.row + 1;
 export const endLine = (n: N): number => n.endPosition.row + 1;
-export const lit = (s: string): Str => [{ lit: s }];
+export const lit = (s: string): Str => [{ literal: s }];
 
 /** Le texte d'un nœud, sans les commentaires qu'il contient. */
 function bareText(n: N): string {
@@ -106,7 +106,7 @@ export const compact = (n: N | null | undefined, max = 600): string =>
 export const emptyFn = (name: string, kind: Fn['kind'], n: N): Fn => ({
   name,
   kind,
-  params: [],
+  parameters: [],
   annotations: [],
   visibility: 'public',
   isStatic: false,
@@ -119,7 +119,7 @@ export const emptyFn = (name: string, kind: Fn['kind'], n: N): Fn => ({
   flows: [],
   locals: dict(),
   assigns: [],
-  refs: [],
+  references: [],
   span: [n.startIndex, n.endIndex],
 });
 
@@ -307,12 +307,12 @@ function matchFlow(
 export interface BodyHooks {
   /** Renvoie faux pour ne pas descendre dans le nœud. */
   visit(n: N, fn: Fn): boolean | void;
-  str(n: N): Str | undefined;
+  evaluate(n: N): Str | undefined;
 }
 
 export function collect(root: N | null, fn: Fn, hooks: BodyHooks): void {
   if (!root) return;
-  const refs = new Set(fn.refs);
+  const refs = new Set(fn.references);
   const stack: N[] = [root];
 
   while (stack.length) {
@@ -327,14 +327,14 @@ export function collect(root: N | null, fn: Fn, hooks: BodyHooks): void {
     for (let i = c.length - 1; i >= 0; i--) if (c[i]) stack.push(c[i]!);
   }
 
-  fn.refs = [...refs];
+  fn.references = [...refs];
   // La pile produit un ordre préfixe ; on trie par position pour des sorties stables.
   fn.calls.sort((a, b) => a.start - b.start || b.end - a.end);
 }
 
 export const mkLocal = (n: N, h: BodyHooks, type?: N | null): Local => ({
   text: compact(n),
-  str: h.str(n),
+  string: h.evaluate(n),
   start: n.startIndex,
   end: n.endIndex,
   ...(type ? { type: compact(type).replace(TYPE_COLON, '') } : {}),
@@ -342,8 +342,8 @@ export const mkLocal = (n: N, h: BodyHooks, type?: N | null): Local => ({
 
 export const mkCall = (n: N, name: string, recv: string | undefined, args: Arg[], isNew = false): Call => ({
   name,
-  recv,
-  args,
+  receiver: recv,
+  argumentList: args,
   line: line(n),
   start: n.startIndex,
   end: n.endIndex,
@@ -355,7 +355,7 @@ export const annotation = (
   text: string,
   args: Arg[] = [],
   props: Record<string, Arg> = dict(),
-): Annotation => ({ name, text, args, props });
+): Annotation => ({ name, text, argumentList: args, properties: props });
 
 export const mkField = (name: string, type: string, n: N, o: Partial<Field> = {}): Field => ({
   name,

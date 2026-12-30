@@ -46,7 +46,7 @@ function refOf(text: string, file: FileFacts, cx: Ctx): Ref | undefined {
   const far = LAZY_IMPORT.exec(text);
 
   if (far) {
-    const to = cx.ix.resolveTsImport(far[2], file.path)?.file;
+    const to = cx.index.resolveTsImport(far[2], file.path)?.file;
 
     return to && { file: to, name: LAZY_EXPORT.exec(text.slice(far.index))?.[1] ?? 'default' };
   }
@@ -57,7 +57,7 @@ function refOf(text: string, file: FileFacts, cx: Ctx): Ref | undefined {
   const i = file.imports.find((x) => x.local === id);
 
   if (!i) return { file, name: id };
-  const to = cx.ix.resolveTsImport(i.source, file.path)?.file;
+  const to = cx.index.resolveTsImport(i.source, file.path)?.file;
 
   return to && { file: to, name: i.name };
 }
@@ -79,7 +79,7 @@ function table(
     const name = x.local === '*' ? r.name : x.name;
 
     const t = x.source
-      ? table({ file: cx.ix.resolveTsImport(x.source, r.file.path)?.file ?? r.file, name }, cx, seen)
+      ? table({ file: cx.index.resolveTsImport(x.source, r.file.path)?.file ?? r.file, name }, cx, seen)
       : table({ file: r.file, name }, cx, seen);
 
     if (t) return t;
@@ -94,8 +94,8 @@ export const angularRouter: RouterAdapter = {
     return new RouteReader(cx).run();
   },
   opens(c: Call, at: Target) {
-    const r = c.recv ?? '';
-    const a = c.args[0];
+    const r = c.receiver ?? '';
+    const a = c.argumentList[0];
 
     if (
       !a ||
@@ -113,17 +113,17 @@ export const angularRouter: RouterAdapter = {
 };
 
 class RouteReader {
-  private readonly cx: Ctx;
+  private readonly context: Ctx;
   private readonly out: Route[] = [];
   private readonly moves = new Map<string, string>();
   private readonly mounted = new Set<string>();
 
   constructor(cx: Ctx) {
-    this.cx = cx;
+    this.context = cx;
   }
 
   run(): Routing {
-    const tables = this.cx.ix.files.flatMap((f) =>
+    const tables = this.context.index.files.flatMap((f) =>
       Object.entries(f.routes ?? {})
         .filter(([, a]) => a.items)
         .map(([name]) => ({ file: f, name })),
@@ -156,30 +156,32 @@ class RouteReader {
   private scan(a: Arg, f: FileFacts): void {
     for (const r of a.items ?? [])
       for (const k of ['loadChildren', 'children']) {
-        const c = r.props?.[k];
+        const c = r.properties?.[k];
 
         if (!c) continue;
         if (c.items) this.scan(c, f);
-        const t = c.items ? undefined : table(refOf(c.text, f, this.cx), this.cx);
+        const t = c.items ? undefined : table(refOf(c.text, f, this.context), this.context);
 
         if (t) this.mounted.add(`${t.file.path}|${t.name}`);
       }
 
     for (const r of a.items ?? [])
       if (r.text.startsWith('...')) {
-        const t = table(refOf(r.text.slice(SPREAD.length), f, this.cx), this.cx);
+        const t = table(refOf(r.text.slice(SPREAD.length), f, this.context), this.context);
 
         if (t) this.mounted.add(`${t.file.path}|${t.name}`);
       }
   }
 
-  private fn(text: string, file: FileFacts): Target | undefined {
-    const f = this.cx.rs.ref(text.trim(), { file, fn: file.top });
+  private bodyOf(text: string, file: FileFacts): Target | undefined {
+    const f = this.context.resolver.reference(text.trim(), { file, callable: file.top });
 
     if (f) return f;
-    const t = this.cx.ix.resolve(text.trim(), file.path);
+    const t = this.context.index.resolve(text.trim(), file.path);
 
-    return t && (this.cx.rs.method(t, 'canActivate') ?? this.cx.rs.method(t, 'resolve'));
+    return (
+      t && (this.context.resolver.method(t, 'canActivate') ?? this.context.resolver.method(t, 'resolve'))
+    );
   }
 
   private walk(rows: Arg, file: FileFacts, up: In, depth: number): void {
@@ -197,29 +199,29 @@ class RouteReader {
   }
 
   /** Le tableau des routes enfants, écrit sur place ou importé. */
-  private childrenOf(p: NonNullable<Arg['props']>, file: FileFacts) {
+  private childrenOf(p: NonNullable<Arg['properties']>, file: FileFacts) {
     if (p.children?.items) return { rows: p.children, file };
     const far = p.children ?? p.loadChildren;
 
-    return far ? table(refOf(far.text, file, this.cx), this.cx) : undefined;
+    return far ? table(refOf(far.text, file, this.context), this.context) : undefined;
   }
 
   private readRoute(r: Arg, file: FileFacts, up: In, depth: number): void {
     if (r.text.startsWith('...')) {
-      const t = table(refOf(r.text.slice(SPREAD.length), file, this.cx), this.cx);
+      const t = table(refOf(r.text.slice(SPREAD.length), file, this.context), this.context);
 
       if (t) this.walk(t.rows, t.file, up, depth + 1);
 
       return;
     }
 
-    const p = r.props;
+    const p = r.properties;
 
     if (!p) return;
 
     const path = joined(
       up.path,
-      unquote(p.path?.text ?? '') ?? (p.path ? this.cx.ix.str(p.path.str, file).value : ''),
+      unquote(p.path?.text ?? '') ?? (p.path ? this.context.index.evaluate(p.path.string, file).value : ''),
     );
 
     if (p.redirectTo) {
@@ -230,7 +232,7 @@ class RouteReader {
 
     const guards = ['canMatch', 'canActivate', 'canActivateChild'].flatMap((k) =>
       (p[k]?.items ?? [])
-        .map((g) => this.fn(g.text.replace(CALL_ARGUMENTS, ''), file))
+        .map((g) => this.bodyOf(g.text.replace(CALL_ARGUMENTS, ''), file))
         .filter((x) => x !== undefined),
     );
 
@@ -255,21 +257,22 @@ class RouteReader {
       return;
     }
 
-    const ref = view && refOf(view.text, file, this.cx);
+    const ref = view && refOf(view.text, file, this.context);
 
     const t =
-      ref && (this.cx.ix.exported(ref.file, ref.name) ?? ref.file.types.find((x) => x.name === ref.name));
+      ref &&
+      (this.context.index.exported(ref.file, ref.name) ?? ref.file.types.find((x) => x.name === ref.name));
 
     if (t && component(t)) this.out.push({ ...here, view: t, at: { file: t.file, line: t.line } });
   }
 
   private feedsOf(p: Record<string, Arg>, file: FileFacts): { name: string; does: Target }[] {
-    const feeds = Object.entries(p.resolve?.props ?? {})
-      .map(([name, a]) => ({ name, does: this.fn(a.text, file) }))
+    const feeds = Object.entries(p.resolve?.properties ?? {})
+      .map(([name, a]) => ({ name, does: this.bodyOf(a.text, file) }))
       .filter((x): x is Route['feeds'][number] => !!x.does);
 
     // `resources: orderResources` : une fonction rend un objet, une entrée par ressource.
-    const res = p.resources && this.fn(p.resources.text, file);
+    const res = p.resources && this.bodyOf(p.resources.text, file);
 
     if (res) for (const [name, does] of split(res)) feeds.push({ name, does });
 
@@ -279,7 +282,7 @@ class RouteReader {
 
 /** Sépare `{ a: …, b: … }`, rendu par une fonction, en autant de fonctions : chacune ne garde que ses appels. */
 function split(t: Target): [string, Target][] {
-  const body = t.fn.body;
+  const body = t.callable.body;
   const at = body.lastIndexOf('return {');
 
   if (at < 0) return [];
@@ -291,11 +294,13 @@ function split(t: Target): [string, Target][] {
       k,
       {
         ...t,
-        fn: {
-          ...t.fn,
+        callable: {
+          ...t.callable,
           name: k,
           body: text,
-          calls: t.fn.calls.filter((c) => text.includes(`${c.recv ? `${c.recv}.` : ''}${c.name}`)),
+          calls: t.callable.calls.filter((c) =>
+            text.includes(`${c.receiver ? `${c.receiver}.` : ''}${c.name}`),
+          ),
         },
       },
     ]);
@@ -346,12 +351,12 @@ export function written(text: string, at: Target, rs?: Resolver, depth = 0): str
   const id = OWN_FIELD.exec(t)?.[1];
 
   if (id) {
-    const l = at.fn.locals[id] ?? at.file.top.locals[id];
+    const l = at.callable.locals[id] ?? at.file.top.locals[id];
 
     if (l && l.text !== t) return written(l.text, at, rs, depth + 1);
     const f = at.owner?.fields.find((x) => x.name === id);
 
-    if (f?.init && LITERAL_START.test(f.init)) return written(f.init, at, rs, depth + 1);
+    if (f?.initializer && LITERAL_START.test(f.initializer)) return written(f.initializer, at, rs, depth + 1);
   }
 
   return [':x'];

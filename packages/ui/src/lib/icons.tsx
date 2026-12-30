@@ -16,7 +16,7 @@ const PATHS = {
   none: ['M6 12h12'],
   copy: ['M9 9h11v11H9zM5 15H4V4h11v1'],
   down: ['M6 9l6 6 6-6'],
-  seq: ['M6 3v18M18 3v18', 'M6 8h12M14.5 5l3.5 3-3.5 3M18 16H6M9.5 13L6 16l3.5 3'],
+  sequences: ['M6 3v18M18 3v18', 'M6 8h12M14.5 5l3.5 3-3.5 3M18 16H6M9.5 13L6 16l3.5 3'],
   out: ['M14 4h6v6M20 4l-9 9', 'M18 14v6H4V6h6'],
   classes: ['M4 4h7v6H4zM13 14h7v6h-7z', 'M7.5 10v7H13'],
 };

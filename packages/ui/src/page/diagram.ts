@@ -116,9 +116,9 @@ export interface DiagramOptions {
 }
 /** Un lien dessiné : ses deux bouts et les éléments SVG qui le montrent. */
 interface DrawnEdge {
-  a: string;
-  b: string;
-  els: SVGElement[];
+  from: string;
+  to: string;
+  elements: SVGElement[];
 }
 
 export type DiagramBox = HTMLDivElement & {
@@ -135,8 +135,8 @@ export function diagram(src: string, o: DiagramOptions = {}): DiagramBox {
 }
 
 class DiagramView {
-  private readonly src: string;
-  private readonly o: DiagramOptions;
+  private readonly source: string;
+  private readonly options: DiagramOptions;
   private readonly name: string;
   private readonly targets: Record<string, string> | undefined;
   private readonly onpick: ((id: string) => void) | undefined;
@@ -150,38 +150,38 @@ class DiagramView {
   private readonly view = h('div.view', { tabindex: '0' }, h('div.skeleton', 'Dessin du diagramme…'));
   private svg: SVGSVGElement | undefined;
   private held!: string[] | undefined;
-  private nodes: { el: SVGElement; id: string }[] = [];
+  private nodes: { element: SVGElement; id: string }[] = [];
   private edges: DrawnEdge[] = [];
   // Un clic dans le dessin lui donne la molette, jusqu'à ce que la souris en sorte.
   private held2 = false;
   private readonly hint = h('span.consigne', 'Cliquez dans le schéma pour zoomer à la molette');
-  private cam!: Camera;
+  private camera!: Camera;
   private full!: HTMLButtonElement;
   private more!: HTMLDetailsElement;
 
   constructor(src: string, o: DiagramOptions = {}) {
-    this.src = src;
-    this.o = o;
-    this.name = this.o.name ?? 'diagramme';
-    this.targets = this.o.targets;
-    this.onpick = this.o.onpick;
-    this.around = this.o.around;
-    this.max = this.o.max ?? HEIGHT.most;
-    this.legend = this.o.legend;
-    this.zoomLit = this.o.zoomLit;
-    this.decorate = this.o.decorate;
-    this.onresult = this.o.onresult;
+    this.source = src;
+    this.options = o;
+    this.name = this.options.name ?? 'diagramme';
+    this.targets = this.options.targets;
+    this.onpick = this.options.onpick;
+    this.around = this.options.around;
+    this.max = this.options.max ?? HEIGHT.most;
+    this.legend = this.options.legend;
+    this.zoomLit = this.options.zoomLit;
+    this.decorate = this.options.decorate;
+    this.onresult = this.options.onresult;
   }
 
   run(): DiagramBox {
-    const lit = this.o.lit;
+    const lit = this.options.lit;
 
     this.held = lit;
 
     this.catchWheel();
 
-    this.cam = camera(this.view, {
-      draw: ({ x, y, k }) => {
+    this.camera = camera(this.view, {
+      draw: ({ x, y, scale: k }) => {
         if (this.svg) this.svg.style.transform = `translate(${x}px,${y}px) scale(${k})`;
       },
       world: () => {
@@ -208,8 +208,8 @@ class DiagramView {
       h('summary.btn', 'Exporter'),
       h(
         'div.menu-list',
-        this.item('Copier la source Mermaid', () => copy(this.src, 'Source Mermaid copiée')),
-        this.item('Télécharger en .mmd', () => save(`${this.name}.mmd`, this.src)),
+        this.item('Copier la source Mermaid', () => copy(this.source, 'Source Mermaid copiée')),
+        this.item('Télécharger en .mmd', () => save(`${this.name}.mmd`, this.source)),
         this.item('Télécharger en .svg', () => this.saveSvg()),
       ),
     );
@@ -236,12 +236,12 @@ class DiagramView {
     const o = this.svg!.getBoundingClientRect();
 
     const rs = this.nodes
-      .filter((m) => (this.around ? m.el.classList.contains('lit') : ids.has(m.id)))
-      .map((m) => m.el.getBoundingClientRect());
+      .filter((m) => (this.around ? m.element.classList.contains('lit') : ids.has(m.id)))
+      .map((m) => m.element.getBoundingClientRect());
 
     const [l, t] = [Math.min(...rs.map((r) => r.left)), Math.min(...rs.map((r) => r.top))];
     const [w, q] = [Math.max(...rs.map((r) => r.right)) - l, Math.max(...rs.map((r) => r.bottom)) - t];
-    const f = this.cam.v.k;
+    const f = this.camera.eye.scale;
     const m = 70;
 
     this.place((l - o.left) / f - m, (t - o.top) / f - m, w / f + 2 * m, q / f + 2 * m, ZOOM.most);
@@ -277,8 +277,8 @@ class DiagramView {
         this.legend,
         this.hint,
         h('span.grow'),
-        h('button.btn', { onclick: () => this.cam.zoom(1 / ZOOM.step), ariaLabel: 'Réduire' }, '−'),
-        h('button.btn', { onclick: () => this.cam.zoom(ZOOM.step), ariaLabel: 'Agrandir' }, '+'),
+        h('button.btn', { onclick: () => this.camera.zoom(1 / ZOOM.step), ariaLabel: 'Réduire' }, '−'),
+        h('button.btn', { onclick: () => this.camera.zoom(ZOOM.step), ariaLabel: 'Agrandir' }, '+'),
         h('button.btn', { onclick: () => this.fit() }, 'Ajuster'),
         this.full,
         this.more,
@@ -316,7 +316,7 @@ class DiagramView {
   }
 
   private place(bx: number, by: number, bw: number, bh: number, top: number): void {
-    this.cam.set(this.cam.view([bx, by, bw, bh], top));
+    this.camera.set(this.camera.view([bx, by, bw, bh], top));
   }
 
   /** Sur un petit écran, tout montrer rendrait le texte illisible : on ouvre à une taille lisible, à parcourir du doigt. */
@@ -327,11 +327,11 @@ class DiagramView {
   private begin(): void {
     this.fit();
 
-    if (this.svg && this.cam.v.k < this.small()) {
+    if (this.svg && this.camera.eye.scale < this.small()) {
       const k = this.small();
 
-      this.cam.set({
-        k,
+      this.camera.set({
+        scale: k,
         x: 8,
         y: Math.max(LEAST_TOP, (this.view.clientHeight - this.svg.viewBox.baseVal.height * k) / 2),
       });
@@ -352,15 +352,15 @@ class DiagramView {
     const near = new Set(ids);
 
     for (const e of this.edges) {
-      const on = only && ids.size > 1 ? ids.has(e.a) && ids.has(e.b) : ids.has(e.a) || ids.has(e.b);
+      const on = only && ids.size > 1 ? ids.has(e.from) && ids.has(e.to) : ids.has(e.from) || ids.has(e.to);
 
-      e.els.forEach((x) => x.classList.toggle('lit', on));
-      if (on && !only) near.add(e.a).add(e.b);
+      e.elements.forEach((x) => x.classList.toggle('lit', on));
+      if (on && !only) near.add(e.from).add(e.to);
     }
 
     for (const m of this.nodes) {
-      m.el.classList.toggle('lit', near.has(m.id));
-      m.el.classList.toggle('main', ids.has(m.id));
+      m.element.classList.toggle('lit', near.has(m.id));
+      m.element.classList.toggle('main', ids.has(m.id));
     }
   }
 
@@ -379,9 +379,9 @@ class DiagramView {
   }
 
   private wire(): void {
-    this.nodes = [...this.svg!.querySelectorAll<SVGElement>('.node')].map((el) => ({
-      el,
-      id: el.dataset.id ?? '',
+    this.nodes = [...this.svg!.querySelectorAll<SVGElement>('.node')].map((element) => ({
+      element,
+      id: element.dataset.id ?? '',
     }));
 
     const known = new Set(this.nodes.map((m) => m.id));
@@ -394,17 +394,20 @@ class DiagramView {
     });
 
     this.edges = [...at]
-      .map(([id, els]) => {
+      .map(([id, elements]) => {
         const mid = id.replace(EDGE_ID_PREFIX, '').replace(EDGE_ID_SUFFIX, '');
-        const a = [...known].find((c) => mid.startsWith(c + '_') && known.has(mid.slice(c.length + 1)));
+        const from = [...known].find((c) => mid.startsWith(c + '_') && known.has(mid.slice(c.length + 1)));
 
-        return a && { a, b: mid.slice(a.length + 1), els };
+        return from && { from, to: mid.slice(from.length + 1), elements };
       })
       .filter(Boolean) as DrawnEdge[];
 
     if (this.decorate) {
-      this.nodes.forEach((m) => this.real(m.id) && this.decorate!(m.el, this.real(m.id)!));
-      this.edges.forEach((e) => e.els.forEach((el) => this.decorate!(el, this.real(e.a)!, this.real(e.b))));
+      this.nodes.forEach((m) => this.real(m.id) && this.decorate!(m.element, this.real(m.id)!));
+
+      this.edges.forEach((e) =>
+        e.elements.forEach((el) => this.decorate!(el, this.real(e.from)!, this.real(e.to))),
+      );
     }
 
     for (const m of this.nodes) {
@@ -412,30 +415,30 @@ class DiagramView {
     }
   }
 
-  private wireNode(m: { el: SVGElement; id: string }): void {
+  private wireNode(m: { element: SVGElement; id: string }): void {
     const key = this.targets?.[m.id];
 
-    m.el.addEventListener('mouseenter', () => this.focus(new Set([m.id])));
-    m.el.addEventListener('mouseleave', this.rest);
+    m.element.addEventListener('mouseenter', () => this.focus(new Set([m.id])));
+    m.element.addEventListener('mouseleave', this.rest);
     if (!key || !this.onpick || key.startsWith('c:') || key.startsWith('x:')) return;
-    m.el.classList.add('pick');
-    m.el.dataset.cible = key.startsWith('p:') ? key : `t:${key}`;
-    m.el.setAttribute('tabindex', '0');
-    m.el.setAttribute('role', 'button');
+    m.element.classList.add('pick');
+    m.element.dataset.cible = key.startsWith('p:') ? key : `t:${key}`;
+    m.element.setAttribute('tabindex', '0');
+    m.element.setAttribute('role', 'button');
 
-    m.el.addEventListener('click', () => {
+    m.element.addEventListener('click', () => {
       this.onpick!(key.replace(PROJECT_PREFIX, ''));
     });
 
-    m.el.addEventListener('keydown', (e) => {
+    m.element.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         this.onpick!(key.replace(PROJECT_PREFIX, ''));
       }
     });
 
-    m.el.addEventListener('focus', () => this.focus(new Set([m.id])));
-    m.el.addEventListener('blur', this.rest);
+    m.element.addEventListener('focus', () => this.focus(new Set([m.id])));
+    m.element.addEventListener('blur', this.rest);
   }
 
   private spread(on: boolean): void {
@@ -490,7 +493,7 @@ class DiagramView {
   }
 
   private async render(id: string): Promise<void> {
-    const out = await mermaid.render(id, skin(this.src));
+    const out = await mermaid.render(id, skin(this.source));
 
     this.view.innerHTML = out.svg;
     this.svg = this.view.querySelector('svg')!;

@@ -137,7 +137,7 @@ function parseHeader(head: Uint8Array): Header {
 class ByteReader {
   readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
   #buffer: Uint8Array = new Uint8Array(0);
-  #at = 0;
+  #position = 0;
 
   constructor(stream: ReadableStream<Uint8Array>) {
     this.#reader = stream.getReader();
@@ -148,7 +148,7 @@ class ByteReader {
     const out = new Uint8Array(keep ? n : 0);
 
     for (let got = 0; got < n;) {
-      if (this.#at === this.#buffer.length) {
+      if (this.#position === this.#buffer.length) {
         const r = await this.#reader.read();
 
         if (r.done) {
@@ -157,15 +157,15 @@ class ByteReader {
           return undefined;
         }
 
-        [this.#buffer, this.#at] = [r.value, 0];
+        [this.#buffer, this.#position] = [r.value, 0];
         continue;
       }
 
-      const k = Math.min(n - got, this.#buffer.length - this.#at);
+      const k = Math.min(n - got, this.#buffer.length - this.#position);
 
-      if (keep) out.set(this.#buffer.subarray(this.#at, this.#at + k), got);
+      if (keep) out.set(this.#buffer.subarray(this.#position, this.#position + k), got);
       got += k;
-      this.#at += k;
+      this.#position += k;
     }
 
     return out;

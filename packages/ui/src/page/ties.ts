@@ -18,7 +18,7 @@ export interface Tie {
 /** Les références de code entre modules. */
 function referenceTies(): Tie[] {
   const out: Tie[] = [];
-  const bad = new Map(marks.filter((m) => m.kind === 'ref').map((m) => [`${m.from}>${m.to}`, m.f]));
+  const bad = new Map(marks.filter((m) => m.kind === 'ref').map((m) => [`${m.from}>${m.to}`, m.finding]));
 
   for (const r of V.refs)
     if (r.status !== 'structurelle' && r.from !== r.to) {

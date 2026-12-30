@@ -87,38 +87,39 @@ export function screenViews(head: Snapshot, r?: Review): ScreenView[] {
 }
 
 interface MergeUsesInput {
-  ub: Map<string, Screen['uses'][number]>;
-  ua: Map<string, Screen['uses'][number]>;
+  baseUses: Map<string, Screen['uses'][number]>;
+  headUses: Map<string, Screen['uses'][number]>;
   compared: boolean;
-  ns: Map<string, Status | undefined>;
-  es: Map<string, ScreenEdgeView>;
+  statuses: Map<string, Status | undefined>;
+  edges: Map<string, ScreenEdgeView>;
 }
 
 class ScreenComparer {
-  private readonly r: Review | undefined;
+  private readonly review: Review | undefined;
   private readonly sequences: Map<string, SequenceView>;
   // Une classe renommée ou déplacée reste le même bloc.
   private readonly types: Map<string, string>;
   private left!: Screen[];
 
   constructor(head: Snapshot, r?: Review) {
-    this.r = r;
+    this.review = r;
 
     this.sequences = new Map(
-      sequenceViews(head, this.r, (s) =>
+      sequenceViews(head, this.review, (s) =>
         s.screens.flatMap((x) => x.uses.flatMap((u) => (u.sequence ? [u.sequence] : []))),
       ).map((q) => [q.key, q]),
     );
 
     this.types = new Map(
-      this.r?.types.filter((t) => t.old && t.old.id !== t.type.id).map((t) => [t.old!.id, t.type.id]) ?? [],
+      this.review?.types.filter((t) => t.old && t.old.id !== t.type.id).map((t) => [t.old!.id, t.type.id]) ??
+        [],
     );
   }
 
   run(head: Snapshot): ScreenView[] {
-    if (!this.r) return head.screens.map((s) => this.merge(undefined, s));
+    if (!this.review) return head.screens.map((s) => this.merge(undefined, s));
 
-    this.left = this.r.base.screens.map(this.moved);
+    this.left = this.review.base.screens.map(this.moved);
 
     const out: ScreenView[] = [];
 
@@ -182,7 +183,7 @@ class ScreenComparer {
 
   private merge(a: Screen | undefined, b: Screen | undefined): ScreenView {
     const s = (b ?? a)!;
-    const compared = !!this.r;
+    const compared = !!this.review;
     const [na, nb] = [a, b].map((x) => new Map(x?.nodes.map((n) => [n.id, n]) ?? []));
 
     const nodes = mergeNodes(nb, na, compared);
@@ -195,7 +196,7 @@ class ScreenComparer {
     const es = new Map(edges.map((e) => [e.id, e]));
     const [ua, ub] = [a, b].map((x) => new Map(x?.uses.map((u) => [u.node, u]) ?? []));
 
-    const uses = this.mergeUses({ ub, ua, compared, ns, es });
+    const uses = this.mergeUses({ baseUses: ub, headUses: ua, compared, statuses: ns, edges: es });
 
     fold(nodes, edges, uses, [...(a?.nodes ?? []), ...(b?.nodes ?? [])]);
 
@@ -227,7 +228,13 @@ class ScreenComparer {
     };
   }
 
-  private mergeUses({ ub, ua, compared, ns, es }: MergeUsesInput): UseView[] {
+  private mergeUses({
+    baseUses: ub,
+    headUses: ua,
+    compared,
+    statuses: ns,
+    edges: es,
+  }: MergeUsesInput): UseView[] {
     const uses = [...new Set([...ub.keys(), ...ua.keys()])].map((node): UseView => {
       const [o, n] = [ua.get(node), ub.get(node)];
       const mine = new Set(n?.edges);

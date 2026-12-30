@@ -36,7 +36,7 @@ const members = (t: TypeDecl) => ({
     .filter((m) => m.name !== '<init>' && m.visibility !== 'private')
     .map(
       (m) =>
-        `${m.kind === 'constructor' ? 'new ' : ''}${m.name}(${m.params.map((p) => (p.type ? `${p.name}: ${p.type}` : p.name)).join(', ')})${m.ret ? `: ${m.ret}` : ''}`,
+        `${m.kind === 'constructor' ? 'new ' : ''}${m.name}(${m.parameters.map((p) => (p.type ? `${p.name}: ${p.type}` : p.name)).join(', ')})${m.returnType ? `: ${m.returnType}` : ''}`,
     ),
 });
 

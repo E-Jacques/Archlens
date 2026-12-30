@@ -25,8 +25,8 @@ const view = await shelf.view(key).catch(() => undefined);
 if (!view) location.replace('index.html');
 else {
   document.getElementById('data')!.textContent = view;
-  for (const src of ['mermaid.js', 'page.js'])
+  for (const source of ['mermaid.js', 'page.js'])
     await new Promise((ok) => {
-      document.body.append(Object.assign(document.createElement('script'), { src, onload: ok }));
+      document.body.append(Object.assign(document.createElement('script'), { src: source, onload: ok }));
     });
 }

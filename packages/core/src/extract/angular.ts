@@ -20,7 +20,7 @@ const STORE_FEATURE = /^with[A-Z]\w*$/;
 
 export interface Tools {
   fill(fn: Fn, n: N): Fn;
-  arg(n: N): Arg;
+  readArgument(n: N): Arg;
 }
 
 const isFn = (n: N | null | undefined): n is N => !!n && FUNCTION_NODE.test(n.type);
@@ -51,13 +51,13 @@ export const isRoutes = (type: string, v: N | null): boolean =>
   (v?.type === 'satisfies_expression' && ROUTES_TYPE.test(kids(v).at(-1)?.text ?? ''));
 
 /** Ce que rend une fonction : l'objet de `() => ({…})` ou de son `return`. */
-function returned(f: N): { obj: N | null; block: N | null } {
+function returned(f: N): { object: N | null; block: N | null } {
   const body = bare(fld(f, 'body'));
 
-  if (body?.type !== 'statement_block') return { obj: body, block: null };
+  if (body?.type !== 'statement_block') return { object: body, block: null };
 
   return {
-    obj: bare(
+    object: bare(
       kids(
         kids(body)
           .filter((k) => k.type === 'return_statement')
@@ -98,29 +98,30 @@ function asMethod(fn: Fn, n: Names): Fn {
 
     // `const loadOne = config.loadOne; … loadOne(id)`
     const alias =
-      c.recv === undefined &&
+      c.receiver === undefined &&
       cfg?.name &&
       new RegExp(`^${cfg.name}\\.(\\w+)$`).exec(fn.locals[c.name]?.text ?? '')?.[1];
 
     if (alias) {
-      c.recv = 'this';
+      c.receiver = 'this';
       c.name = cfg!.prefix + alias;
       continue;
     }
 
     if (
       cfg &&
-      ((c.recv !== undefined && c.recv === cfg.name) || (c.recv === undefined && cfg.members.has(c.name)))
+      ((c.receiver !== undefined && c.receiver === cfg.name) ||
+        (c.receiver === undefined && cfg.members.has(c.name)))
     ) {
-      c.recv = 'this';
+      c.receiver = 'this';
       c.name = cfg.prefix + c.name;
       continue;
     }
 
-    if (c.recv === undefined) {
-      if (n.members.has(c.name)) c.recv = 'this';
-    } else c.recv = swap(c.recv, n);
-    for (const a of c.args) a.text = swap(a.text, n);
+    if (c.receiver === undefined) {
+      if (n.members.has(c.name)) c.receiver = 'this';
+    } else c.receiver = swap(c.receiver, n);
+    for (const a of c.argumentList) a.text = swap(a.text, n);
   }
 
   for (const l of fn.loops) l.over = swap(l.over, n);
@@ -147,7 +148,7 @@ class SignalStoreReader {
   private readonly tools: Tools;
   private readonly owner: N | undefined;
   private readonly root: N;
-  private t!: TypeDecl;
+  private type!: TypeDecl;
   // `withX(config)` : ses appels à `config.load()` visent la fonction que donne le magasin.
   private config: Names['config'] | undefined;
 
@@ -162,12 +163,12 @@ class SignalStoreReader {
 
     if (kind !== 'signalStore' && kind !== 'signalStoreFeature') return undefined;
 
-    this.t = emptyType(name, 'class', 'typescript', file, at);
+    this.type = emptyType(name, 'class', 'typescript', file, at);
 
-    this.t.annotations = [annotation(kind, kind)];
+    this.type.annotations = [annotation(kind, kind)];
 
     if (this.owner) {
-      const p = this.params(this.owner)[0];
+      const p = this.parametersOf(this.owner)[0];
       const pat = p && (fld(p, 'pattern') ?? p);
 
       if (pat)
@@ -182,7 +183,7 @@ class SignalStoreReader {
 
     kids(fld(v!, 'arguments')).forEach(this.feature);
 
-    return this.t;
+    return this.type;
   }
 
   private readonly feature = (x: N | null): void => {
@@ -198,7 +199,7 @@ class SignalStoreReader {
         const r = returned(first);
         const n = this.names(first, r.block);
 
-        this.custom(r.obj, n);
+        this.custom(r.object, n);
       }
 
       return;
@@ -223,7 +224,7 @@ class SignalStoreReader {
       return;
     }
 
-    const r = isFn(first) ? returned(first) : { obj: first, block: null };
+    const r = isFn(first) ? returned(first) : { object: first, block: null };
 
     const n: Names = isFn(first)
       ? this.names(first, r.block)
@@ -231,7 +232,7 @@ class SignalStoreReader {
 
     this.readBlock(r, n);
 
-    for (const p of kids(r.obj)) {
+    for (const p of kids(r.object)) {
       this.readProperty(p, kind, first, n);
     }
   };
@@ -245,7 +246,7 @@ class SignalStoreReader {
     if (!key) return;
 
     if (p.type === 'shorthand_property_identifier') {
-      const m = this.t.methods.find((q) => q.name === key);
+      const m = this.type.methods.find((q) => q.name === key);
 
       if (m) m.visibility = 'public';
 
@@ -255,21 +256,21 @@ class SignalStoreReader {
     if (STORE_FEATURE_WITH_FUNCTIONS.test(kind) && isFn(val)) {
       const own =
         kind === 'withHooks' && !isFn(first)
-          ? { ...n, self: this.params(val).map((q) => (fld(q, 'pattern') ?? q).text) }
+          ? { ...n, self: this.parametersOf(val).map((q) => (fld(q, 'pattern') ?? q).text) }
           : n;
 
       this.method(key, p, val, own);
     } else if (val)
       this.add(
         mkField(key, injected(val), p, {
-          init: swap(compact(val, MAX_INIT_TEXT), n),
+          initializer: swap(compact(val, MAX_INIT_TEXT), n),
           visibility: key.startsWith('_') ? 'private' : 'public',
           annotations: kind === 'withComputed' ? [annotation('computed', '')] : [],
         }),
       );
   }
 
-  private readBlock(r: { obj: N | null; block: N | null }, n: Names): void {
+  private readBlock(r: { object: N | null; block: N | null }, n: Names): void {
     for (const k of kids(r.block)) {
       if (isFn(k)) this.method(fld(k, 'name')!.text, k, k, n, true);
 
@@ -279,14 +280,14 @@ class SignalStoreReader {
         if (isFn(v)) this.method(fld(d, 'name')!.text, d, v, n, true);
         else if (injected(v))
           this.add(
-            mkField(fld(d, 'name')!.text, injected(v), d, { visibility: 'private', init: compact(v) }),
+            mkField(fld(d, 'name')!.text, injected(v), d, { visibility: 'private', initializer: compact(v) }),
           );
       }
     }
   }
 
   private readState(first: N | null): void {
-    let o = isFn(first) ? returned(first).obj : first;
+    let o = isFn(first) ? returned(first).object : first;
 
     if (o?.type === 'identifier') o = this.objectNamed(o.text);
 
@@ -295,23 +296,23 @@ class SignalStoreReader {
 
       if (k)
         this.add(
-          mkField(k, '', p, { init: compact(fld(p, 'value')), annotations: [annotation('état', '')] }),
+          mkField(k, '', p, { initializer: compact(fld(p, 'value')), annotations: [annotation('état', '')] }),
         );
     }
   }
 
   private add(f: ReturnType<typeof mkField>): void {
-    if (!this.t.fields.some((x) => x.name === f.name)) this.t.fields.push(f);
+    if (!this.type.fields.some((x) => x.name === f.name)) this.type.fields.push(f);
   }
 
-  private params(f: N): N[] {
+  private parametersOf(f: N): N[] {
     return kids(fld(f, 'parameters') ?? fld(f, 'parameter'));
   }
 
   private names(f: N, block: N | null): Names {
     const n: Names = { self: [], members: new Set(), config: this.config };
 
-    this.params(f).forEach((p, i) => {
+    this.parametersOf(f).forEach((p, i) => {
       const pat = fld(p, 'pattern') ?? (p.type === 'identifier' ? p : null);
       // `(store, http = inject(Http))` : un service donné par défaut est un champ comme un autre.
       const type = injected(fld(p, 'value'));
@@ -322,7 +323,7 @@ class SignalStoreReader {
         this.add(
           mkField(pat.text, type || (fld(p, 'type')?.text.replace(TYPE_COLON, '') ?? ''), p, {
             visibility: 'private',
-            init: compact(fld(p, 'value')),
+            initializer: compact(fld(p, 'value')),
           }),
         );
       } else if (pat?.type === 'identifier') n.self.push(pat.text);
@@ -344,7 +345,7 @@ class SignalStoreReader {
     const m = asMethod(this.tools.fill(emptyFn(key, 'method', at), f), n);
 
     if (hidden || key.startsWith('_') || key.startsWith('$')) m.visibility = 'private';
-    if (!this.t.methods.some((x) => x.name === key)) this.t.methods.push(m);
+    if (!this.type.methods.some((x) => x.name === key)) this.type.methods.push(m);
   }
 
   private objectNamed(id: string): N | null {
@@ -360,7 +361,7 @@ class SignalStoreReader {
     const name = callee(f);
 
     if (!STORE_FEATURE.test(name)) return;
-    if (!this.t.extends.includes(name)) this.t.extends.push(name);
+    if (!this.type.extends.includes(name)) this.type.extends.push(name);
 
     for (const a of kids(fld(f!, 'arguments')))
       for (const p of kids(bare(a))) {

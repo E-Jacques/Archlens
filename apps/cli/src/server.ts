@@ -132,20 +132,20 @@ interface Analysis {
 
 class LocalServer {
   private readonly root: string;
-  private readonly o: { port?: number; exclude?: string[]; includeTests?: boolean };
+  private readonly options: { port?: number; exclude?: string[]; includeTests?: boolean };
   private readonly key = randomBytes(KEY_BYTES).toString('base64url');
   private readonly token = account();
   private readonly views = new Map<string, Analysis>();
-  private gh!: GitHub;
+  private gitHub!: GitHub;
   private server!: Server;
 
   constructor(root: string, o: { port?: number; exclude?: string[]; includeTests?: boolean } = {}) {
     this.root = root;
-    this.o = o;
+    this.options = o;
   }
 
   async run(): Promise<App> {
-    this.gh = gitHub(this.read, () => !!this.token.get());
+    this.gitHub = gitHub(this.read, () => !!this.token.get());
 
     this.server = createServer((q, r) => {
       this.handle(q, r).catch((e: Error) => {
@@ -166,12 +166,12 @@ class LocalServer {
       this.server.once('error', (e: NodeJS.ErrnoException) =>
         no(
           e.code === 'EADDRINUSE'
-            ? new UserError(`Le port ${this.o.port} est déjà pris. Choisissez-en un autre avec --port.`)
+            ? new UserError(`Le port ${this.options.port} est déjà pris. Choisissez-en un autre avec --port.`)
             : e,
         ),
       );
 
-      this.server.listen(this.o.port ?? 0, '127.0.0.1', ok);
+      this.server.listen(this.options.port ?? 0, '127.0.0.1', ok);
     });
 
     const closed = new Promise<void>((ok) => {
@@ -224,8 +224,8 @@ class LocalServer {
     const id = createHash('sha256').update(JSON.stringify(q)).digest('hex').slice(0, ID_LENGTH);
 
     const opts = {
-      exclude: this.o.exclude,
-      includeTests: this.o.includeTests,
+      exclude: this.options.exclude,
+      includeTests: this.options.includeTests,
       lenient: true,
       onProgress: (detail: string) => say({ step: 2, detail }),
     };
@@ -235,13 +235,13 @@ class LocalServer {
 
     if (q.kind === 'distant') {
       say({ step: 0 });
-      const t = await this.gh.target(q.repo, q.number, '', signal);
+      const t = await this.gitHub.target(q.repo, q.number, '', signal);
 
       stamp = t.id;
       if (this.views.get(id)?.stamp === stamp) return id;
       say({ step: 1, title: t.title });
 
-      const loaded = await this.gh.load(t, {
+      const loaded = await this.gitHub.load(t, {
         signal,
         max: MAX_ARCHIVE,
         onBytes: (bytes) => say({ step: 1, bytes }),
@@ -408,7 +408,7 @@ class LocalServer {
         headers: { ...gitHubHeaders(this.token.get()), 'content-type': 'application/json' },
       });
 
-    return this.json(r, await publish(this.gh, write, request.repo, request.number, x.remarks, x.sha));
+    return this.json(r, await publish(this.gitHub, write, request.repo, request.number, x.remarks, x.sha));
   }
 
   private async relay(

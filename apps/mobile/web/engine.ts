@@ -5,7 +5,7 @@ import { toJob, type Loaded } from '@archlens/github/client.ts';
 import { run } from '@archlens/github/run.ts';
 
 // Les grammaires sont servies à côté du worker.
-setGrammars({ wasm: (g) => `tree-sitter-${g}.wasm`, init: { locateFile: (f: string) => f } });
+setGrammars({ wasm: (g) => `tree-sitter-${g}.wasm`, options: { locateFile: (f: string) => f } });
 
 onmessage = async ({ data }: MessageEvent<Loaded>) => {
   try {

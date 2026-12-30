@@ -44,7 +44,7 @@ function str(n: N): Str | undefined {
     }
     case 'identifier':
     case 'field_access':
-      return [{ ref: n.text }];
+      return [{ reference: n.text }];
     case 'parenthesized_expression':
     case 'cast_expression': {
       const k = kids(n);
@@ -56,7 +56,7 @@ function str(n: N): Str | undefined {
       const l = str(fld(n, 'left')!);
       const r = str(fld(n, 'right')!);
 
-      return l || r ? [...(l ?? [{ ref: '?' }]), ...(r ?? [{ ref: '?' }])] : undefined;
+      return l || r ? [...(l ?? [{ reference: '?' }]), ...(r ?? [{ reference: '?' }])] : undefined;
     }
     case 'method_invocation':
       return callText(n);
@@ -83,23 +83,23 @@ function callText(n: N): Str | undefined {
     const f = str(fmt);
     const rest = name === 'format' ? args.slice(1) : args;
 
-    if (f?.length === 1 && 'lit' in f[0]) {
+    if (f?.length === 1 && 'literal' in f[0]) {
       const out: Str = [];
 
-      f[0].lit.split(FORMAT_SPECIFIER).forEach((s, i) => {
-        if (i) out.push(...((rest[i - 1] && str(rest[i - 1])) || [{ ref: 'arg' }]));
-        out.push({ lit: s });
+      f[0].literal.split(FORMAT_SPECIFIER).forEach((s, i) => {
+        if (i) out.push(...((rest[i - 1] && str(rest[i - 1])) || [{ reference: 'arg' }]));
+        out.push({ literal: s });
       });
 
       return out;
     }
   }
 
-  return [{ ref: `${name}()` }];
+  return [{ reference: `${name}()` }];
 }
 
 function arg(n: N): Arg {
-  const a: Arg = { text: compact(n), str: str(n), start: n.startIndex, end: n.endIndex };
+  const a: Arg = { text: compact(n), string: str(n), start: n.startIndex, end: n.endIndex };
 
   if (n.type === 'element_value_array_initializer' || n.type === 'array_initializer')
     a.items = kids(n).map(arg);
@@ -126,9 +126,9 @@ function anno(n: N): Annotation {
 }
 
 interface Mods {
-  vis: Visibility;
+  visibility: Visibility;
   words: Set<string>;
-  annos: Annotation[];
+  annotations: Annotation[];
 }
 
 function mods(n: N): Mods {
@@ -150,11 +150,11 @@ function mods(n: N): Mods {
         ? 'protected'
         : 'package';
 
-  return { vis, words, annos };
+  return { visibility: vis, words, annotations: annos };
 }
 
 const hooks: BodyHooks = {
-  str,
+  evaluate: str,
   visit(n, fn) {
     switch (n.type) {
       case 'method_invocation':
@@ -186,7 +186,7 @@ const hooks: BodyHooks = {
 
         break;
       case 'enhanced_for_statement':
-        fn.loops.push({ over: compact(fld(n, 'value')), vars: [fld(n, 'name')?.text ?? ''] });
+        fn.loops.push({ over: compact(fld(n, 'value')), variables: [fld(n, 'name')?.text ?? ''] });
         break;
       case 'variable_declarator':
         visitVariable(n, fn);
@@ -238,10 +238,10 @@ function visitCall(n: N, fn: Fn): void {
             ? [p.text]
             : kids(p).map((x) => fld(x, 'name')?.text ?? x.text);
 
-        fn.loops.push({ over: compact(obj), vars });
+        fn.loops.push({ over: compact(obj), variables: vars });
         if (each) fn.flows.push(eachFlow(a, compact(obj), vars));
       } else if (a.type === 'method_reference') {
-        fn.loops.push({ over: compact(obj), vars: [kids(a)[0]?.text ?? ''] });
+        fn.loops.push({ over: compact(obj), variables: [kids(a)[0]?.text ?? ''] });
         if (each) fn.flows.push(eachFlow(a, compact(obj), []));
       }
     }
@@ -251,13 +251,15 @@ function params(n: N | null): Param[] {
   return kids(n).flatMap((p) => {
     if (p.type === 'formal_parameter')
       return [
-        { name: fld(p, 'name')?.text ?? '', type: compact(fld(p, 'type')), annotations: mods(p).annos },
+        { name: fld(p, 'name')?.text ?? '', type: compact(fld(p, 'type')), annotations: mods(p).annotations },
       ];
 
     if (p.type === 'spread_parameter') {
       const k = kids(p).filter((x) => x.type !== 'modifiers');
 
-      return [{ name: fld(k[1], 'name')?.text ?? '', type: `${k[0].text}[]`, annotations: mods(p).annos }];
+      return [
+        { name: fld(k[1], 'name')?.text ?? '', type: `${k[0].text}[]`, annotations: mods(p).annotations },
+      ];
     }
 
     return [];
@@ -288,38 +290,38 @@ export function extractJava(path: string, root: N): FileFacts {
 }
 
 interface ReadMemberInput {
-  c: N;
+  node: N;
   outer: string;
   name: string;
   member: (c: N) => void;
-  t: TypeDecl;
-  init: Fn;
+  type: TypeDecl;
+  initializer: Fn;
   kind: TypeKind;
 }
 
 class JavaFile {
   private readonly path: string;
   private readonly root: N;
-  private readonly f: FileFacts;
+  private readonly file: FileFacts;
 
   constructor(path: string, root: N) {
     this.path = path;
     this.root = root;
-    this.f = emptyFile(this.path, 'java', this.root);
+    this.file = emptyFile(this.path, 'java', this.root);
   }
 
   run(): FileFacts {
     for (const n of kids(this.root)) {
       if (n.type === 'package_declaration')
-        this.f.pkg = kids(n).find((k) => IDENTIFIER_NODE.test(k.type))?.text;
+        this.file.packageName = kids(n).find((k) => IDENTIFIER_NODE.test(k.type))?.text;
       else if (n.type === 'import_declaration') {
         const full = kids(n).find((k) => IDENTIFIER_NODE.test(k.type))!.text;
         const wildcard = kids(n).some((k) => k.type === 'asterisk');
         const i = full.lastIndexOf('.');
 
-        if (wildcard) this.f.imports.push({ source: full, name: '*', local: '*' });
+        if (wildcard) this.file.imports.push({ source: full, name: '*', local: '*' });
         else
-          this.f.imports.push({
+          this.file.imports.push({
             source: full.slice(0, i),
             name: full.slice(i + 1),
             local: full.slice(i + 1),
@@ -327,9 +329,9 @@ class JavaFile {
       } else if (KINDS[n.type]) this.visitType(n, '');
     }
 
-    this.f.types.sort((a, b) => a.line - b.line);
+    this.file.types.sort((a, b) => a.line - b.line);
 
-    return this.f;
+    return this.file;
   }
 
   private visitType(n: N, outer: string): void {
@@ -340,9 +342,9 @@ class JavaFile {
     if (outer) t.id = `${this.path}#${outer}.${name}`;
     const m = mods(n);
 
-    t.annotations = m.annos;
+    t.annotations = m.annotations;
     t.isAbstract = m.words.has('abstract') || kind === 'interface';
-    t.isExported = m.vis === 'public';
+    t.isExported = m.visibility === 'public';
     t.typeParams = typeParams(n);
     const sup = fld(n, 'superclass');
 
@@ -370,15 +372,23 @@ class JavaFile {
     init.visibility = 'private';
 
     const member = (c: N) => {
-      return this.readMember({ c, outer, name, member, t, init, kind });
+      return this.readMember({ node: c, outer, name, member, type: t, initializer: init, kind });
     };
 
     kids(fld(n, 'body')).forEach(member);
-    if (init.calls.length || init.refs.length) t.methods.push(init);
-    this.f.types.push(t);
+    if (init.calls.length || init.references.length) t.methods.push(init);
+    this.file.types.push(t);
   }
 
-  private readMember({ c, outer, name, member, t, init, kind }: ReadMemberInput): void {
+  private readMember({
+    node: c,
+    outer,
+    name,
+    member,
+    type: t,
+    initializer: init,
+    kind,
+  }: ReadMemberInput): void {
     if (KINDS[c.type]) return this.visitType(c, outer ? `${outer}.${name}` : name);
     if (c.type === 'enum_body_declarations') return kids(c).forEach(member);
 
@@ -410,17 +420,17 @@ class JavaFile {
       const v = fld(d, 'value');
 
       const fd = mkField(fld(d, 'name')!.text, compact(fld(c, 'type')), d, {
-        visibility: constant ? 'public' : fm.vis,
+        visibility: constant ? 'public' : fm.visibility,
         isStatic: constant || fm.words.has('static'),
         readonly: constant || fm.words.has('final'),
-        annotations: fm.annos,
+        annotations: fm.annotations,
         value: v ? str(v) : undefined,
-        init: v ? compact(v) : undefined,
+        initializer: v ? compact(v) : undefined,
       });
 
       t.fields.push(fd);
       if (v) collect(v, init, hooks);
-      if (fd.value && fd.isStatic) this.f.constants[fd.name] ??= fd.value;
+      if (fd.value && fd.isStatic) this.file.constants[fd.name] ??= fd.value;
     }
   }
 }
@@ -431,10 +441,10 @@ function readMethod(c: N, name: string, kind: string, t: TypeDecl): void {
   const body = fld(c, 'body');
   const fn: Fn = emptyFn(ctor ? name : fld(c, 'name')!.text, ctor ? 'constructor' : 'method', c);
 
-  fn.params = params(fld(c, 'parameters'));
-  fn.ret = ctor ? undefined : compact(fld(c, 'type'));
-  fn.annotations = mm.annos;
-  fn.visibility = kind === 'interface' && mm.vis === 'package' ? 'public' : mm.vis;
+  fn.parameters = params(fld(c, 'parameters'));
+  fn.returnType = ctor ? undefined : compact(fld(c, 'type'));
+  fn.annotations = mm.annotations;
+  fn.visibility = kind === 'interface' && mm.visibility === 'package' ? 'public' : mm.visibility;
   fn.isStatic = mm.words.has('static');
   fn.isAbstract = !body && !ctor;
   fn.body = body?.text ?? '';

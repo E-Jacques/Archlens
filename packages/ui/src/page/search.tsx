@@ -23,10 +23,10 @@ const BLANKS = /\s+/;
 interface Entry {
   kind: string;
   label: string;
-  sub?: string;
+  subtitle?: string;
   run: () => void;
 }
-type Hit = Entry & { right: string; hay: string; name: string; caps: string };
+type Hit = Entry & { right: string; haystack: string; name: string; caps: string };
 let cache: Hit[] | undefined;
 const kinds = KIND;
 
@@ -60,7 +60,7 @@ const moduleEntries = (): Entry[] => [
   ...code.map((p) => ({
     kind: 'Module',
     label: p.name,
-    sub: systems.get(systemOf.get(p.id)!)?.name,
+    subtitle: systems.get(systemOf.get(p.id)!)?.name,
     run: () => showProject(p.id),
   })),
   ...V.projects
@@ -78,7 +78,7 @@ const findingEntries = (): Entry[] => [
   ...V.patterns.map((p) => ({
     kind: 'Pattern',
     label: p.pattern,
-    sub: p.subject,
+    subtitle: p.subject,
     run: () => go('patterns', p.key),
   })),
   ...exchanges().map((x) => ({
@@ -94,7 +94,7 @@ const caseEntries = (): Entry[] => [
     {
       kind: 'Écran',
       label: s.title,
-      sub: `${s.path}, ${pname(s.app)}`,
+      subtitle: `${s.path}, ${pname(s.app)}`,
       run: () => go('sequences', `scr:${s.key}`),
     },
     ...s.uses
@@ -103,14 +103,14 @@ const caseEntries = (): Entry[] => [
       .map((n) => ({
         kind: 'Action',
         label: n.name,
-        sub: s.title,
+        subtitle: s.title,
         run: () => go('sequences', `scr:${s.key}::${n.id}`),
       })),
   ]),
   ...V.sequences.map((q) => ({
     kind: 'Séquence',
     label: q.label,
-    sub: pname(q.project),
+    subtitle: pname(q.project),
     run: () => go('sequences', q.key),
   })),
 ];
@@ -122,21 +122,21 @@ const classEntries = (): Entry[] => [
     .map((m) => ({
       kind: 'Package',
       label: m.name,
-      sub: pname(m.project),
+      subtitle: pname(m.project),
       run: () => go('modules', `p:${m.id}`),
     })),
   ...V.types.map((t) => ({
     kind: t.role ?? capital(kinds[t.kind] ?? t.kind),
     label: t.name,
-    sub: pname(t.project),
+    subtitle: pname(t.project),
     run: () => showType(t.id),
   })),
 ];
 
 const toHit = (x: Entry): Hit => ({
   ...x,
-  right: x.sub ? `${x.kind}, ${x.sub}` : x.kind,
-  hay: plain(`${x.label} ${x.sub ?? ''} ${x.kind}`),
+  right: x.subtitle ? `${x.kind}, ${x.subtitle}` : x.kind,
+  haystack: plain(`${x.label} ${x.subtitle ?? ''} ${x.kind}`),
   name: plain(x.label),
   caps: x.label.replace(NON_CAPITALS, '').toLowerCase(),
 });
@@ -164,9 +164,9 @@ function find(text: string): Hit[] {
             : RANK.elsewhere;
 
   return index()
-    .filter((x) => words.every((w) => x.hay.includes(w)) || (s.length > 1 && x.caps.startsWith(s)))
-    .map((x, i) => ({ r: rank(x), i, x }))
-    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .filter((x) => words.every((w) => x.haystack.includes(w)) || (s.length > 1 && x.caps.startsWith(s)))
+    .map((x, index) => ({ rank: rank(x), i: index, x }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
     .slice(0, MOST_RESULTS)
     .map((h) => h.x);
 }
@@ -217,7 +217,7 @@ export function Palette() {
       {text.trim() ? null : <p class="soft debut">Aller à une vue</p>}
       <ul role="listbox" id="hits" ref={list}>
         {hits.map((x, i) => (
-          <HitRow key={i} i={i} at={at} run={run} x={x} setAt={setAt} />
+          <HitRow key={i} index={i} at={at} run={run} x={x} setAt={setAt} />
         ))}
       </ul>
       {hits.length ? null : <NoHit text={text} />}
@@ -262,14 +262,14 @@ function SearchField({ hits, at, text, setText, setAt, onKeyDown }: SearchFieldP
 }
 
 interface HitRowProps {
-  i: number;
+  index: number;
   at: number;
   run: (x?: Hit) => void;
   x: Hit;
   setAt: (value: number) => void;
 }
 
-function HitRow({ i, at, run, x, setAt }: HitRowProps) {
+function HitRow({ index: i, at, run, x, setAt }: HitRowProps) {
   return (
     <li
       class={`res${i === at ? ' ici' : ''}`}

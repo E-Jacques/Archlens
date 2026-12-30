@@ -65,15 +65,15 @@ function matching(all: Exchange[], text: string): Exchange[] {
 
 interface ExchangeListProps {
   list: Exchange[];
-  cur: Exchange;
+  current: Exchange;
   pick: (x: Exchange) => void;
 }
 
-function ExchangeList({ list, cur, pick }: ExchangeListProps) {
+function ExchangeList({ list, current: cur, pick }: ExchangeListProps) {
   return (
     <section class="pan liste" aria-label="Liste des échanges">
       {list.map((x) => (
-        <ExchangeRow key={x.key} x={x} cur={cur} pick={pick} />
+        <ExchangeRow key={x.key} x={x} current={cur} pick={pick} />
       ))}
     </section>
   );
@@ -102,7 +102,7 @@ export function Exchanges({ focus }: { focus?: string }) {
       requestAnimationFrame(() => box.current?.querySelector('.echange')?.scrollIntoView({ block: 'start' }));
   };
 
-  const rows = () => <ExchangeList list={list} cur={cur} pick={pick} />;
+  const rows = () => <ExchangeList list={list} current={cur} pick={pick} />;
 
   return (
     <Page title="Échanges" lead={lead}>
@@ -122,7 +122,15 @@ export function Exchanges({ focus }: { focus?: string }) {
   );
 }
 
-function ExchangeRow({ x, cur, pick }: { x: Exchange; cur: Exchange; pick: (x: Exchange) => void }) {
+function ExchangeRow({
+  x,
+  current: cur,
+  pick,
+}: {
+  x: Exchange;
+  current: Exchange;
+  pick: (x: Exchange) => void;
+}) {
   return (
     <button
       class={`ligne${x === cur ? ' ici' : ''}`}
@@ -156,7 +164,7 @@ function ExchangeTools({ filters }: { filters: [string, string, number][] }) {
       {V.diagrams.sequence ? (
         <Link
           onClick={() => {
-            ui.draft = { name: 'Séquence des échanges', src: V.diagrams.sequence! };
+            ui.draft = { name: 'Séquence des échanges', source: V.diagrams.sequence! };
             go('mermaid');
           }}
         >
@@ -285,7 +293,7 @@ function Detail({ x }: { x: Exchange }) {
         <p class="soft">{`${KINDS[x.kind]?.[1] ?? x.kind}${x.tech ? `, ${x.tech}` : ''}`}</p>
         <h2 class="nom">{x.name}</h2>
       </div>
-      <Ends msg={msg} x={x} />
+      <Ends isMessage={msg} x={x} />
       <p class="gros">{x.text}</p>
       <BeforeAfter x={x} />
       {x.notes.length ? (
@@ -308,7 +316,7 @@ function Detail({ x }: { x: Exchange }) {
   );
 }
 
-function Ends({ msg, x }: { msg: boolean; x: Exchange }) {
+function Ends({ isMessage: msg, x }: { isMessage: boolean; x: Exchange }) {
   return (
     <div class="pont">
       <div>
@@ -362,7 +370,7 @@ function SequenceLinks({ seqs }: { seqs: SequenceView[] }) {
     <div class="puces">
       {seqs.map((q) => (
         <button key={q.key} class="btn" onClick={() => go('sequences', q.key)}>
-          <Ico name="seq" />
+          <Ico name="sequences" />
           {seqs.length > 1 ? `Séquence dans ${pname(q.project)}` : 'Voir la séquence'}
         </button>
       ))}

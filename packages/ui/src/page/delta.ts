@@ -47,7 +47,7 @@ const CARD = {
 };
 
 /** Un module sans élément : son cadre ne porte que son nom. */
-const EMPTY_BOX = { most: 460, h: 74 };
+const EMPTY_BOX = { most: 460, height: 74 };
 const MOST_COLUMNS = 14;
 /** Forme visée pour un module, largeur sur hauteur. */
 const COLUMN_ASPECT = { least: 0.6, most: 1.4 };
@@ -55,7 +55,7 @@ const NAMED_BOX = { most: 620, margins: 34 };
 /** Écart entre deux liens d'un même couple. */
 const LINK_SPREAD = 60;
 const MOST_LINK_TEXT = 34;
-const PILL = { size: 13, h: 25, margins: 16, left: 8, textY: 17, radius: 7, edge: 6 };
+const PILL = { size: 13, height: 25, margins: 16, left: 8, textY: 17, radius: 7, edge: 6 };
 const DRAW_ZOOM = { least: 0.05, outside: 0.6 };
 /** Le temps que la fiche s'ouvre, avant de cadrer à côté d'elle. */
 const SHEET_DELAY = 60;
@@ -132,33 +132,36 @@ export const touchesFor = (f: FindingRow, strict?: boolean): Touch[] => {
 
 export const alarmed = new Set((D ? points : []).flatMap(({ f }) => touchesFor(f, true).map((t) => t.id)));
 
-export const mid = (b: { w: number; h: number }, x: number, y: number): Point => [x + b.w / 2, y + b.h / 2];
+export const mid = (b: { width: number; height: number }, x: number, y: number): Point => [
+  x + b.width / 2,
+  y + b.height / 2,
+];
 
 /** Les places à essayer pour `b` : contre chaque rectangle déjà posé. */
 const spotsAround = (b: Rect, done: Rect[], far: number): Point[] =>
   done.length
     ? done.flatMap((d): Point[] => [
-        [d.x + d.w + far, d.y],
-        [d.x, d.y + d.h + far],
-        [d.x - b.w - far, d.y],
-        [d.x, d.y - b.h - far],
-        [d.x + d.w + far, d.y + d.h - b.h],
-        [d.x + d.w - b.w, d.y + d.h + far],
+        [d.x + d.width + far, d.y],
+        [d.x, d.y + d.height + far],
+        [d.x - b.width - far, d.y],
+        [d.x, d.y - b.height - far],
+        [d.x + d.width + far, d.y + d.height - b.height],
+        [d.x + d.width - b.width, d.y + d.height + far],
       ])
     : [[0, 0]];
 
 /** À moins de `far` l'un de l'autre, à un pixel près. */
 const touching = (a: Rect, d: Rect, far: number): boolean =>
-  a.x < d.x + d.w + far - 1 &&
-  d.x < a.x + a.w + far - 1 &&
-  a.y < d.y + d.h + far - 1 &&
-  d.y < a.y + a.h + far - 1;
+  a.x < d.x + d.width + far - 1 &&
+  d.x < a.x + a.width + far - 1 &&
+  a.y < d.y + d.height + far - 1 &&
+  d.y < a.y + a.height + far - 1;
 
 /** Ce que coûte cette place : un dessin étalé, et l'éloignement de ce à quoi le rectangle tient. */
 function costOf(spot: Rect, done: Rect[], tied: Rect[], aspect: number): number {
   const all = [...done, spot];
-  const W = Math.max(...all.map((d) => d.x + d.w)) - Math.min(...all.map((d) => d.x));
-  const H = Math.max(...all.map((d) => d.y + d.h)) - Math.min(...all.map((d) => d.y));
+  const W = Math.max(...all.map((d) => d.x + d.width)) - Math.min(...all.map((d) => d.x));
+  const H = Math.max(...all.map((d) => d.y + d.height)) - Math.min(...all.map((d) => d.y));
   const c = mid(spot, spot.x, spot.y);
 
   const pulled = tied.reduce((s, o) => {
@@ -180,7 +183,7 @@ export function arrange<T extends Rect>(
 ): Map<string, T> {
   const at = new Map<string, T>();
   const done: T[] = [];
-  const order = [...boxes].sort((a, b) => b.w * b.h - a.w * a.h);
+  const order = [...boxes].sort((a, b) => b.width * b.height - a.width * a.height);
   // Les modules reliés se posent à la suite, près de ce à quoi ils tiennent.
   const queue: T[] = [];
 
@@ -206,7 +209,7 @@ export function arrange<T extends Rect>(
     let best: { x: number; y: number; cost: number } | undefined;
 
     for (const [x, y] of spotsAround(b, done, far)) {
-      const spot = { x, y, w: b.w, h: b.h };
+      const spot = { x, y, width: b.width, height: b.height };
 
       if (done.some((d) => touching(spot, d, far))) continue;
       const cost = costOf(spot, done, tied, aspect);
@@ -225,7 +228,7 @@ export function arrange<T extends Rect>(
 /** Une carte : un élément touché, les lignes qu'elle montre, et combien elle en cache. */
 export interface DeltaCard extends Rect {
   id: string;
-  t: Touch;
+  touch: Touch;
   lines: Part[];
   more: number;
   box: DeltaBox;
@@ -233,14 +236,14 @@ export interface DeltaCard extends Rect {
 }
 /** Le cadre d'un module. `s` et `on` : où il est à l'écran, et s'il est allumé, au dernier dessin. */
 export interface DeltaBox extends Rect {
-  m: Module;
+  module: Module;
   cards: DeltaCard[];
   on: boolean;
-  s?: Box;
+  screenBox?: Box;
 }
 export interface DeltaPlan {
   boxes: DeltaBox[];
-  links: { l: DeltaLink; a: Point; c: Point; b: Point; on: (t: number) => Point }[];
+  links: { link: DeltaLink; begin: Point; control: Point; finish: Point; on: (t: number) => Point }[];
   at: Map<string, DeltaBox>;
   world: Box;
   cards: Map<string, DeltaCard>;
@@ -263,7 +266,7 @@ export function deltaPlan(aspect: number, wide: Wide): DeltaPlan {
 class DeltaPlanner {
   run(aspect: number, wide: Wide): DeltaPlan {
     const boxes = D!.modules.map((m) => {
-      return moduleBox({ m, wide, aspect });
+      return moduleBox({ module: m, wide, aspect });
     });
 
     const at = arrange(
@@ -271,7 +274,7 @@ class DeltaPlanner {
       aspect,
       FAR,
       D!.links.map((l) => [l.from, l.to]),
-      (b) => b.m.id,
+      (b) => b.module.id,
     );
 
     for (const b of boxes)
@@ -288,9 +291,9 @@ class DeltaPlanner {
       return linkOf(at, l, count);
     });
 
-    const xs = boxes.flatMap((b) => [b.x, b.x + b.w]);
+    const xs = boxes.flatMap((b) => [b.x, b.x + b.width]);
 
-    const ys = boxes.flatMap((b) => [b.y, b.y + b.h]);
+    const ys = boxes.flatMap((b) => [b.y, b.y + b.height]);
 
     const [x0, y0] = [Math.min(...xs) - WORLD_MARGIN, Math.min(...ys) - WORLD_MARGIN];
 
@@ -299,13 +302,13 @@ class DeltaPlanner {
       links,
       at,
       world: [x0, y0, Math.max(...xs) + WORLD_MARGIN - x0, Math.max(...ys) + WORLD_MARGIN - y0],
-      cards: byId(boxes.flatMap((b) => b.cards.map((c) => Object.assign(c, { id: c.t.id })))),
+      cards: byId(boxes.flatMap((b) => b.cards.map((c) => Object.assign(c, { id: c.touch.id })))),
     };
   }
 }
 
 interface ModuleBoxInput {
-  m: TouchedModule;
+  module: TouchedModule;
   wide: Wide;
   aspect: number;
 }
@@ -319,7 +322,7 @@ function cardWidth(all: ReturnType<typeof touchesOf>, wide: Wide): number {
   return Math.round(Math.min(CARD.most, Math.max(LEAST, ...names)));
 }
 
-function moduleBox({ m, wide, aspect }: ModuleBoxInput): DeltaBox {
+function moduleBox({ module: m, wide, aspect }: ModuleBoxInput): DeltaBox {
   const all = touchesOf(m.id);
 
   let CW = cardWidth(all, wide);
@@ -328,12 +331,12 @@ function moduleBox({ m, wide, aspect }: ModuleBoxInput): DeltaBox {
 
   if (!cards.length)
     return {
-      m,
+      module: m,
       cards,
-      w: Math.max(LEAST, Math.min(EMPTY_BOX.most, title + MODULE_NAME.margins)),
-      h: EMPTY_BOX.h,
+      width: Math.max(LEAST, Math.min(EMPTY_BOX.most, title + MODULE_NAME.margins)),
+      height: EMPTY_BOX.height,
     } as DeltaBox;
-  const tall = cards.reduce((s, c) => s + c.h + GAP, 0);
+  const tall = cards.reduce((s, c) => s + c.height + GAP, 0);
 
   const shape = Math.min(COLUMN_ASPECT.most, Math.max(COLUMN_ASPECT.least, aspect));
   const cols = Math.max(1, Math.min(MOST_COLUMNS, cards.length, Math.round(Math.sqrt((tall * shape) / CW))));
@@ -343,16 +346,16 @@ function moduleBox({ m, wide, aspect }: ModuleBoxInput): DeltaBox {
 
   CW = Math.max(CW, Math.ceil((named + GAP) / cols) - GAP);
 
-  for (const c of cards) c.w = CW;
+  for (const c of cards) c.width = CW;
   const ys: number[] = Array(cols).fill(0);
 
-  fillColumns({ cards, ys, CW });
+  fillColumns({ cards, heights: ys, cardWidth: CW });
 
   return {
-    m,
+    module: m,
     cards,
-    w: 2 * PAD + cols * (CW + GAP) - GAP,
-    h: HEAD + Math.max(...ys) - GAP + PAD,
+    width: 2 * PAD + cols * (CW + GAP) - GAP,
+    height: HEAD + Math.max(...ys) - GAP + PAD,
   } as DeltaBox;
 }
 
@@ -360,7 +363,7 @@ function linkOf(
   at: Map<string, DeltaBox>,
   l: TouchedLink,
   count: Map<string, number>,
-): { l: TouchedLink; a: Point; c: Point; b: Point; on: (t: number) => Point } {
+): { link: TouchedLink; begin: Point; control: Point; finish: Point; on: (t: number) => Point } {
   const [a, b] = [at.get(l.from)!, at.get(l.to)!];
   const pair = [l.from, l.to].sort().join('\n');
   const nth = count.get(pair) ?? 0;
@@ -375,7 +378,12 @@ function linkOf(
 
   const edge = (o: Rect, m: Point, to: Point): Point => {
     const [ux, uy] = [to[0] - m[0], to[1] - m[1]];
-    const f = Math.min(ux ? o.w / 2 / Math.abs(ux) : Infinity, uy ? o.h / 2 / Math.abs(uy) : Infinity, 1);
+
+    const f = Math.min(
+      ux ? o.width / 2 / Math.abs(ux) : Infinity,
+      uy ? o.height / 2 / Math.abs(uy) : Infinity,
+      1,
+    );
 
     return [m[0] + ux * f, m[1] + uy * f];
   };
@@ -387,7 +395,7 @@ function linkOf(
     (1 - t) ** 2 * e[1] + 2 * t * (1 - t) * c[1] + t * t * g2[1],
   ];
 
-  return { l, a: e, c, b: g2, on };
+  return { link: l, begin: e, control: c, finish: g2, on };
 }
 
 function cardOf(t: Touch, CW: number): DeltaCard {
@@ -395,27 +403,27 @@ function cardOf(t: Touch, CW: number): DeltaCard {
   const shown = ls.slice(0, ls.length > CARD.mostLines ? CARD.mostLines - 1 : CARD.mostLines);
 
   return {
-    t,
+    touch: t,
     lines: shown,
     more: ls.length - shown.length,
-    w: CW,
-    h: CARD.head + (ls.length ? CARD.linesPad + Math.min(CARD.mostLines, ls.length) * ROW.height : 0),
+    width: CW,
+    height: CARD.head + (ls.length ? CARD.linesPad + Math.min(CARD.mostLines, ls.length) * ROW.height : 0),
   } as DeltaCard;
 }
 
 interface FillColumnsInput {
   cards: DeltaCard[];
-  ys: number[];
-  CW: number;
+  heights: number[];
+  cardWidth: number;
 }
 
-function fillColumns({ cards, ys, CW }: FillColumnsInput): void {
+function fillColumns({ cards, heights: ys, cardWidth: CW }: FillColumnsInput): void {
   for (const c of cards) {
     const i = ys.indexOf(Math.min(...ys));
 
     c.x = PAD + i * (CW + GAP);
     c.y = HEAD + ys[i];
-    ys[i] += c.h + GAP;
+    ys[i] += c.height + GAP;
   }
 }
 
@@ -435,15 +443,15 @@ export interface Scope {
 /** Une zone cliquable du dernier dessin. `small` : trop petite pour être visée. */
 export interface Hit {
   box: Box;
-  t?: Picked;
-  l?: DeltaLink | Relation;
+  picked?: Picked;
+  link?: DeltaLink | Relation;
   small?: boolean;
 }
-type Aimed = Omit<Hit, 'box'> & { b?: DeltaBox | UmlBox };
+type Aimed = Omit<Hit, 'box'> & { box?: DeltaBox | UmlBox };
 /** Ce que la carte met en avant : `all` quand seuls des modules sont demandés. */
 export interface Focus {
   ids: Set<string>;
-  mods: Set<string | undefined>;
+  modules: Set<string | undefined>;
   all: boolean;
 }
 export type Chosen = string | DeltaLink | Relation | undefined;
@@ -461,7 +469,7 @@ export interface DeltaOptions {
   onpick: (t: Picked) => void;
   onmodule: (id: string) => void;
   onlink?: (l: DeltaLink | Relation) => void;
-  pad: Pad;
+  padding: Pad;
   frame?: Scope;
   /** Où en était la caméra ; mis à jour à la sortie. */ keep?: Partial<Eye>;
   /** Diagramme de classes au lieu de la carte. */ uml?: boolean;
@@ -496,10 +504,15 @@ export function deltaMap(o: DeltaOptions): DeltaMap {
 /** La place de chaque membre d'une classe, dans le repère du dessin. */
 function memberSpots(c: DeltaCard | UmlCard): Spot[] {
   if (!c.sections)
-    return c.t.parts.length && types.has(c.id)
+    return c.touch.parts.length && types.has(c.id)
       ? c.lines.map((p, i) => ({
           key: memberKey(c.id, p.text),
-          box: [c.x + CARD.linesPad, c.y + CARD.head + i * ROW.height, c.w - 2 * CARD.linesPad, ROW.height],
+          box: [
+            c.x + CARD.linesPad,
+            c.y + CARD.head + i * ROW.height,
+            c.width - 2 * CARD.linesPad,
+            ROW.height,
+          ],
         }))
       : [];
 
@@ -511,7 +524,7 @@ function memberSpots(c: DeltaCard | UmlCard): Spot[] {
       if (!row.soft)
         spots.push({
           key: memberKey(c.id, row.text),
-          box: [c.x + ROW.inset, top + ROW.top + i * ROW.height, c.w - 2 * ROW.inset, ROW.height],
+          box: [c.x + ROW.inset, top + ROW.top + i * ROW.height, c.width - 2 * ROW.inset, ROW.height],
         });
     });
 
@@ -522,21 +535,21 @@ function memberSpots(c: DeltaCard | UmlCard): Spot[] {
 }
 
 class ChangeMap {
-  private cam!: Camera;
+  private camera!: Camera;
   /** Ce que le panneau recouvre a changé : on recadre tant que personne n'a bougé la carte. */
   private touched = false;
   private readonly onpick: (t: Picked) => void;
   private readonly onmodule: (id: string) => void;
   private readonly onlink: ((l: DeltaLink | Relation) => void) | undefined;
-  private readonly pad: Pad;
+  private readonly padding: Pad;
   private readonly frame: Scope | undefined;
   private readonly keep: Partial<Eye> | undefined;
   private readonly uml: boolean | undefined;
   private readonly only: string | undefined;
   private readonly canvas = h('canvas', { tabIndex: 0 });
-  private readonly el: DeltaMap;
-  private readonly ctx: CanvasRenderingContext2D;
-  private readonly C: Record<string, string> = Object.fromEntries(
+  private readonly element: DeltaMap;
+  private readonly pen: CanvasRenderingContext2D;
+  private readonly colors: Record<string, string> = Object.fromEntries(
     ['bg', 'ink', 'soft', 'panel', 'line', 'add', 'del', 'chg', 'slab', 'road'].map((k) => [
       k,
       css(`--${k}`),
@@ -556,19 +569,19 @@ class ChangeMap {
     this.onpick = o.onpick;
     this.onmodule = o.onmodule;
     this.onlink = o.onlink;
-    this.pad = o.pad;
+    this.padding = o.padding;
     this.frame = o.frame;
     this.keep = o.keep;
     this.uml = o.uml;
     this.only = o.only;
-    this.el = h('div.dmap', this.canvas) as DeltaMap;
-    this.ctx = this.canvas.getContext('2d')!;
+    this.element = h('div.dmap', this.canvas) as DeltaMap;
+    this.pen = this.canvas.getContext('2d')!;
   }
 
   run(): DeltaMap {
     this.describe();
 
-    this.C.none = this.C.road;
+    this.colors.none = this.colors.road;
 
     this.held = this.frame;
 
@@ -577,7 +590,7 @@ class ChangeMap {
     this.exposeSpots();
     this.watchSize();
 
-    return this.el;
+    return this.element;
   }
 
   private readonly later = (): void => {
@@ -587,22 +600,22 @@ class ChangeMap {
   private readonly paint = (): void => {
     this.ask = undefined;
     if (!this.plan || !this.canvas.width) return;
-    const { k } = this.cam.v;
-    const dpr = this.canvas.width / this.el.clientWidth;
-    const f = this.near();
+    const { scale } = this.camera.eye;
+    const dpr = this.canvas.width / this.element.clientWidth;
+    const focus = this.near();
 
     this.hits = [];
     this.taken = [];
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.ctx.clearRect(0, 0, this.el.clientWidth, this.el.clientHeight);
-    this.ctx.lineJoin = 'round';
-    this.ctx.textBaseline = 'alphabetic';
+    this.pen.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.pen.clearRect(0, 0, this.element.clientWidth, this.element.clientHeight);
+    this.pen.lineJoin = 'round';
+    this.pen.textBaseline = 'alphabetic';
 
     const scene = {
-      ctx: this.ctx,
-      S: this.S,
-      k,
-      C: this.C,
+      pen: this.pen,
+      toScreen: this.toScreen,
+      scale,
+      colors: this.colors,
       tone: this.tone,
       off: this.off,
       text: this.text,
@@ -612,7 +625,7 @@ class ChangeMap {
       shown: this.shown,
       chosen: this.chosen,
       hits: this.hits,
-      f,
+      focus,
     };
 
     if (this.uml) return umlPaint({ ...scene, plan: this.plan as UmlPlan });
@@ -621,10 +634,10 @@ class ChangeMap {
 
   /** Une étiquette, à la première place libre ; rend cette place. */
   private readonly pill: Pill = (t, spots, fill, ink, stroke) => {
-    const W = this.el.clientWidth;
+    const W = this.element.clientWidth;
     const size = PILL.size;
     const w = this.wide(t, WEIGHT.bold) * size + PILL.margins;
-    const hh = PILL.h;
+    const hh = PILL.height;
 
     for (const [cx, cy] of spots) {
       const b: Box = [
@@ -640,13 +653,13 @@ class ChangeMap {
       this.taken.push(b);
       if (this.off(...b)) return;
       this.rect(...b, PILL.radius);
-      this.ctx.fillStyle = fill;
-      this.ctx.fill();
+      this.pen.fillStyle = fill;
+      this.pen.fill();
 
       if (stroke) {
-        this.ctx.strokeStyle = stroke;
-        this.ctx.lineWidth = 2;
-        this.ctx.stroke();
+        this.pen.strokeStyle = stroke;
+        this.pen.lineWidth = 2;
+        this.pen.stroke();
       }
 
       this.text(t, b[0] + PILL.left, b[1] + PILL.textY, size, WEIGHT.bold, ink);
@@ -656,22 +669,22 @@ class ChangeMap {
   };
 
   private readonly off = (sx: number, sy: number, sw: number, sh: number): boolean =>
-    sx > this.el.clientWidth || sy > this.el.clientHeight || sx + sw < 0 || sy + sh < 0;
+    sx > this.element.clientWidth || sy > this.element.clientHeight || sx + sw < 0 || sy + sh < 0;
 
-  private readonly S = (u: number, w: number): Point => [
-    u * this.cam.v.k + this.cam.v.x,
-    w * this.cam.v.k + this.cam.v.y,
+  private readonly toScreen = (u: number, w: number): Point => [
+    u * this.camera.eye.scale + this.camera.eye.x,
+    w * this.camera.eye.scale + this.camera.eye.y,
   ];
 
   private readonly rect = (x: number, y: number, w: number, hh: number, r: number): void => {
-    this.ctx.beginPath();
-    this.ctx.roundRect(x, y, w, hh, r);
+    this.pen.beginPath();
+    this.pen.roundRect(x, y, w, hh, r);
   };
 
   private readonly text: Write = (t, x, y, size, bold, color, max = Infinity) => {
-    this.ctx.font = `${bold} ${size}px ${this.FONT}`;
-    this.ctx.fillStyle = color;
-    this.ctx.fillText(this.cut(t, max, size, bold), x, y);
+    this.pen.font = `${bold} ${size}px ${this.FONT}`;
+    this.pen.fillStyle = color;
+    this.pen.fillText(this.cut(t, max, size, bold), x, y);
   };
 
   private readonly cut = (t: string, max: number, size: number, bold: number): string => {
@@ -688,17 +701,17 @@ class ChangeMap {
     let w = this.widths.get(k);
 
     if (w === undefined) {
-      this.ctx.save();
-      this.ctx.font = `${bold} 100px ${this.FONT}`;
-      w = this.ctx.measureText(t).width / 100;
-      this.ctx.restore();
+      this.pen.save();
+      this.pen.font = `${bold} 100px ${this.FONT}`;
+      w = this.pen.measureText(t).width / 100;
+      this.pen.restore();
       this.widths.set(k, w);
     }
 
     return w;
   };
 
-  private readonly tone = (s?: string): string => this.C[TONE[s!] ?? 'none'];
+  private readonly tone = (s?: string): string => this.colors[TONE[s!] ?? 'none'];
 
   private describe(): void {
     this.canvas.setAttribute('role', 'img');
@@ -712,13 +725,15 @@ class ChangeMap {
   }
 
   private aimCamera(): void {
-    this.cam = camera(this.canvas, {
+    this.camera = camera(this.canvas, {
       draw: this.later,
       world: () => this.plan?.world,
       max: 3,
       min: () =>
-        this.plan ? Math.min(0.5, this.cam.view(this.plan.world).k * DRAW_ZOOM.outside) : DRAW_ZOOM.least,
-      pad: this.pad,
+        this.plan
+          ? Math.min(0.5, this.camera.view(this.plan.world).scale * DRAW_ZOOM.outside)
+          : DRAW_ZOOM.least,
+      padding: this.padding,
       onempty: (p) => {
         const x = this.hit(p);
 
@@ -739,18 +754,18 @@ class ChangeMap {
   }
 
   private clicked(x: Aimed): void {
-    if (x.t) {
-      this.chosen = x.t.id;
-      this.onpick(x.t);
-      setTimeout(() => this.reveal(x.t!.id), SHEET_DELAY);
-    } else if (x.l) {
-      this.chosen = x.l;
+    if (x.picked) {
+      this.chosen = x.picked.id;
+      this.onpick(x.picked);
+      setTimeout(() => this.reveal(x.picked!.id), SHEET_DELAY);
+    } else if (x.link) {
+      this.chosen = x.link;
       this.later();
-      this.onlink?.(x.l);
+      this.onlink?.(x.link);
     } else {
-      this.chosen = x.b!.m.id;
-      this.onmodule(x.b!.m.id);
-      setTimeout(() => this.cam.fly(this.cam.view(this.boxOf([], [x.b!.m.id])!, 1)));
+      this.chosen = x.box!.module.id;
+      this.onmodule(x.box!.module.id);
+      setTimeout(() => this.camera.fly(this.camera.view(this.boxOf([], [x.box!.module.id])!, 1)));
     }
   }
 
@@ -760,33 +775,33 @@ class ChangeMap {
         this.canvas.style.cursor = this.hit([e.offsetX, e.offsetY]) ? 'pointer' : 'grab';
     });
 
-    this.el.frame = (t) => {
+    this.element.frame = (t) => {
       this.held = t;
       const b = this.plan && this.aim(t);
 
-      if (this.plan) this.cam.fly(b ? this.cam.view(b, 1) : this.opening());
+      if (this.plan) this.camera.fly(b ? this.camera.view(b, 1) : this.opening());
     };
 
-    this.el.light = (t) => {
+    this.element.light = (t) => {
       this.held = t ?? this.frame;
       this.later();
     };
 
-    this.el.select = (id) => {
+    this.element.select = (id) => {
       this.chosen = id;
       if (!this.plan) return;
       if (this.plan.cards.has(id!)) this.reveal(id!);
-      else if (this.plan.at.has(id!)) this.cam.fly(this.cam.view(this.boxOf([], [id!])!, 1));
+      else if (this.plan.at.has(id!)) this.camera.fly(this.camera.view(this.boxOf([], [id!])!, 1));
     };
 
-    this.el.show = (s) => {
+    this.element.show = (s) => {
       this.shown = s;
       this.later();
     };
 
-    this.el.zoom = (x) => this.cam.zoom(x);
+    this.element.zoom = (x) => this.camera.zoom(x);
 
-    this.el.fit = () => this.cam.fly(this.cam.view(this.plan!.world, 1));
+    this.element.fit = () => this.camera.fly(this.camera.view(this.plan!.world, 1));
 
     for (const t of ['pointerdown', 'wheel'])
       this.canvas.addEventListener(
@@ -797,30 +812,30 @@ class ChangeMap {
         { passive: true },
       );
 
-    this.el.shift = () => {
-      if (!this.touched && this.plan) this.el.frame(this.held);
+    this.element.shift = () => {
+      if (!this.touched && this.plan) this.element.frame(this.held);
     };
   }
 
   private exposeSpots(): void {
-    this.el.spots = () => this.spots();
+    this.element.spots = () => this.spots();
 
-    this.el.probe = () => ({
-      ...this.cam.v,
-      hits: this.hits.map(({ box, t, l, small }) => ({
+    this.element.probe = () => ({
+      ...this.camera.eye,
+      hits: this.hits.map(({ box, picked: t, link: l, small }) => ({
         box,
         name: t?.name ?? ('labels' in l! ? linkText(l) : relationText(l!)),
         small,
       })),
-      boxes: this.plan!.boxes.map((b) => ({ name: b.m.name, s: b.s })),
+      boxes: this.plan!.boxes.map((b) => ({ name: b.module.name, screenBox: b.screenBox })),
     });
   }
 
   /** Ce qu'une remarque peut viser : modules, classes, puis membres quand ils sont lisibles. */
   private spots(): Spot[] {
     if (!this.plan) return [];
-    const r = this.el.getBoundingClientRect();
-    const { x, y, k } = this.cam.v;
+    const r = this.element.getBoundingClientRect();
+    const { x, y, scale: k } = this.camera.eye;
 
     const at = (a: number, b: number, w: number, hh: number): Box => [
       a * k + x + r.left,
@@ -832,9 +847,9 @@ class ChangeMap {
     const readable = MEMBER_TEXT * k >= LEAST_READABLE;
 
     return this.plan.boxes.flatMap((b) => [
-      { key: `p:${b.m.id}`, box: at(b.x, b.y, b.w, b.h) },
+      { key: `p:${b.module.id}`, box: at(b.x, b.y, b.width, b.height) },
       ...(b.cards as (DeltaCard | UmlCard)[]).flatMap((c) => [
-        { key: `t:${c.id}`, box: at(c.x, c.y, c.w, c.h) },
+        { key: `t:${c.id}`, box: at(c.x, c.y, c.width, c.height) },
         ...(readable ? memberSpots(c).map((q) => ({ key: q.key, box: at(...q.box) })) : []),
       ]),
     ]);
@@ -842,7 +857,7 @@ class ChangeMap {
 
   private watchSize(): void {
     new ResizeObserver(() => {
-      const [w, hh] = [this.el.clientWidth, this.el.clientHeight];
+      const [w, hh] = [this.element.clientWidth, this.element.clientHeight];
 
       if (!w || !hh) return;
       const dpr = Math.min(MOST_PIXEL_RATIO, devicePixelRatio || 1);
@@ -854,17 +869,17 @@ class ChangeMap {
       const keep = this.keep;
 
       if (keep) {
-        Object.assign(keep, this.cam.v);
-        this.el.keep = () => Object.assign(keep, this.touched ? this.cam.v : { k: 0 });
+        Object.assign(keep, this.camera.eye);
+        this.element.keep = () => Object.assign(keep, this.touched ? this.camera.eye : { scale: 0 });
       }
 
       this.paint();
-    }).observe(this.el);
+    }).observe(this.element);
   }
 
   private settle(w: number, hh: number): void {
     if (!this.plan) {
-      const [t, r, b, l] = this.pad();
+      const [t, r, b, l] = this.padding();
 
       const shape = Math.max(
         SHAPE.least,
@@ -874,12 +889,12 @@ class ChangeMap {
       this.plan = this.uml ? umlPlan(shape, this.only, this.wide) : deltaPlan(shape, this.wide);
       const b0 = this.aim(this.frame);
 
-      if (this.keep?.k && !this.frame) {
-        this.cam.set(this.keep);
+      if (this.keep?.scale && !this.frame) {
+        this.camera.set(this.keep);
         this.touched = true;
-      } else this.cam.set(b0 ? this.cam.view(b0, 1) : this.opening());
+      } else this.camera.set(b0 ? this.camera.view(b0, 1) : this.opening());
       if (this.plan.cards.has(this.chosen as string)) this.reveal(this.chosen as string);
-    } else if (!this.touched) this.cam.set(this.cam.view(this.aim(this.held) ?? this.plan.world, 1));
+    } else if (!this.touched) this.camera.set(this.camera.view(this.aim(this.held) ?? this.plan.world, 1));
   }
 
   /** Le cadre de ce qu'on demande de montrer : ses éléments, ou à défaut ses modules. */
@@ -892,7 +907,7 @@ class ChangeMap {
     const ids = new Set(this.held.ids ?? []);
     const mods = new Set([...(this.held.modules ?? []), ...[...ids].map((i) => touches.get(i)?.project)]);
 
-    return { ids, mods, all: !ids.size };
+    return { ids, modules: mods, all: !ids.size };
   }
 
   private free(b: Box): boolean {
@@ -908,28 +923,28 @@ class ChangeMap {
         ...what
       } = this.hits[i];
 
-      const m = what.l ? REACH.label : 0;
+      const m = what.link ? REACH.label : 0;
 
       if (px >= x - m && px <= x + w + m && py >= y - m && py <= y + hh + m && !what.small) return what;
     }
 
     const b = this.plan?.boxes.find(
       (q) =>
-        q.s &&
-        px >= q.s[0] - REACH.box &&
-        px <= q.s[0] + q.s[2] + REACH.box &&
-        py >= q.s[1] - REACH.box &&
-        py <= q.s[1] + q.s[3] + REACH.box,
+        q.screenBox &&
+        px >= q.screenBox[0] - REACH.box &&
+        px <= q.screenBox[0] + q.screenBox[2] + REACH.box &&
+        py >= q.screenBox[1] - REACH.box &&
+        py <= q.screenBox[1] + q.screenBox[3] + REACH.box,
     );
 
-    if (b) return { b };
-    const { x, y, k } = this.cam.v;
+    if (b) return { box: b };
+    const { x, y, scale: k } = this.camera.eye;
 
     for (const q of this.plan?.links ?? [])
       for (let t = 0; t <= 1; t += LINK_STEP) {
         const [u, v] = q.on(t);
 
-        if (Math.hypot(u * k + x - px, v * k + y - py) < REACH.link) return { l: q.l };
+        if (Math.hypot(u * k + x - px, v * k + y - py) < REACH.link) return { link: q.link };
       }
   }
 
@@ -944,8 +959,8 @@ class ChangeMap {
     return [
       x0 - FRAME_MARGIN,
       y0 - FRAME_MARGIN,
-      Math.max(...bs.map((b) => b.x + b.w)) - x0 + 2 * FRAME_MARGIN,
-      Math.max(...bs.map((b) => b.y + b.h)) - y0 + 2 * FRAME_MARGIN,
+      Math.max(...bs.map((b) => b.x + b.width)) - x0 + 2 * FRAME_MARGIN,
+      Math.max(...bs.map((b) => b.y + b.height)) - y0 + 2 * FRAME_MARGIN,
     ];
   }
 
@@ -954,38 +969,38 @@ class ChangeMap {
     const c = this.plan!.cards.get(id);
 
     if (!c) return;
-    const { x, y, k } = this.cam.v;
-    const [t, r, b, l] = this.pad();
-    const [sx, sy, sw, sh] = [c.x * k + x, c.y * k + y, c.w * k, c.h * k];
+    const { x, y, scale: k } = this.camera.eye;
+    const [t, r, b, l] = this.padding();
+    const [sx, sy, sw, sh] = [c.x * k + x, c.y * k + y, c.width * k, c.height * k];
 
     if (
       k >= ZOOM.read &&
       sx >= l &&
       sy >= t &&
-      sx + sw <= this.el.clientWidth - r &&
-      sy + sh <= this.el.clientHeight - b
+      sx + sw <= this.element.clientWidth - r &&
+      sy + sh <= this.element.clientHeight - b
     )
       return this.later();
-    const q = this.cam.view(this.boxOf([id])!, Math.max(ZOOM.near, Math.min(k, ZOOM.most)));
+    const q = this.camera.view(this.boxOf([id])!, Math.max(ZOOM.near, Math.min(k, ZOOM.most)));
 
-    this.cam.fly(q);
+    this.camera.fly(q);
   }
 
   /** Vue d'ouverture : tout, sauf si un diagramme de classes devenait illisible ; on commence alors par la classe la plus reliée. */
   private opening(): Eye {
-    const all = this.cam.view(this.plan!.world, 1);
+    const all = this.camera.view(this.plan!.world, 1);
 
-    if (!this.uml || !PHONE.matches || all.k >= ZOOM.wholeDiagram) return all;
+    if (!this.uml || !PHONE.matches || all.scale >= ZOOM.wholeDiagram) return all;
     const { cards, links, world } = this.plan as UmlPlan;
 
     const deg = (c: UmlCard) =>
-      links.filter((q) => q.l.status && (q.l.from === c.id || q.l.to === c.id)).length +
-      (c.c.status ? 0.5 : 0);
+      links.filter((q) => q.link.status && (q.link.from === c.id || q.link.to === c.id)).length +
+      (c.classNode.status ? 0.5 : 0);
 
     const c = [...cards.values()].sort((a, b) => deg(b) - deg(a))[0];
     const k = 0.56;
-    const [t, r, b, l] = this.pad();
-    const [w, hh] = [this.el.clientWidth, this.el.clientHeight];
+    const [t, r, b, l] = this.padding();
+    const [w, hh] = [this.element.clientWidth, this.element.clientHeight];
 
     // Au bord du dessin, on ne montre pas de vide.
     const fix = (c0: number, size: number, w0: number, w1: number, lo: number, hi: number) => {
@@ -999,9 +1014,9 @@ class ChangeMap {
     const [wx, wy, ww, wh] = world;
 
     return {
-      k,
-      x: fix(c.x + c.w / 2, ww, wx, wx + ww, l, w - r),
-      y: fix(c.y + c.h / 2, wh, wy, wy + wh, t, hh - b),
+      scale: k,
+      x: fix(c.x + c.width / 2, ww, wx, wx + ww, l, w - r),
+      y: fix(c.y + c.height / 2, wh, wy, wy + wh, t, hh - b),
     };
   }
 }

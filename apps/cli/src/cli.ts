@@ -99,7 +99,7 @@ function parseCommandLine(argv: string[]) {
 
   try {
     return parseArgs({
-      args: argv,
+      argumentList: argv,
       allowPositionals: true,
       options: {
         output: { ...str, short: 'o' },
@@ -172,27 +172,27 @@ function runCommand(o: Options, positionals: string[]): Promise<number> {
 }
 
 class Cli {
-  private readonly o: Options;
-  private args!: string[];
+  private readonly flags: Options;
+  private argumentList!: string[];
   private readonly failOn: Severity | undefined;
 
   constructor(o: Options) {
-    this.o = o;
-    this.failOn = this.o['fail-on'] as Severity | undefined;
+    this.flags = o;
+    this.failOn = this.flags['fail-on'] as Severity | undefined;
   }
 
   async run(positionals: string[]): Promise<number> {
     let cmd: string | undefined = positionals[0];
 
-    this.args = positionals.slice(1);
+    this.argumentList = positionals.slice(1);
 
     if (this.failOn && !SEVERITIES.includes(this.failOn))
       throw new UserError(`--fail-on attend : ${SEVERITIES.join(', ')}.`);
 
     // « archlens » seul, ou suivi d'un dossier.
     if (!cmd || (!COMMANDS.includes(cmd) && existsSync(cmd) && statSync(cmd).isDirectory())) {
-      if (this.o.ref) [cmd, this.args] = ['analyze', cmd ? [cmd] : []];
-      else if (this.o.base || this.o.head) [cmd, this.args] = ['review', cmd ? [cmd] : []];
+      if (this.flags.ref) [cmd, this.argumentList] = ['analyze', cmd ? [cmd] : []];
+      else if (this.flags.base || this.flags.head) [cmd, this.argumentList] = ['review', cmd ? [cmd] : []];
       else {
         this.arity(0);
 
@@ -205,7 +205,7 @@ class Cli {
         this.arity(1);
 
         return this.emit(
-          await inspectLocal(this.args[0] ?? '.', { ...this.options(), ref: this.o.ref }),
+          await inspectLocal(this.argumentList[0] ?? '.', { ...this.options(), ref: this.flags.ref }),
           'md',
         );
       }
@@ -228,23 +228,26 @@ class Cli {
 
   private async exportView(): Promise<number> {
     this.arity(2);
-    const view = this.args[0];
+    const view = this.argumentList[0];
 
     if (!['modules', 'interfaces', 'sequence', 'packages', 'classes', 'patterns'].includes(view))
       throw new UserError(
         `Vue inconnue : ${view ?? '(aucune)'}. Attendu : modules, interfaces, sequence, packages, classes, patterns.`,
       );
-    const s = await this.snapshot(this.args[1]);
+    const s = await this.snapshot(this.argumentList[1]);
 
     const p =
-      this.o.module &&
+      this.flags.module &&
       s.projects.find(
-        (x) => x.name === this.o.module || x.id === this.o.module || x.aliases.includes(this.o.module!),
+        (x) =>
+          x.name === this.flags.module ||
+          x.id === this.flags.module ||
+          x.aliases.includes(this.flags.module!),
       );
 
-    if (this.o.module && !p)
+    if (this.flags.module && !p)
       throw new UserError(
-        `Module introuvable : ${this.o.module}. Disponibles : ${s.projects.map((x) => x.name).join(', ')}.`,
+        `Module introuvable : ${this.flags.module}. Disponibles : ${s.projects.map((x) => x.name).join(', ')}.`,
       );
     const types = this.selectTypes(s, p);
 
@@ -253,7 +256,7 @@ class Cli {
     if (!named.length) throw new UserError('Rien à exporter pour cette vue.');
     if (this.formatOf('mermaid') === 'mermaid' && named.length === 1) this.write(named[0][1]);
     // Un fichier .mmd ne contient qu'un diagramme : au-delà, on produit un Markdown.
-    else if (path.extname(this.o.output ?? '') === '.mmd')
+    else if (path.extname(this.flags.output ?? '') === '.mmd')
       throw new UserError(
         `Cette vue produit ${named.length} diagrammes : utilisez une sortie .md, ou --module.`,
       );
@@ -264,16 +267,16 @@ class Cli {
 
   private async importDiagram(): Promise<number> {
     this.arity(2);
-    if (!this.args[0]) throw new UserError('import attend un fichier Mermaid (.mmd ou .md).');
-    const ds = parseMermaid(this.read(this.args[0]));
+    if (!this.argumentList[0]) throw new UserError('import attend un fichier Mermaid (.mmd ou .md).');
+    const ds = parseMermaid(this.read(this.argumentList[0]));
 
-    if (this.o.print) {
-      this.printDiagrams(ds, this.o.print);
+    if (this.flags.print) {
+      this.printDiagrams(ds, this.flags.print);
 
       return 0;
     }
 
-    const s = await this.snapshot(this.args[1]);
+    const s = await this.snapshot(this.argumentList[1]);
     const res = ds.map((d) => conform(s, d));
 
     if (this.formatOf('md') === 'json') this.write(JSON.stringify(res, null, 2));
@@ -284,18 +287,18 @@ class Cli {
 
   private async explain(): Promise<number> {
     this.arity(2);
-    if (!this.args[0]) throw new UserError('explain attend un nom de type.');
-    const s = await this.snapshot(this.args[1]);
-    const hits = s.types.filter((t) => t.id === this.args[0] || t.name === this.args[0]);
+    if (!this.argumentList[0]) throw new UserError('explain attend un nom de type.');
+    const s = await this.snapshot(this.argumentList[1]);
+    const hits = s.types.filter((t) => t.id === this.argumentList[0] || t.name === this.argumentList[0]);
 
     if (!hits.length) {
       const near = s.types
-        .filter((t) => t.name.toLowerCase().includes(this.args[0].toLowerCase()))
+        .filter((t) => t.name.toLowerCase().includes(this.argumentList[0].toLowerCase()))
         .slice(0, MAX_SUGGESTIONS)
         .map((t) => t.name);
 
       throw new UserError(
-        `Type introuvable : ${this.args[0]}.${near.length ? ` Proches : ${near.join(', ')}.` : ''}`,
+        `Type introuvable : ${this.argumentList[0]}.${near.length ? ` Proches : ${near.join(', ')}.` : ''}`,
       );
     }
 
@@ -307,10 +310,10 @@ class Cli {
   private selectTypes(s: Snapshot, p: '' | Project | undefined): TypeDecl[] {
     let types = s.types.filter((t) => !p || t.project === p.id);
 
-    if (this.o.focus) {
-      const t = types.find((x) => x.name === this.o.focus);
+    if (this.flags.focus) {
+      const t = types.find((x) => x.name === this.flags.focus);
 
-      if (!t) throw new UserError(`Type introuvable : ${this.o.focus}.`);
+      if (!t) throw new UserError(`Type introuvable : ${this.flags.focus}.`);
 
       const near = new Set([
         t.id,
@@ -325,9 +328,9 @@ class Cli {
 
   private decide(): number {
     this.arity(1);
-    if (!this.args[0])
+    if (!this.argumentList[0])
       throw new UserError('decide attend une fiche YAML (créée par « review --decisions <dir> »).');
-    const d = parseDecision(this.read(this.args[0]), this.args[0]);
+    const d = parseDecision(this.read(this.argumentList[0]), this.argumentList[0]);
     const e = evaluate(d);
 
     this.write(
@@ -341,8 +344,8 @@ class Cli {
 
   private async review(): Promise<number> {
     this.arity(1);
-    const at = situation(this.args[0] ?? '.');
-    const base = this.o.base ?? at.base;
+    const at = situation(this.argumentList[0] ?? '.');
+    const base = this.flags.base ?? at.base;
 
     if (!base)
       throw new UserError(
@@ -360,18 +363,18 @@ class Cli {
   }
 
   private readonly log = (m: string): void => {
-    if (!this.o.quiet) process.stderr.write(m + '\n');
+    if (!this.flags.quiet) process.stderr.write(m + '\n');
   };
 
   private formatOf(dflt: Format): Format {
     const f =
-      this.o.format ??
+      this.flags.format ??
       (
         { '.html': 'html', '.json': 'json', '.mmd': 'mermaid', '.mermaid': 'mermaid', '.md': 'md' } as Record<
           string,
           Format
         >
-      )[path.extname(this.o.output ?? '')] ??
+      )[path.extname(this.flags.output ?? '')] ??
       dflt;
 
     if (!['md', 'html', 'json', 'mermaid'].includes(f))
@@ -381,15 +384,15 @@ class Cli {
   }
 
   private write(s: string): void {
-    if (!this.o.output) {
+    if (!this.flags.output) {
       process.stdout.write(s.endsWith('\n') ? s : s + '\n');
 
       return;
     }
 
-    mkdirSync(path.dirname(path.resolve(this.o.output)), { recursive: true });
-    writeFileSync(this.o.output, s);
-    this.log(`Écrit : ${this.o.output}`);
+    mkdirSync(path.dirname(path.resolve(this.flags.output)), { recursive: true });
+    writeFileSync(this.flags.output, s);
+    this.log(`Écrit : ${this.flags.output}`);
   }
 
   private read(f: string): string {
@@ -402,15 +405,15 @@ class Cli {
 
   private options() {
     return {
-      includeTests: this.o['include-tests'],
-      exclude: this.o.exclude,
+      includeTests: this.flags['include-tests'],
+      exclude: this.flags.exclude,
       onProgress: this.log,
-      reference: this.o.reference ? parseMermaid(this.read(this.o.reference))[0] : undefined,
+      reference: this.flags.reference ? parseMermaid(this.read(this.flags.reference))[0] : undefined,
     };
   }
 
   private async snapshot(dir = '.'): Promise<Snapshot> {
-    return (await inspectLocal(dir, { ...this.options(), lenient: true, ref: this.o.ref })).snapshot;
+    return (await inspectLocal(dir, { ...this.options(), lenient: true, ref: this.flags.ref })).snapshot;
   }
 
   private exit(fs: Finding[]): 0 | 1 {
@@ -420,20 +423,20 @@ class Cli {
   }
 
   private arity(n: number): void {
-    if (this.args.length > n)
-      throw new UserError(`Argument en trop : « ${this.args[n]} ». Voir « archlens --help ».`);
+    if (this.argumentList.length > n)
+      throw new UserError(`Argument en trop : « ${this.argumentList[n]} ». Voir « archlens --help ».`);
   }
 
   private async runReview(root: string, base: string, label?: string): Promise<Inspection> {
     const x = await compareLocal(root, {
       ...this.options(),
       base,
-      head: this.o.head,
+      head: this.flags.head,
       label,
-      direct: this.o.direct,
+      direct: this.flags.direct,
     });
 
-    if (this.o.decisions) this.writeDecisions(x.findings, this.o.decisions);
+    if (this.flags.decisions) this.writeDecisions(x.findings, this.flags.decisions);
 
     return x;
   }
@@ -480,19 +483,19 @@ class Cli {
   private async start(dir: string): Promise<number> {
     const at = situation(dir);
 
-    if (!this.o.output && !this.o.format && !this.failOn && (interactive() || this.o.port)) {
-      const port = Number(this.o.port ?? 0);
+    if (!this.flags.output && !this.flags.format && !this.failOn && (interactive() || this.flags.port)) {
+      const port = Number(this.flags.port ?? 0);
 
       if (!Number.isInteger(port) || port < 0 || port > MAX_PORT)
         throw new UserError('--port attend un nombre entre 0 et 65535.');
 
       const app = await serve(at.root, {
         port,
-        exclude: this.o.exclude,
-        includeTests: this.o['include-tests'],
+        exclude: this.flags.exclude,
+        includeTests: this.flags['include-tests'],
       });
 
-      const opened = !this.o['no-open'] && openInBrowser(app.url);
+      const opened = !this.flags['no-open'] && openInBrowser(app.url);
 
       process.stdout.write(
         `\n  archlens ${opened ? 'est ouvert dans le navigateur' : 'est prêt'} : ${app.url}\n  Dossier : ${at.root}\n  Ctrl C pour arrêter.\n\n`,
@@ -510,7 +513,7 @@ class Cli {
         ? await this.runReview(at.root, at.base!, at.branch)
         : await inspectLocal(at.root, this.options());
 
-    if (this.o.output || this.o.format) return this.emit(x, 'md');
+    if (this.flags.output || this.flags.format) return this.emit(x, 'md');
 
     const file = path.join(
       HOME,

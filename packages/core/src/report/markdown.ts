@@ -414,8 +414,8 @@ function pushTypes(r: Review, out: string[], s: Snapshot): void {
 export function explainMd(s: Snapshot, id: string): string {
   const t = s.types.find((x) => x.id === id)!;
   const by = new Map(s.types.map((x) => [x.id, x]));
-  const inn = s.typeEdges.filter((e) => e.to === id).map((e) => ({ t: by.get(e.from)!, k: e.kind }));
-  const outg = s.typeEdges.filter((e) => e.from === id).map((e) => ({ t: by.get(e.to)!, k: e.kind }));
+  const inn = s.typeEdges.filter((e) => e.to === id).map((e) => ({ type: by.get(e.from)!, kind: e.kind }));
+  const outg = s.typeEdges.filter((e) => e.from === id).map((e) => ({ type: by.get(e.to)!, kind: e.kind }));
 
   const K = {
     extends: 'étend',
@@ -426,7 +426,7 @@ export function explainMd(s: Snapshot, id: string): string {
   };
 
   const sig = (m: Snapshot['types'][number]['methods'][number]) =>
-    `${m.name}(${m.params.map((p) => (p.type ? `${p.name}: ${p.type}` : p.name)).join(', ')})${m.ret ? `: ${m.ret}` : ''}`;
+    `${m.name}(${m.parameters.map((p) => (p.type ? `${p.name}: ${p.type}` : p.name)).join(', ')})${m.returnType ? `: ${m.returnType}` : ''}`;
 
   const out = [
     `# ${t.name}`,
@@ -439,33 +439,40 @@ export function explainMd(s: Snapshot, id: string): string {
     (m) => m.kind === 'constructor' && m.name !== '<init>' && m.visibility !== 'private',
   );
 
-  const fab = t.methods.filter((m) => m.isStatic && (m.ret ?? '').includes(t.name));
-  const impl = inn.filter((x) => x.k === 'extends' || x.k === 'implements');
+  const fab = t.methods.filter((m) => m.isStatic && (m.returnType ?? '').includes(t.name));
+  const impl = inn.filter((x) => x.kind === 'extends' || x.kind === 'implements');
 
-  pushUsage({ out, t, impl, ctor, fab, sig });
+  pushUsage({ out, type: t, implementations: impl, constructors: ctor, factories: fab, signatureOf: sig });
   pushRoles(s, id, out);
   pushInterfacesOf(s, t, out);
 
-  pushNeighbours({ out, inn, K, outg, s, t });
+  pushNeighbours({ out, incoming: inn, verbs: K, outgoing: outg, snapshot: s, type: t });
 
   return out.join('\n');
 }
 
 interface PushUsageInput {
   out: string[];
-  t: TypeDecl;
-  impl: { t: TypeDecl; k: EdgeKind }[];
-  ctor: Fn[];
-  fab: Fn[];
-  sig: (m: Snapshot['types'][number]['methods'][number]) => string;
+  type: TypeDecl;
+  implementations: { type: TypeDecl; kind: EdgeKind }[];
+  constructors: Fn[];
+  factories: Fn[];
+  signatureOf: (m: Snapshot['types'][number]['methods'][number]) => string;
 }
 
-function pushUsage({ out, t, impl, ctor, fab, sig }: PushUsageInput): void {
+function pushUsage({
+  out,
+  type: t,
+  implementations: impl,
+  constructors: ctor,
+  factories: fab,
+  signatureOf: sig,
+}: PushUsageInput): void {
   out.push('## Comment l’utiliser', '');
   if (t.isAbstract)
     out.push(
       impl.length
-        ? `- Implémentations : ${impl.map((x) => `\`${x.t.name}\` (${loc(x.t)})`).join(', ')}`
+        ? `- Implémentations : ${impl.map((x) => `\`${x.type.name}\` (${loc(x.type)})`).join(', ')}`
         : '- Aucune implémentation interne trouvée.',
     );
   else if (ctor.length + fab.length)
@@ -473,7 +480,7 @@ function pushUsage({ out, t, impl, ctor, fab, sig }: PushUsageInput): void {
       ...ctor.map((m) => `- Construire : \`new ${sig(m)}\``),
       ...fab.map((m) => `- Construire : \`${t.name}${t.lang === 'rust' ? '::' : '.'}${sig(m)}\``),
     );
-  if (!t.ui && t.annotations.some((a) => ROLE_ANNOTATION.test(a.name)))
+  if (!t.markup && t.annotations.some((a) => ROLE_ANNOTATION.test(a.name)))
     out.push('- Instance gérée par le conteneur d’injection : à recevoir par constructeur.');
   const pub = t.methods.filter((m) => m.kind === 'method' && m.visibility === 'public' && !fab.includes(m));
 
@@ -482,22 +489,29 @@ function pushUsage({ out, t, impl, ctor, fab, sig }: PushUsageInput): void {
 
 interface PushNeighboursInput {
   out: string[];
-  inn: { t: TypeDecl; k: EdgeKind }[];
-  K: { extends: string; implements: string; creates: string; holds: string; uses: string };
-  outg: { t: TypeDecl; k: EdgeKind }[];
-  s: Snapshot;
-  t: TypeDecl;
+  incoming: { type: TypeDecl; kind: EdgeKind }[];
+  verbs: { extends: string; implements: string; creates: string; holds: string; uses: string };
+  outgoing: { type: TypeDecl; kind: EdgeKind }[];
+  snapshot: Snapshot;
+  type: TypeDecl;
 }
 
-function pushNeighbours({ out, inn, K, outg, s, t }: PushNeighboursInput): void {
+function pushNeighbours({
+  out,
+  incoming: inn,
+  verbs: K,
+  outgoing: outg,
+  snapshot: s,
+  type: t,
+}: PushNeighboursInput): void {
   out.push(
     `## Utilisé par (${inn.length})`,
     '',
-    ...inn.slice(0, MAX_NEIGHBOURS).map((x) => `- \`${x.t.name}\` ${K[x.k]} — ${loc(x.t)}`),
+    ...inn.slice(0, MAX_NEIGHBOURS).map((x) => `- \`${x.type.name}\` ${K[x.kind]} — ${loc(x.type)}`),
     '',
     `## Dépend de (${outg.length})`,
     '',
-    ...outg.slice(0, MAX_NEIGHBOURS).map((x) => `- ${K[x.k]} \`${x.t.name}\` — ${loc(x.t)}`),
+    ...outg.slice(0, MAX_NEIGHBOURS).map((x) => `- ${K[x.kind]} \`${x.type.name}\` — ${loc(x.type)}`),
     '',
   );
 
@@ -505,7 +519,7 @@ function pushNeighbours({ out, inn, K, outg, s, t }: PushNeighboursInput): void 
     '## Voisinage',
     '',
     ...fence(
-      classDiagram(s, [t, ...new Set([...inn, ...outg].map((x) => x.t))].slice(0, MAX_DIAGRAM_CLASSES), {
+      classDiagram(s, [t, ...new Set([...inn, ...outg].map((x) => x.type))].slice(0, MAX_DIAGRAM_CLASSES), {
         members: DIAGRAM_MEMBERS,
       }),
     ),

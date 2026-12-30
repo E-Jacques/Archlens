@@ -96,15 +96,19 @@ interface Layer {
   name: string;
   /** Plus petit = plus stable. Une couche ne peut dépendre que d'un rang inférieur ou égal. */
   rank: number;
-  re: RegExp;
+  pattern: RegExp;
 }
 
 /** L'ordre donne la priorité de classement : `infrastructure/model` est un adaptateur, pas le domaine. */
 const HEXA: Layer[] = [
-  { name: 'Adaptateurs', rank: 3, re: /^(adapters?|infra(structure)?|driven|driving|primary|secondary)$/ },
-  { name: 'Ports', rank: 1, re: /^ports?$/ },
-  { name: 'Application', rank: 2, re: /^(application|usecases?|use_cases?)$/ },
-  { name: 'Domaine', rank: 0, re: /^(domain|model|models|core|entities)$/ },
+  {
+    name: 'Adaptateurs',
+    rank: 3,
+    pattern: /^(adapters?|infra(structure)?|driven|driving|primary|secondary)$/,
+  },
+  { name: 'Ports', rank: 1, pattern: /^ports?$/ },
+  { name: 'Application', rank: 2, pattern: /^(application|usecases?|use_cases?)$/ },
+  { name: 'Domaine', rank: 0, pattern: /^(domain|model|models|core|entities)$/ },
 ];
 
 /** Une fois les ports présents, ces dossiers techniques jouent le rôle d'adaptateurs. */
@@ -115,33 +119,34 @@ const CLEAN: Layer[] = [
   {
     name: 'Frameworks et infrastructure',
     rank: 3,
-    re: /^(infra(structure)?|frameworks?|drivers|persistence|external)$/,
+    pattern: /^(infra(structure)?|frameworks?|drivers|persistence|external)$/,
   },
   {
     name: 'Adaptateurs d’interface',
     rank: 2,
-    re: /^(presentation|presenters?|controllers?|interfaces?|interface_adapters?|gateways?|web|api|rest|ui)$/,
+    pattern:
+      /^(presentation|presenters?|controllers?|interfaces?|interface_adapters?|gateways?|web|api|rest|ui)$/,
   },
-  { name: 'Cas d’usage', rank: 1, re: /^(usecases?|use_cases?|interactors?|application)$/ },
-  { name: 'Entités', rank: 0, re: /^(entities|entity|domain|core|model)$/ },
+  { name: 'Cas d’usage', rank: 1, pattern: /^(usecases?|use_cases?|interactors?|application)$/ },
+  { name: 'Entités', rank: 0, pattern: /^(entities|entity|domain|core|model)$/ },
 ];
 
 const ATOMIC: Layer[] = [
-  { name: 'Pages', rank: 4, re: /^pages?$/ },
-  { name: 'Gabarits', rank: 3, re: /^templates?$/ },
-  { name: 'Organismes', rank: 2, re: /^organisms?$/ },
-  { name: 'Molécules', rank: 1, re: /^molecules?$/ },
-  { name: 'Atomes', rank: 0, re: /^atoms?$/ },
+  { name: 'Pages', rank: 4, pattern: /^pages?$/ },
+  { name: 'Gabarits', rank: 3, pattern: /^templates?$/ },
+  { name: 'Organismes', rank: 2, pattern: /^organisms?$/ },
+  { name: 'Molécules', rank: 1, pattern: /^molecules?$/ },
+  { name: 'Atomes', rank: 0, pattern: /^atoms?$/ },
 ];
 
 const FSD: Layer[] = [
-  { name: 'app', rank: 6, re: /^app$/ },
-  { name: 'processes', rank: 5, re: /^processes$/ },
-  { name: 'pages', rank: 4, re: /^pages$/ },
-  { name: 'widgets', rank: 3, re: /^widgets$/ },
-  { name: 'features', rank: 2, re: /^features$/ },
-  { name: 'entities', rank: 1, re: /^entities$/ },
-  { name: 'shared', rank: 0, re: /^shared$/ },
+  { name: 'app', rank: 6, pattern: /^app$/ },
+  { name: 'processes', rank: 5, pattern: /^processes$/ },
+  { name: 'pages', rank: 4, pattern: /^pages$/ },
+  { name: 'widgets', rank: 3, pattern: /^widgets$/ },
+  { name: 'features', rank: 2, pattern: /^features$/ },
+  { name: 'entities', rank: 1, pattern: /^entities$/ },
+  { name: 'shared', rank: 0, pattern: /^shared$/ },
 ];
 
 const FRAMEWORK: Record<FileFacts['lang'], RegExp> = {
@@ -161,8 +166,8 @@ export function detectArchitecture(
 }
 
 interface ReportHexagonalInput {
-  s: { id: string; files: FileFacts[]; group: boolean };
-  cls: Map<FileFacts, Layer>;
+  scope: { id: string; files: FileFacts[]; group: boolean };
+  layerOf: Map<FileFacts, Layer>;
   layers: Layer[];
   count: (n: string) => number;
   inversions: TypeDecl[];
@@ -170,10 +175,10 @@ interface ReportHexagonalInput {
 }
 
 interface ReportCleanInput {
-  s: { id: string; files: FileFacts[]; group: boolean };
-  cc: Map<FileFacts, Layer>;
+  scope: { id: string; files: FileFacts[]; group: boolean };
+  layerOf: Map<FileFacts, Layer>;
   hasUse: boolean;
-  cn: (r: number) => number;
+  countAtRank: (r: number) => number;
   inversions: TypeDecl[];
   frameworkUse: (cl: Map<FileFacts, Layer>, zero: string) => LayerViolation[];
 }
@@ -193,44 +198,44 @@ interface LayerRules {
 }
 
 interface RecordDependencyInput {
-  cls: Map<FileFacts, Layer>;
-  e: FileEdge;
-  o: LayerRules;
+  layerOf: Map<FileFacts, Layer>;
+  edge: FileEdge;
+  rules: LayerRules;
   count: Map<string, { from: string; to: string; count: number; forbidden: boolean }>;
   scope: Scope;
-  vio: Map<string, LayerViolation>;
+  violations: Map<string, LayerViolation>;
 }
 
 interface RecordViolationInput {
-  e: FileEdge;
+  edge: FileEdge;
   scope: Scope;
-  vio: Map<string, LayerViolation>;
-  a: Layer;
-  b: Layer;
+  violations: Map<string, LayerViolation>;
+  source: Layer;
+  target: Layer;
   strict: string | undefined;
-  o: LayerRules;
+  rules: LayerRules;
 }
 
 class ArchitectureDetector {
-  private readonly ix: Index;
+  private readonly index: Index;
   private readonly edges: FileEdge[];
   private readonly interfaces: InterfacePoint[];
   private readonly links: ProjectLink[];
   private readonly out: PatternInstance[] = [];
-  private segs!: Map<FileFacts, string[]>;
+  private segmentsOf!: Map<FileFacts, string[]>;
   /** Portées à examiner : chaque module, puis chaque regroupement de modules. */
   private readonly scopes: Scope[] = [];
   private readonly styled = new Set<string>();
 
   constructor(ix: Index, edges: FileEdge[], interfaces: InterfacePoint[], links: ProjectLink[]) {
-    this.ix = ix;
+    this.index = ix;
     this.edges = edges;
     this.interfaces = interfaces;
     this.links = links;
   }
 
   run(): PatternInstance[] {
-    this.segs = new Map(this.ix.files.map((f) => [f, this.segments(f)]));
+    this.segmentsOf = new Map(this.index.files.map((f) => [f, this.segments(f)]));
 
     this.collectScopes();
 
@@ -243,8 +248,8 @@ class ArchitectureDetector {
   }
 
   private collectScopes(): void {
-    for (const p of this.ix.projects) {
-      const own = this.ix.files.filter((f) => f.project === p.id);
+    for (const p of this.index.projects) {
+      const own = this.index.files.filter((f) => f.project === p.id);
 
       if (own.length) this.scopes.push({ id: p.id, files: own, group: false });
       const desc = new Set([p.id]);
@@ -252,7 +257,7 @@ class ArchitectureDetector {
       for (let grew = true; grew;) {
         grew = false;
 
-        for (const q of this.ix.projects)
+        for (const q of this.index.projects)
           if (q.parent && desc.has(q.parent) && !desc.has(q.id)) {
             desc.add(q.id);
             grew = true;
@@ -260,7 +265,11 @@ class ArchitectureDetector {
       }
 
       if (desc.size > 1 && p.id !== '.')
-        this.scopes.push({ id: p.id, files: this.ix.files.filter((f) => desc.has(f.project)), group: true });
+        this.scopes.push({
+          id: p.id,
+          files: this.index.files.filter((f) => desc.has(f.project)),
+          group: true,
+        });
     }
   }
 
@@ -297,7 +306,7 @@ class ArchitectureDetector {
       (count('Ports') || inversions.length) &&
       !(hasUse && !count('Ports') && !s.files.some((f) => loc.get(f)!.some((d) => ADAPTER_FOLDER.test(d))))
     ) {
-      this.reportHexagonal({ s, cls, layers, count, inversions, frameworkUse });
+      this.reportHexagonal({ scope: s, layerOf: cls, layers, count, inversions, frameworkUse });
 
       s.files.forEach((f) => this.styled.add(f.project));
 
@@ -308,7 +317,7 @@ class ArchitectureDetector {
     const cn = (r: number) => [...cc.values()].filter((l) => l.rank === r).length;
 
     if (cn(0) && cn(1) && cn(TECHNICAL_RANK) && (hasUse || cn(2) || inversions.length)) {
-      this.reportClean({ s, cc, hasUse, cn, inversions, frameworkUse });
+      this.reportClean({ scope: s, layerOf: cc, hasUse, countAtRank: cn, inversions, frameworkUse });
 
       s.files.forEach((f) => this.styled.add(f.project));
 
@@ -335,9 +344,9 @@ class ArchitectureDetector {
             ? [
                 {
                   from:
-                    this.pkg(f, s.group) === f.module
+                    this.packageOf(f, s.group) === f.module
                       ? `${f.module}/${f.path.split('/').pop()}`
-                      : `${this.pkg(f, s.group)}/${f.path.split('/').pop()}`,
+                      : `${this.packageOf(f, s.group)}/${f.path.split('/').pop()}`,
                   to: i.source,
                   fromLayer: zero,
                   toLayer: 'Framework',
@@ -370,9 +379,9 @@ class ArchitectureDetector {
     };
 
     const L: Layer[] = [
-      { name: 'Présentation', rank: 2, re: NEVER },
-      { name: 'Services', rank: 1, re: NEVER },
-      { name: 'Accès aux données', rank: 0, re: NEVER },
+      { name: 'Présentation', rank: 2, pattern: NEVER },
+      { name: 'Services', rank: 1, pattern: NEVER },
+      { name: 'Accès aux données', rank: 0, pattern: NEVER },
     ];
 
     const lc = new Map<FileFacts, Layer>();
@@ -422,7 +431,14 @@ class ArchitectureDetector {
     );
   }
 
-  private reportHexagonal({ s, cls, layers, count, inversions, frameworkUse }: ReportHexagonalInput): void {
+  private reportHexagonal({
+    scope: s,
+    layerOf: cls,
+    layers,
+    count,
+    inversions,
+    frameworkUse,
+  }: ReportHexagonalInput): void {
     this.layered(
       'Architecture hexagonale',
       s,
@@ -460,7 +476,14 @@ class ArchitectureDetector {
     );
   }
 
-  private reportClean({ s, cc, hasUse, cn, inversions, frameworkUse }: ReportCleanInput): void {
+  private reportClean({
+    scope: s,
+    layerOf: cc,
+    hasUse,
+    countAtRank: cn,
+    inversions,
+    frameworkUse,
+  }: ReportCleanInput): void {
     this.layered(
       'Clean Architecture',
       s,
@@ -499,14 +522,14 @@ class ArchitectureDetector {
 
   private findInversions(cls: Map<FileFacts, Layer>): TypeDecl[] {
     /** Preuve de l'inversion : une interface intérieure implémentée à l'extérieur. */
-    const inversions = this.ix.types.filter((t) => {
-      const l = cls.get(this.ix.byPath.get(t.file)!);
+    const inversions = this.index.types.filter((t) => {
+      const l = cls.get(this.index.byPath.get(t.file)!);
 
       return (
         t.isAbstract &&
         l &&
         l.rank < TECHNICAL_RANK &&
-        this.ix.allSubs(t).some((x) => cls.get(this.ix.byPath.get(x.file)!)?.rank === TECHNICAL_RANK)
+        this.index.allSubs(t).some((x) => cls.get(this.index.byPath.get(x.file)!)?.rank === TECHNICAL_RANK)
       );
     });
 
@@ -589,9 +612,9 @@ class ArchitectureDetector {
   }
 
   private detectStores(s: { files: FileFacts[]; id: string; group: boolean }): void {
-    const slices = s.files.flatMap((f) =>
-      [f.top, ...f.functions].flatMap((u) =>
-        u.calls.filter((c) => STORE_FACTORY.test(c.name)).map((c) => ({ f, c })),
+    const slices = s.files.flatMap((file) =>
+      [file.top, ...file.functions].flatMap((u) =>
+        u.calls.filter((c) => STORE_FACTORY.test(c.name)).map((call) => ({ f: file, c: call })),
       ),
     );
 
@@ -630,7 +653,7 @@ class ArchitectureDetector {
     const slice = (f: FileFacts, l: Layer) => {
       const p = f.path.split('/');
 
-      return p[p.findIndex((x) => l.re.test(x)) + 1];
+      return p[p.findIndex((x) => l.pattern.test(x)) + 1];
     };
 
     this.layered(
@@ -694,7 +717,7 @@ class ArchitectureDetector {
   }
 
   private detectModules(): void {
-    for (const p of this.ix.projects.filter((x) => x.files)) {
+    for (const p of this.index.projects.filter((x) => x.files)) {
       this.detectModule(p);
     }
   }
@@ -727,14 +750,14 @@ class ArchitectureDetector {
     // À défaut du nom du gestionnaire, son paramètre dit ce qu'il traite : execute(c: CreateUserCommand).
     const takes = (t: TypeDecl, re: RegExp) =>
       HANDLER_NAME.test(t.name) &&
-      t.methods.some((m) => m.kind === 'method' && re.test(m.params[0]?.type ?? ''));
+      t.methods.some((m) => m.kind === 'method' && re.test(m.parameters[0]?.type ?? ''));
 
     const ch = all.filter(
       (t) =>
         takes(t, COMMAND_NAME) ||
         COMMAND_HANDLER_NAME.test(t.name) ||
         t.implements.some((i) => COMMAND_HANDLER_TYPE.test(head(i))) ||
-        this.anno(t, COMMAND_HANDLER_ANNOTATION),
+        this.hasAnnotation(t, COMMAND_HANDLER_ANNOTATION),
     );
 
     const qh = all.filter(
@@ -742,12 +765,12 @@ class ArchitectureDetector {
         takes(t, QUERY_NAME) ||
         QUERY_HANDLER_NAME.test(t.name) ||
         t.implements.some((i) => QUERY_HANDLER_TYPE.test(head(i))) ||
-        this.anno(t, QUERY_HANDLER_ANNOTATION),
+        this.hasAnnotation(t, QUERY_HANDLER_ANNOTATION),
     );
 
     const eh = all.filter(
       (t) =>
-        this.anno(t, EVENT_SOURCING_ANNOTATION) ||
+        this.hasAnnotation(t, EVENT_SOURCING_ANNOTATION) ||
         EVENT_STORE_PREFIX.test(t.name) ||
         EVENT_STORE_NAME.test(t.name),
     );
@@ -771,7 +794,7 @@ class ArchitectureDetector {
     const repos = all.filter(
       (t) =>
         DATA_ACCESS_NAME.test(t.name) &&
-        !(!t.isAbstract && this.ix.supers(t).some((s) => DATA_ACCESS_NAME.test(s.name))) &&
+        !(!t.isAbstract && this.index.supers(t).some((s) => DATA_ACCESS_NAME.test(s.name))) &&
         (t.isAbstract ||
           t.annotations.some((a) => a.name === 'Repository') ||
           t.extends.some((e) => REPOSITORY_BASE.test(head(e)))),
@@ -783,18 +806,18 @@ class ArchitectureDetector {
   }
 
   private reportRepository(repos: TypeDecl[], p: Project, name: string): void {
-    const impl = repos.flatMap((r) => this.ix.allSubs(r)).filter((t) => !repos.includes(t));
+    const impl = repos.flatMap((r) => this.index.allSubs(r)).filter((t) => !repos.includes(t));
 
     const data = repos.filter((t) =>
-      t.extends.some((e) => SPRING_DATA_BASE.test(head(e)) && !this.ix.resolve(head(e), t.file)),
+      t.extends.some((e) => SPRING_DATA_BASE.test(head(e)) && !this.index.resolve(head(e), t.file)),
     );
 
-    const holders = this.ix.types.filter(
+    const holders = this.index.types.filter(
       (t) =>
         !repos.includes(t) &&
         !impl.includes(t) &&
         t.fields.some((f) => {
-          const r = this.ix.typeIn(f.type, t);
+          const r = this.index.typeIn(f.type, t);
 
           return r && repos.includes(r);
         }),
@@ -826,13 +849,13 @@ class ArchitectureDetector {
       (t) =>
         AGGREGATE_NAME.test(t.name) ||
         t.extends.some((e) => AGGREGATE_BASE.test(e)) ||
-        this.anno(t, AGGREGATE_ANNOTATION),
+        this.hasAnnotation(t, AGGREGATE_ANNOTATION),
     );
 
     const vo = all.filter(
       (t) =>
         t.extends.concat(t.implements).some((e) => VALUE_OBJECT_BASE.test(head(e))) ||
-        this.anno(t, VALUE_OBJECT_ANNOTATION),
+        this.hasAnnotation(t, VALUE_OBJECT_ANNOTATION),
     );
 
     const de = all.filter((t) => t.extends.concat(t.implements).some((e) => DOMAIN_EVENT_BASE.test(head(e))));
@@ -856,13 +879,15 @@ class ArchitectureDetector {
   }
 
   private detectResilience(all: TypeDecl[], p: Project, name: string): void {
-    const res = all.flatMap((t) =>
-      t.methods.flatMap((m) =>
-        m.annotations.filter((a) => RESILIENCE_ANNOTATION.test(a.name)).map((a) => ({ t, m, a: a.name })),
+    const res = all.flatMap((type) =>
+      type.methods.flatMap((method) =>
+        method.annotations
+          .filter((a) => RESILIENCE_ANNOTATION.test(a.name))
+          .map((a) => ({ t: type, m: method, argument: a.name })),
       ),
     );
 
-    const lib = this.ix.files.filter(
+    const lib = this.index.files.filter(
       (f) => f.project === p.id && f.imports.some((i) => RESILIENCE_PACKAGE.test(i.source)),
     );
 
@@ -870,7 +895,7 @@ class ArchitectureDetector {
       this.emit('Tolérance aux pannes', p.id, name, START.clear, {
         roles: [
           ...res.slice(0, SHOWN.dozen).map((r) => ({
-            role: r.a,
+            role: r.argument,
             name: `${r.t.name}.${r.m.name}`,
             typeId: r.t.id,
             loc: { file: r.t.file, line: r.m.line },
@@ -893,14 +918,14 @@ class ArchitectureDetector {
     );
 
     const acl = all.filter(
-      (t) => outer.has(t.name) && !t.isAbstract && this.ix.supers(t).some((s) => s.isAbstract),
+      (t) => outer.has(t.name) && !t.isAbstract && this.index.supers(t).some((s) => s.isAbstract),
     );
 
     if (acl.length)
       this.emit('Couche anti-corruption', p.id, name, START.antiCorruption, {
         roles: acl.flatMap((t) => [
           this.role('Traducteur', t),
-          ...this.ix
+          ...this.index
             .supers(t)
             .filter((s) => s.isAbstract)
             .map((s) => this.role('Interface interne', s)),
@@ -913,7 +938,7 @@ class ArchitectureDetector {
   }
 
   private detectSaga(all: TypeDecl[], p: Project): void {
-    const saga = all.filter((t) => SAGA_NAME.test(t.name) || this.anno(t, SAGA_ANNOTATION));
+    const saga = all.filter((t) => SAGA_NAME.test(t.name) || this.hasAnnotation(t, SAGA_ANNOTATION));
 
     if (saga.length)
       this.emit(
@@ -1050,7 +1075,7 @@ class ArchitectureDetector {
       this.interfaces.some((i) => i.project === x && i.kind === 'http' && i.role === 'server'),
     )) {
       const back = [...new Set(net.filter((l) => l.from === d && l.kind !== 'message').map((l) => l.to))];
-      const p = this.ix.projects.find((x) => x.id === d)!;
+      const p = this.index.projects.find((x) => x.id === d)!;
       const named = BFF_NAME.test(p.name);
 
       if (
@@ -1111,7 +1136,7 @@ class ArchitectureDetector {
   }
 
   private reportModularMonolith(deploy: string[], net: ProjectLink[], root: '.'): void {
-    const code = this.ix.projects.filter((p) => p.files);
+    const code = this.index.projects.filter((p) => p.files);
     const libs = this.links.filter((l) => l.kind === 'library' && USAGE_LABEL.test(l.label));
 
     if (code.length >= MIN_SERVICES && libs.length >= 2 && deploy.length <= 1 && !net.length)
@@ -1135,10 +1160,10 @@ class ArchitectureDetector {
   }
 
   private pname(id: string): string {
-    return this.ix.projects.find((p) => p.id === id)!.name;
+    return this.index.projects.find((p) => p.id === id)!.name;
   }
 
-  private conf(s: number): Confidence {
+  private confidenceFor(s: number): Confidence {
     return confidenceOf(s);
   }
 
@@ -1171,7 +1196,7 @@ class ArchitectureDetector {
         project,
         subject,
         score: s,
-        confidence: this.conf(s),
+        confidence: this.confidenceFor(s),
         usageSites: [],
         ...x,
         ...lacking(pattern, s, x.missing),
@@ -1182,7 +1207,7 @@ class ArchitectureDetector {
 
   /** Segments de rangement d'un fichier, nom de module compris (`compte-domain` range autant que `domain/`). */
   private segments(f: FileFacts): string[] {
-    const p = this.ix.projects.find((x) => x.id === f.project)!;
+    const p = this.index.projects.find((x) => x.id === f.project)!;
     const rel = p.id === '.' ? f.path : f.path.slice(p.id.length + 1);
 
     const dirs = rel
@@ -1196,7 +1221,7 @@ class ArchitectureDetector {
     for (
       let q: typeof p | undefined = p;
       q && q.id !== '.';
-      q = this.ix.projects.find((x) => x.id === q!.parent)
+      q = this.index.projects.find((x) => x.id === q!.parent)
     )
       chain.unshift(...q.name.replace(NPM_SCOPE, '').split(WORD_SEPARATOR));
 
@@ -1205,7 +1230,7 @@ class ArchitectureDetector {
 
   /** Retire le préfixe commun : `com.acme.api…` ne range rien si tout le monde le porte. */
   private local(files: FileFacts[]): Map<FileFacts, string[]> {
-    const all = files.map((f) => this.segs.get(f)!);
+    const all = files.map((f) => this.segmentsOf.get(f)!);
     let n = 0;
 
     while (all.length > 1 && all.every((s) => s.length > n + 1 && s[n] === all[0][n])) n++;
@@ -1219,7 +1244,7 @@ class ArchitectureDetector {
 
     for (const f of files) {
       const s = l.get(f)!;
-      const hit = layers.find((x) => s.some((d) => x.re.test(d)));
+      const hit = layers.find((x) => s.some((d) => x.pattern.test(d)));
 
       if (hit) m.set(f, hit);
     }
@@ -1227,7 +1252,7 @@ class ArchitectureDetector {
     return m;
   }
 
-  private pkg(f: FileFacts, group: boolean): string {
+  private packageOf(f: FileFacts, group: boolean): string {
     return group ? `${this.pname(f.project)} › ${f.module}` : f.module;
   }
 
@@ -1247,7 +1272,7 @@ class ArchitectureDetector {
     const vio = new Map<string, LayerViolation>();
 
     for (const e of this.edges) {
-      this.recordDependency({ cls, e, o, count, scope, vio });
+      this.recordDependency({ layerOf: cls, edge: e, rules: o, count, scope, violations: vio });
     }
 
     const violations = [...vio.values(), ...(o.extra ?? [])];
@@ -1267,7 +1292,7 @@ class ArchitectureDetector {
 
         return {
           name: l.name,
-          packages: [...new Set(fs.map((f) => this.pkg(f, scope.group)))],
+          packages: [...new Set(fs.map((f) => this.packageOf(f, scope.group)))],
           files: fs.length,
         };
       }),
@@ -1276,7 +1301,14 @@ class ArchitectureDetector {
     });
   }
 
-  private recordDependency({ cls, e, o, count, scope, vio }: RecordDependencyInput): void {
+  private recordDependency({
+    layerOf: cls,
+    edge: e,
+    rules: o,
+    count,
+    scope,
+    violations: vio,
+  }: RecordDependencyInput): void {
     const [a, b] = [cls.get(e.from), e.to && cls.get(e.to)];
 
     if (!a || !b) return;
@@ -1292,11 +1324,19 @@ class ArchitectureDetector {
     }
 
     if (!bad && !strict) return;
-    this.recordViolation({ e, scope, vio, a, b, strict, o });
+    this.recordViolation({ edge: e, scope, violations: vio, source: a, target: b, strict, rules: o });
   }
 
-  private recordViolation({ e, scope, vio, a, b, strict, o }: RecordViolationInput): void {
-    const [from, to] = [this.pkg(e.from, scope.group), this.pkg(e.to!, scope.group)];
+  private recordViolation({
+    edge: e,
+    scope,
+    violations: vio,
+    source: a,
+    target: b,
+    strict,
+    rules: o,
+  }: RecordViolationInput): void {
+    const [from, to] = [this.packageOf(e.from, scope.group), this.packageOf(e.to!, scope.group)];
 
     // Dans le front, le composant est plus parlant que son dossier.
     const label = (f: FileFacts, p: string) =>
@@ -1325,7 +1365,8 @@ class ArchitectureDetector {
       if (
         e.to!.types.some(
           (x) =>
-            t.methods.some((m) => m.refs.includes(x.name)) || t.fields.some((f) => f.type.includes(x.name)),
+            t.methods.some((m) => m.references.includes(x.name)) ||
+            t.fields.some((f) => f.type.includes(x.name)),
         )
       )
         return t.line;
@@ -1344,7 +1385,7 @@ class ArchitectureDetector {
         const f = [...cls].find(([, x]) => x.name === l.name)?.[0];
 
         return f
-          ? `${tips[l.name]} → \`${f.module}\`${this.ix.projects.length > 1 ? ` (${this.pname(f.project)})` : ''}.`
+          ? `${tips[l.name]} → \`${f.module}\`${this.index.projects.length > 1 ? ` (${this.pname(f.project)})` : ''}.`
           : '';
       })
       .filter(Boolean);
@@ -1353,10 +1394,10 @@ class ArchitectureDetector {
   // ================================================================ Patterns de domaine et d'intégration
 
   private by(p: string): TypeDecl[] {
-    return this.ix.types.filter((t) => t.project === p);
+    return this.index.types.filter((t) => t.project === p);
   }
 
-  private anno(t: TypeDecl, re: RegExp): boolean {
+  private hasAnnotation(t: TypeDecl, re: RegExp): boolean {
     return (
       t.annotations.some((a) => re.test(a.name)) ||
       t.methods.some((m) => m.annotations.some((a) => re.test(a.name)))
@@ -1372,8 +1413,8 @@ class ArchitectureDetector {
       name: this.pname(id),
       loc: {
         file:
-          this.ix.projects.find((p) => p.id === id)!.manifest ||
-          this.ix.files.find((f) => f.project === id)!.path,
+          this.index.projects.find((p) => p.id === id)!.manifest ||
+          this.index.files.find((f) => f.project === id)!.path,
         line: 1,
       },
     };

@@ -44,7 +44,7 @@ const bare = (s: string) => s.replace(BLANKS, ' ').trim();
 const cutAt = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
 /** Rend un champ tel quel, le range, ou construit l'objet : rien à raconter. */
-function trivial({ fn, owner, file }: Target): boolean {
+function trivial({ callable: fn, owner, file }: Target): boolean {
   if (file.lang === 'rust' && owner && fn.isStatic && CONSTRUCTOR_NAME.test(fn.name)) return true;
   if (fn.calls.length || !fn.body || !owner) return false;
 
@@ -55,13 +55,13 @@ function trivial({ fn, owner, file }: Target): boolean {
   return (!!read && (!!read[1] || owner.fields.some((f) => f.name === read[2]))) || FIELD_WRITE.test(b);
 }
 
-type Item = { start: number; end: number; call?: Call; flows?: Flow[]; kids: Item[] };
+type Item = { start: number; end: number; call?: Call; flows?: Flow[]; children: Item[] };
 
 /** Range appels et branches les uns dans les autres, d'après leur place dans le texte. */
 function nest(calls: Call[], flows: Flow[], lo: number, hi: number): Item[] {
   const items: Item[] = calls
     .filter((c) => c.start >= lo && c.end <= hi)
-    .map((call) => ({ start: call.start, end: call.end, call, kids: [] }));
+    .map((call) => ({ start: call.start, end: call.end, call, children: [] }));
 
   const groups = new Map<string, Flow[]>();
 
@@ -73,14 +73,14 @@ function nest(calls: Call[], flows: Flow[], lo: number, hi: number): Item[] {
     }
 
   for (const g of groups.values())
-    items.push({ start: g[0].start, end: Math.max(...g.map((f) => f.end)), flows: g, kids: [] });
+    items.push({ start: g[0].start, end: Math.max(...g.map((f) => f.end)), flows: g, children: [] });
   items.sort((a, b) => a.start - b.start || b.end - a.end || (a.flows ? -1 : 0) - (b.flows ? -1 : 0));
   const root: Item[] = [];
   const stack: Item[] = [];
 
   for (const x of items) {
     while (stack.length && (stack.at(-1)!.end < x.end || stack.at(-1)!.end <= x.start)) stack.pop();
-    (stack.at(-1)?.kids ?? root).push(x);
+    (stack.at(-1)?.children ?? root).push(x);
     stack.push(x);
   }
 
@@ -88,7 +88,7 @@ function nest(calls: Call[], flows: Flow[], lo: number, hi: number): Item[] {
 }
 
 const signature = (f: Fn) =>
-  `${f.name}(${f.params.map((p) => (p.type ? `${p.name}: ${p.type}` : p.name)).join(', ')})${f.ret ? `: ${f.ret}` : ''}`;
+  `${f.name}(${f.parameters.map((p) => (p.type ? `${p.name}: ${p.type}` : p.name)).join(', ')})${f.returnType ? `: ${f.returnType}` : ''}`;
 
 const LATER =
   /^(?:Promise|PromiseLike|Observable|Mono|Uni|CompletableFuture|CompletionStage|Future|Single|Maybe)<([\s\S]*)>$/;
@@ -97,7 +97,7 @@ const MANY = /^(?:Flux|Multi|Flowable)<([\s\S]*)>$/;
 
 /** Ce qu'une méthode rend, sans l'enveloppe qui dit seulement « plus tard ». */
 function given(f: Fn): { ret?: string; async?: boolean } {
-  let r = f.ret?.trim() ?? '';
+  let r = f.returnType?.trim() ?? '';
   let later = !!f.isAsync;
   const rust = RUST_FUTURE.exec(r);
 
@@ -157,7 +157,7 @@ export function outgoingCalls(
 
     if (!p || p.kind === 'grpc' || (p.role !== 'client' && p.role !== 'publish')) continue;
     if (s.call) calls.set(s.call, p);
-    else if (s.fn.isAbstract) declared.set(s.fn, p);
+    else if (s.callable.isAbstract) declared.set(s.callable, p);
   }
 
   return { calls, declared };
@@ -207,7 +207,7 @@ export function sequencer(
 type Site = SeqCall['at'];
 
 class Sequencer {
-  readonly rs: Resolver;
+  readonly resolver: Resolver;
   readonly opening: (c: Call, at: Target) => Opening | undefined;
   private readonly sites: PointSite[];
   private readonly points: InterfacePoint[];
@@ -223,7 +223,7 @@ class Sequencer {
     sites: PointSite[],
     opening: (c: Call, at: Target) => Opening | undefined = () => undefined,
   ) {
-    this.rs = rs;
+    this.resolver = rs;
     this.opening = opening;
     this.sites = sites;
     this.points = points;
@@ -258,8 +258,8 @@ class Sequencer {
   private readonly command = (c: Command): Sequence => {
     const { lane, classLane, fileLane, walk, shown, lanes, isCut } = traceOf(this);
     const from = lane({ id: 'a', name: c.actor, kind: 'acteur' });
-    const scope: Target = { file: c.file, fn: c.fn, owner: c.type, self: c.type };
-    const named = c.handler && this.rs.ref(c.handler, scope);
+    const scope: Target = { file: c.file, callable: c.callable, owner: c.type, self: c.type };
+    const named = c.handler && this.resolver.reference(c.handler, scope);
 
     const call = named
       ? { ...shown(named, { file: c.file.path, line: c.line }), text: c.label }
@@ -286,9 +286,9 @@ class Sequencer {
     const codes: string[] = [];
 
     const body = e.does.flatMap((t) => {
-      codes.push(t.fn.code ?? t.fn.body);
+      codes.push(t.callable.code ?? t.callable.body);
 
-      return walk(t, to, codes, -1, Infinity, t.fn.kind === 'module');
+      return walk(t, to, codes, -1, Infinity, t.callable.kind === 'module');
     });
 
     if (!body.length) {
@@ -326,12 +326,12 @@ class Sequencer {
     classLane: Tracer['classLane'],
     fileLane: Tracer['fileLane'],
     walk: Tracer['walk'],
-    line = s.fn.flows.find((f) => f.start === lo)?.line ?? s.fn.line,
+    line = s.callable.flows.find((f) => f.start === lo)?.line ?? s.callable.line,
   ): SeqCall {
     const to = s.type ? classLane(s.type) : fileLane(s.file);
     const at = { file: s.file.path, line };
     const codes: string[] = [];
-    const body = walk({ file: s.file, fn: s.fn, owner: s.type, self: s.type }, to, codes, lo, hi);
+    const body = walk({ file: s.file, callable: s.callable, owner: s.type, self: s.type }, to, codes, lo, hi);
 
     return { to, name: label, text: label, sig: label, code: codes.join(), at, def: at, body };
   }
@@ -339,16 +339,19 @@ class Sequencer {
   /** Le premier appel : le traitement que déclenche la route ou le message. */
   private entryCall(p: InterfacePoint, s: PointSite, label: string, site: Site, tracer: Tracer): SeqCall {
     const { classLane, fileLane, walk, shown } = tracer;
-    const scope: Target = { file: s.file, fn: s.fn, owner: s.type, self: s.type };
+    const scope: Target = { file: s.file, callable: s.callable, owner: s.type, self: s.type };
     const enter = (t: Target): SeqCall => ({ ...shown(t, site), text: label });
 
     if (s.target) return enter(s.target);
     if (s.range) return this.part(s, s.range, label, classLane, fileLane, walk);
     if (!s.call)
-      return enter((s.type?.isAbstract && this.rs.method(s.type, s.fn.name, s.fn.params.length)) || scope);
+      return enter(
+        (s.type?.isAbstract && this.resolver.method(s.type, s.callable.name, s.callable.parameters.length)) ||
+          scope,
+      );
 
-    const args = s.call.args.flatMap((a) =>
-      a.props?.handler ? [a.props.handler] : a.str && 'lit' in a.str[0] ? [] : [a],
+    const args = s.call.argumentList.flatMap((a) =>
+      a.properties?.handler ? [a.properties.handler] : a.string && 'literal' in a.string[0] ? [] : [a],
     );
 
     const handler = p.kind === 'http' ? this.namedHandler(args, scope) : undefined;
@@ -359,14 +362,14 @@ class Sequencer {
     const codes =
       p.kind === 'http'
         ? args.map((a) => a.code ?? a.text)
-        : [s.fn.name === '<module>' ? (s.file.code ?? '') : (s.fn.code ?? '')];
+        : [s.callable.name === '<module>' ? (s.file.code ?? '') : (s.callable.code ?? '')];
 
     // Un abonnement : le traitement suit, dans la même fonction (`consumer.run({ eachMessage })`).
     const body = walk(scope, to, codes, s.call.start, p.kind === 'http' ? s.call.end : Infinity, true);
 
     return {
       to,
-      name: s.fn.name === '<module>' ? '' : s.fn.name,
+      name: s.callable.name === '<module>' ? '' : s.callable.name,
       text: label,
       sig: label,
       code: codes.join(),
@@ -380,14 +383,17 @@ class Sequencer {
   private namedHandler(args: Arg[], scope: Target): Target | undefined {
     const flat = (a: Arg): string[] => [
       a.text,
-      ...scope.fn.calls
+      ...scope.callable.calls
         .filter((c) => c.start >= a.start && c.end <= a.end && !isLambda(a.text))
-        .flatMap((c) => [...c.args.map((x) => x.text), ...(c.name === 'bind' && c.recv ? [c.recv] : [])]),
+        .flatMap((c) => [
+          ...c.argumentList.map((x) => x.text),
+          ...(c.name === 'bind' && c.receiver ? [c.receiver] : []),
+        ]),
     ];
 
     const named = args.map((a) =>
       flat(a)
-        .map((x) => this.rs.ref(x, scope))
+        .map((x) => this.resolver.reference(x, scope))
         .find((x) => x),
     );
 
@@ -405,7 +411,7 @@ class Sequencer {
     });
 
     const label = p.kind === 'http' ? p.label : p.channel!;
-    const site = { file: s.file.path, line: s.call?.line ?? s.fn.line };
+    const site = { file: s.file.path, line: s.call?.line ?? s.callable.line };
     const call = this.entryCall(p, s, label, site, tracer);
 
     return {
@@ -431,12 +437,12 @@ interface Walk {
   at: Target;
   here: string;
   codes: string[];
-  lo: number;
+  lowest: number;
   open: boolean;
 }
 
 class SequenceTracer {
-  private readonly app: Sequencer;
+  private readonly sequencer: Sequencer;
   private readonly lanes = new Map<string, Lane>();
   private steps = 0;
   private cut = false;
@@ -444,7 +450,7 @@ class SequenceTracer {
   private readonly inside = new Set<unknown>();
 
   constructor(app: Sequencer) {
-    this.app = app;
+    this.sequencer = app;
   }
 
   run() {
@@ -462,28 +468,28 @@ class SequenceTracer {
 
   private readonly shown = (t: Target, at: SeqCall['at']): SeqCall => {
     this.steps++;
-    const to = t.self ? this.classLane(t.self, t.via, t.fn.isAbstract) : this.fileLane(t.file);
-    const codes = [t.fn.code ?? ''];
+    const to = t.self ? this.classLane(t.self, t.via, t.callable.isAbstract) : this.fileLane(t.file);
+    const codes = [t.callable.code ?? ''];
 
     const call: SeqCall = {
       to,
-      name: t.fn.name,
-      text: `${t.fn.name}(${cutAt(t.fn.params.map((q) => EXTRACTOR_PATTERN.exec(q.name)?.[1] ?? (q.name[0] === '{' ? '{…}' : q.name)).join(', '), MAX_PARAMS_TEXT)})`,
-      sig: signature(t.fn),
-      ...given(t.fn),
+      name: t.callable.name,
+      text: `${t.callable.name}(${cutAt(t.callable.parameters.map((q) => EXTRACTOR_PATTERN.exec(q.name)?.[1] ?? (q.name[0] === '{' ? '{…}' : q.name)).join(', '), MAX_PARAMS_TEXT)})`,
+      sig: signature(t.callable),
+      ...given(t.callable),
       code: '',
-      own: t.fn.code,
+      own: t.callable.code,
       decl: t.owner?.id ?? t.file.path,
       at,
-      def: { file: t.file.path, line: t.fn.line },
+      def: { file: t.file.path, line: t.callable.line },
       body: [],
     };
 
-    if (!this.path.includes(t.fn)) {
-      this.path.push(t.fn);
+    if (!this.path.includes(t.callable)) {
+      this.path.push(t.callable);
       call.body = this.walk(t, to, codes);
       this.path.pop();
-      const q = this.app.declared.get(t.fn);
+      const q = this.sequencer.declared.get(t.callable);
 
       if (q) call.body.push(this.outside(q, call.def!));
     }
@@ -498,7 +504,7 @@ class SequenceTracer {
     at: Target,
     here: string,
     codes: string[],
-    lo = -1,
+    first = -1,
     hi = Infinity,
     open = false,
   ): SeqNode[] => {
@@ -508,8 +514,8 @@ class SequenceTracer {
       return [];
     }
 
-    const input = { at, here, codes, lo, open };
-    const refs = this.namedRefs(at, lo, hi, open);
+    const input = { at, here, codes, lowest: first, open };
+    const refs = this.namedRefs(at, first, hi, open);
 
     const emit = (items: Item[]): SeqNode[] =>
       items.flatMap((x): SeqNode[] => {
@@ -519,34 +525,36 @@ class SequenceTracer {
 
         // Les arguments sont calculés avant l'appel ; un lambda s'exécute pendant.
         const late = (k: Item) =>
-          c.args.some((a) => isLambda(a.text) && k.start >= a.start && k.end <= a.end);
+          c.argumentList.some((a) => isLambda(a.text) && k.start >= a.start && k.end <= a.end);
 
         return [
-          ...emit(x.kids.filter((k) => !late(k))),
+          ...emit(x.children.filter((k) => !late(k))),
           ...this.callNodes(c, input),
-          ...(WRAPS_ERROR.test(c.name) ? [] : emit(x.kids.filter(late))),
+          ...(WRAPS_ERROR.test(c.name) ? [] : emit(x.children.filter(late))),
         ];
       });
 
-    return emit(nest([...at.fn.calls, ...refs], at.fn.flows, lo, hi));
+    return emit(nest([...at.callable.calls, ...refs], at.callable.flows, first, hi));
   };
 
   /** Ce que montre un appel : une interface, un écran, ou ce que fait la méthode appelée. */
-  private callNodes(c: Call, { at, here, codes, lo, open }: Walk): SeqNode[] {
+  private callNodes(c: Call, { at, here, codes, lowest: lo, open }: Walk): SeqNode[] {
     const loc = { file: at.file.path, line: c.line };
-    const q = this.app.outgoing.get(c);
+    const q = this.sequencer.outgoing.get(c);
 
     if (q) return [this.outside(q, loc)];
-    const o = this.app.opening(c, at);
+    const o = this.sequencer.opening(c, at);
 
     if (o) return [this.opens(o, loc)];
+
     // Dans une seule branche d'une grande fonction, une fonction locale se lit là où elle est appelée.
-    const w = lo >= 0 && !open ? at.fn.closures?.[c.recv ? `${c.recv}.${c.name}` : c.name] : undefined;
+    const w =
+      lo >= 0 && !open ? at.callable.closures?.[c.receiver ? `${c.receiver}.${c.name}` : c.name] : undefined;
 
     if (w && (this.inside.has(w) || (c.start >= w.start && c.end <= w.end))) return [];
 
     if (!w) {
-      const t = this.app.rs.call(c, at);
+      const t = this.sequencer.resolver.call(c, at);
 
       return t ? this.visit(t, here, codes, loc) : [];
     }
@@ -562,36 +570,36 @@ class SequenceTracer {
   private namedRefs(at: Target, lo: number, hi: number, open: boolean): Call[] {
     const refs: Call[] = [];
 
-    for (const c of at.fn.calls) {
+    for (const c of at.callable.calls) {
       if (c.start < lo || c.end > hi) continue;
 
       const args = open
-        ? c.args.flatMap((a) => [a, ...Object.values(a.props ?? {})])
+        ? c.argumentList.flatMap((a) => [a, ...Object.values(a.properties ?? {})])
         : TAKES_FN.test(c.name)
-          ? c.args
+          ? c.argumentList
           : [];
 
       for (const a of args)
-        if (isRef(a.text) && this.app.rs.ref(a.text, at)) {
+        if (isRef(a.text) && this.sequencer.resolver.reference(a.text, at)) {
           const m = OWNER_AND_MEMBER.exec(a.text);
 
           refs.push({
             name: m ? m[2] : a.text,
-            recv: m?.[1],
-            args: [],
+            receiver: m?.[1],
+            argumentList: [],
             line: c.line,
             start: a.start,
             end: a.end,
           });
         }
 
-      if (c.name === 'bind' && c.recv && this.app.rs.ref(c.recv, at)) {
-        const m = RECEIVER_AND_MEMBER.exec(c.recv);
+      if (c.name === 'bind' && c.receiver && this.sequencer.resolver.reference(c.receiver, at)) {
+        const m = RECEIVER_AND_MEMBER.exec(c.receiver);
 
         refs.push({
-          name: m ? m[2] : c.recv,
-          recv: m?.[1],
-          args: [],
+          name: m ? m[2] : c.receiver,
+          receiver: m?.[1],
+          argumentList: [],
           line: c.line,
           start: c.start,
           end: c.end - 1,
@@ -649,7 +657,7 @@ class SequenceTracer {
   };
 
   private outside(q: InterfacePoint, at: SeqCall['at']): SeqCall {
-    const { name, next } = this.app.who(q);
+    const { name, next } = this.sequencer.who(q);
     const text = q.kind === 'message' ? `émet ${q.channel}` : q.label;
 
     return {
@@ -662,7 +670,7 @@ class SequenceTracer {
         ? {
             ret:
               q.response && q.response !== 'void'
-                ? (given({ ret: q.response, body: '' } as Fn).ret ?? 'réponse')
+                ? (given({ returnType: q.response, body: '' } as Fn).ret ?? 'réponse')
                 : 'réponse',
             async: true,
           }
@@ -680,12 +688,12 @@ class SequenceTracer {
 
     const hidden = t.self
       ? !t.self.isExported && t.self.lang === 'typescript' && t.file.path === from?.file
-      : t.fn.visibility === 'private' || (from?.kind === 'fichier' && from.file === t.file.path);
+      : t.callable.visibility === 'private' || (from?.kind === 'fichier' && from.file === t.file.path);
 
     if (id === here || hidden) {
-      if (this.path.includes(t.fn)) return [];
-      codes.push(t.fn.code ?? '');
-      this.path.push(t.fn);
+      if (this.path.includes(t.callable)) return [];
+      codes.push(t.callable.code ?? '');
+      this.path.push(t.callable);
       const body = this.walk(t, here, codes);
 
       this.path.pop();
@@ -711,7 +719,7 @@ function frameOf(x: Item, flows: Flow[], emit: (items: Item[]) => SeqNode[]): Se
 
   const parts = flows.map((f, i) => ({
     label: f.label || (f.kind === 'si' ? 'sinon' : f.kind),
-    body: emit(x.kids.filter((k) => inside(k) === i)),
+    body: emit(x.children.filter((k) => inside(k) === i)),
   }));
 
   const shown = parts.filter((q) => q.body.length);
@@ -721,7 +729,7 @@ function frameOf(x: Item, flows: Flow[], emit: (items: Item[]) => SeqNode[]): Se
     shown[0] = { ...shown[0], label: `sinon de : ${first.label}` };
 
   return [
-    ...emit(x.kids.filter((k) => inside(k) < 0)),
+    ...emit(x.children.filter((k) => inside(k) < 0)),
     ...(shown.length ? [{ frame: flows[0].kind, parts: shown }] : []),
   ];
 }

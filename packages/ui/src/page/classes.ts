@@ -81,7 +81,7 @@ export const ARROW: Record<TypeEdge[2], string> = {
   uses: '..>',
 };
 export interface Source {
-  src: string;
+  source: string;
   /** Identifiant Mermaid → type. */ targets: Record<string, string>;
   drawn: TypeRow[];
   hidden: number;
@@ -101,7 +101,7 @@ export function classSource(
 
 class ClassDiagram {
   private readonly list: TypeRow[];
-  private readonly o: { level?: number; max?: number; byModule?: boolean; first?: string };
+  private readonly options: { level?: number; max?: number; byModule?: boolean; first?: string };
   private readonly level: number;
   private readonly byModule: boolean;
   private readonly inside: Set<string>;
@@ -134,16 +134,16 @@ class ClassDiagram {
 
   constructor(list: TypeRow[], o: { level?: number; max?: number; byModule?: boolean; first?: string } = {}) {
     this.list = list;
-    this.o = o;
-    this.level = this.o.level ?? 1;
-    this.byModule = this.o.byModule ?? false;
+    this.options = o;
+    this.level = this.options.level ?? 1;
+    this.byModule = this.options.byModule ?? false;
     this.inside = new Set(this.list.map((t) => t.id));
   }
 
   run(): Source {
-    let max = this.o.max ?? MOST_CLASSES;
+    let max = this.options.max ?? MOST_CLASSES;
 
-    const first = this.o.first;
+    const first = this.options.first;
 
     const degree = new Map(this.list.map((t) => [t.id, this.links(t.id).length]));
 
@@ -176,7 +176,7 @@ class ClassDiagram {
     this.drawLinks();
 
     return {
-      src: this.out.join('\n'),
+      source: this.out.join('\n'),
       targets: this.targets,
       drawn: this.drawn,
       hidden: linked.length - this.drawn.length,

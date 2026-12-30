@@ -32,7 +32,7 @@ function parserFor(g: Grammar): Promise<Parser> {
 
   if (!p) {
     p = (async () => {
-      await (ready ??= Parser.init(grammars().init));
+      await (ready ??= Parser.init(grammars().options));
       const parser = new Parser();
 
       parser.setLanguage(await Language.load(grammars().wasm(g)));

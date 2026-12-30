@@ -12,7 +12,7 @@ export interface Command {
   actor: string;
   line: number;
   file: FileFacts;
-  fn: Fn;
+  callable: Fn;
   type?: TypeDecl;
   /** Fonction donnée par son nom, sinon le morceau de `fn` qui s'exécute. */
   handler?: string;
@@ -20,7 +20,7 @@ export interface Command {
 }
 
 type Launch = Pick<Command, 'line' | 'range' | 'handler'>;
-type Unit = { file: FileFacts; fn: Fn; type?: TypeDecl };
+type Unit = { file: FileFacts; callable: Fn; type?: TypeDecl };
 
 interface VsCodeCommand {
   command: string;
@@ -58,21 +58,21 @@ export const findCommands = (ix: Index, tree: SourceTree): Command[] => new Comm
 class CommandFinder {
   private readonly found = new Map<string, Command>();
   private readonly manifests = new Map<string, Manifest>();
-  private readonly ix: Index;
+  private readonly index: Index;
   private readonly tree: SourceTree;
 
   constructor(ix: Index, tree: SourceTree) {
-    this.ix = ix;
+    this.index = ix;
     this.tree = tree;
   }
 
   find(): Command[] {
-    for (const unit of this.ix.units()) {
+    for (const unit of this.index.units()) {
       if (unit.file.lang !== 'typescript') continue;
 
       this.findArgvCases(unit);
 
-      for (const call of unit.fn.calls) this.findRegistration(unit, call);
+      for (const call of unit.callable.calls) this.findRegistration(unit, call);
     }
 
     return [...this.found.values()];
@@ -80,7 +80,7 @@ class CommandFinder {
 
   /** Les cas d'une fonction qui lit elle-même les arguments du programme. */
   private findArgvCases(unit: Unit): void {
-    const { fn } = unit;
+    const { callable: fn } = unit;
 
     if (!fn.calls.some((call) => call.name === 'parseArgs') && !READS_ARGV.test(fn.body)) return;
 
@@ -96,7 +96,7 @@ class CommandFinder {
 
   /** Une commande déclarée par un appel de bibliothèque, dont le dernier argument est ce qui s'exécute. */
   private findRegistration(unit: Unit, call: Call): void {
-    const run = call.args.at(-1);
+    const run = call.argumentList.at(-1);
 
     if (!run) return;
 
@@ -115,27 +115,29 @@ class CommandFinder {
   private findCommander(unit: Unit, call: Call, launch: Launch): void {
     if (call.name !== 'action' || !imports(unit.file, COMMANDER_PACKAGE)) return;
 
-    const name = [...(call.recv ?? '').matchAll(COMMANDER_NAME)].at(-1)?.[2];
+    const name = [...(call.receiver ?? '').matchAll(COMMANDER_NAME)].at(-1)?.[2];
 
     if (name) this.addTerminal(unit, name, 'commander', launch);
   }
 
   /** `yargs.command('build', '…', {}, run)` */
   private findYargs(unit: Unit, call: Call, launch: Launch): void {
-    if (call.name !== 'command' || call.args.length <= 2 || !imports(unit.file, YARGS_PACKAGE)) return;
+    if (call.name !== 'command' || call.argumentList.length <= 2 || !imports(unit.file, YARGS_PACKAGE))
+      return;
 
-    const name = YARGS_NAME.exec(call.args[0].text)?.[1];
+    const name = YARGS_NAME.exec(call.argumentList[0].text)?.[1];
 
     if (name) this.addTerminal(unit, name, 'yargs', launch);
   }
 
   /** `commands.registerCommand('archlens.revue', run)` */
   private findVsCode(unit: Unit, call: Call, launch: Launch): void {
-    const { file, fn, type } = unit;
+    const { file, callable: fn, type } = unit;
 
-    if (!VS_CODE_REGISTER.test(call.name) || call.args.length < 2 || !imports(file, VS_CODE_PACKAGE)) return;
+    if (!VS_CODE_REGISTER.test(call.name) || call.argumentList.length < 2 || !imports(file, VS_CODE_PACKAGE))
+      return;
 
-    const id = this.ix.str(call.args[0].str, file, fn, type).value;
+    const id = this.index.evaluate(call.argumentList[0].string, file, fn, type).value;
     const placeholder = PLACEHOLDER.exec(id)?.[1];
 
     if (placeholder) this.findVsCodeTable(unit, id, placeholder);
@@ -143,8 +145,8 @@ class CommandFinder {
   }
 
   /** `for (const [name, run] of Object.entries(commands))` : une commande par entrée de la table. */
-  private findVsCodeTable({ file, fn }: Unit, id: string, placeholder: string): void {
-    const loop = fn.loops.find((l) => l.vars.includes(placeholder));
+  private findVsCodeTable({ file, callable: fn }: Unit, id: string, placeholder: string): void {
+    const loop = fn.loops.find((l) => l.variables.includes(placeholder));
     const table = TABLE_LOOP.exec(loop?.over ?? '')?.[1];
 
     if (!table) return;
@@ -156,7 +158,7 @@ class CommandFinder {
 
       const name = id.replace(`{${placeholder}}`, key.slice(prefix.length));
 
-      this.addVsCode({ file, fn: file.top }, name, {
+      this.addVsCode({ file, callable: file.top }, name, {
         line: closure.line,
         range: [closure.start, closure.end],
       });
