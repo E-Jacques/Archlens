@@ -260,8 +260,10 @@ class WorkspaceDetector {
 
     for (const match of (blocks(own, 'properties')[0] ?? '').matchAll(XML_LEAF))
       properties[match[1]] = match[2];
+
     const substitute = (text = '') =>
       text.replace(MAVEN_PROPERTY, (wildcard, key) => properties[key] ?? wildcard);
+
     const project = this.define(
       folder,
       'maven',
@@ -423,53 +425,60 @@ class WorkspaceDetector {
       project.aggregator = !manifest.package;
       project.description ??= clean(manifest.package?.description);
 
-      if (manifest.workspace) {
-        const excluded = (manifest.workspace.exclude ?? []).map((item: string) => '!' + item);
-
-        this.joinGlobs(
-          folder,
-          [...(manifest.workspace.members ?? []), ...excluded],
-          'Cargo.toml',
-          'cargo workspace',
-        );
-      }
+      this.joinCargoMembers(manifest, folder);
 
       this.later.push(() => {
-        const workspaceFolder = [...this.cargo.keys()]
-          .filter(
-            (key) =>
-              this.cargo.get(key).workspace &&
-              (key === '.' || folder === key || folder.startsWith(key + '/')),
-          )
-          .sort((first, second) => second.length - first.length)[0];
-
-        const workspaceDependencies =
-          workspaceFolder === undefined ? {} : (this.cargo.get(workspaceFolder).workspace.dependencies ?? {});
-
-        const byName = new Map(
-          [...this.cargo]
-            .filter(([, reference]) => reference.package)
-            .map(([text, reference]) => [reference.package.name, text]),
-        );
-
-        for (const table of [manifest, ...Object.values(manifest.target ?? {})] as any[])
-          for (const [key, scope] of [
-            ['dependencies', 'normal'],
-            ['dev-dependencies', 'dev'],
-            ['build-dependencies', 'build'],
-          ])
-            for (const [name, value] of Object.entries<any>(table[key] ?? {})) {
-              const inherited = value?.workspace === true;
-              const dependency = inherited ? workspaceDependencies[name] : value;
-
-              const to = dependency?.path
-                ? joinId(inherited ? workspaceFolder : folder, dependency.path)
-                : byName.get(dependency?.package ?? name);
-
-              this.addReference(folder, to, 'cargo', scope, file);
-            }
+        this.addCargoDependencies(folder, manifest, file);
       });
     });
+  }
+
+  private joinCargoMembers(manifest: any, folder: string) {
+    if (manifest.workspace) {
+      const excluded = (manifest.workspace.exclude ?? []).map((item: string) => '!' + item);
+
+      this.joinGlobs(
+        folder,
+        [...(manifest.workspace.members ?? []), ...excluded],
+        'Cargo.toml',
+        'cargo workspace',
+      );
+    }
+  }
+
+  private addCargoDependencies(folder: string, manifest: any, file: string) {
+    const workspaceFolder = [...this.cargo.keys()]
+      .filter(
+        (key) =>
+          this.cargo.get(key).workspace && (key === '.' || folder === key || folder.startsWith(key + '/')),
+      )
+      .sort((first, second) => second.length - first.length)[0];
+
+    const workspaceDependencies =
+      workspaceFolder === undefined ? {} : (this.cargo.get(workspaceFolder).workspace.dependencies ?? {});
+
+    const byName = new Map(
+      [...this.cargo]
+        .filter(([, reference]) => reference.package)
+        .map(([text, reference]) => [reference.package.name, text]),
+    );
+
+    for (const table of [manifest, ...Object.values(manifest.target ?? {})] as any[])
+      for (const [key, scope] of [
+        ['dependencies', 'normal'],
+        ['dev-dependencies', 'dev'],
+        ['build-dependencies', 'build'],
+      ])
+        for (const [name, value] of Object.entries<any>(table[key] ?? {})) {
+          const inherited = value?.workspace === true;
+          const dependency = inherited ? workspaceDependencies[name] : value;
+
+          const to = dependency?.path
+            ? joinId(inherited ? workspaceFolder : folder, dependency.path)
+            : byName.get(dependency?.package ?? name);
+
+          this.addReference(folder, to, 'cargo', scope, file);
+        }
   }
 
   private readNxConfig(): void {

@@ -1,7 +1,7 @@
 // Routeur Angular : tables de routes, gardes, résolveurs et ressources de route, navigations.
 import { CLOSING, OPENING } from '../../text.ts';
 import type { Resolver, Target } from '../../analysis/resolver.ts';
-import type { Argument, Call, FileFacts, TypeDeclaration } from '../../model.ts';
+import type { Argument, Call, FileFacts } from '../../model.ts';
 import type { FrontContext, Route, RouterAdapter, Routing } from '../ports.ts';
 import { component } from './view.ts';
 
@@ -248,21 +248,7 @@ class RouteReader {
       return;
     }
 
-    const guards = ['canMatch', 'canActivate', 'canActivateChild'].flatMap((key) =>
-      (properties[key]?.items ?? [])
-        .map((argument) => this.bodyOf(argument.text.replace(CALL_ARGUMENTS, ''), file))
-        .filter((target) => target !== undefined),
-    );
-
-    const feeds = this.feedsOf(properties, file);
-
-    const here: RouteScope = {
-      app: up.app,
-      path,
-      title: unquote(properties.title?.text ?? '') ?? up.title,
-      before: [...up.before, ...guards],
-      feeds: [...up.feeds, ...feeds],
-    };
+    const here = this.scopeOf(properties, file, up, path);
 
     const childTable = this.childrenOf(properties, file);
 
@@ -284,6 +270,30 @@ class RouteReader {
 
     if (type && component(type))
       this.out.push({ ...here, view: type, at: { file: type.file, line: type.line } });
+  }
+
+  /** Ce que la route ajoute à celle qui la contient : son titre, ses gardes, ce qu'elle charge. */
+  private scopeOf(
+    properties: Record<string, Argument>,
+    file: FileFacts,
+    up: RouteScope,
+    path: string,
+  ): RouteScope {
+    const guards = ['canMatch', 'canActivate', 'canActivateChild'].flatMap((key) =>
+      (properties[key]?.items ?? [])
+        .map((argument) => this.bodyOf(argument.text.replace(CALL_ARGUMENTS, ''), file))
+        .filter((target) => target !== undefined),
+    );
+
+    const feeds = this.feedsOf(properties, file);
+
+    return {
+      app: up.app,
+      path,
+      title: unquote(properties.title?.text ?? '') ?? up.title,
+      before: [...up.before, ...guards],
+      feeds: [...up.feeds, ...feeds],
+    };
   }
 
   private feedsOf(properties: Record<string, Argument>, file: FileFacts): { name: string; does: Target }[] {

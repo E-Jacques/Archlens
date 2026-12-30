@@ -108,22 +108,7 @@ export function fingerprint(file: FileFacts, source: string, root: SyntaxNode): 
   };
 
   // Un gestionnaire écrit sur place n'est pas une déclaration, mais une séquence en part.
-  const units = [
-    file.top,
-    ...file.functions,
-    ...file.types.flatMap((type) => type.methods),
-    ...file.implementations.flatMap((implementations) => implementations.methods),
-  ];
-
-  for (const callable of units)
-    for (const call of callable.calls)
-      if (ROUTE_METHOD.test(call.name))
-        for (const argument of call.argumentList.flatMap((argument) => [
-          argument,
-          ...Object.values(argument.properties ?? {}),
-        ]))
-          if (INLINE_FUNCTION.test(argument.text))
-            argument.code = hash(squeeze(bare.slice(argument.start, argument.end)));
+  signRouteHandlers(file, bare);
   const own = (callables: Callable[]) => callables.filter((callable) => callable.name !== '<init>');
 
   const methods = own([
@@ -145,6 +130,25 @@ export function fingerprint(file: FileFacts, source: string, root: SyntaxNode): 
     file.top,
   ])
     delete part.span;
+}
+
+function signRouteHandlers(file: FileFacts, bare: string) {
+  const units = [
+    file.top,
+    ...file.functions,
+    ...file.types.flatMap((type) => type.methods),
+    ...file.implementations.flatMap((implementations) => implementations.methods),
+  ];
+
+  for (const callable of units)
+    for (const call of callable.calls)
+      if (ROUTE_METHOD.test(call.name))
+        for (const argument of call.argumentList.flatMap((argument) => [
+          argument,
+          ...Object.values(argument.properties ?? {}),
+        ]))
+          if (INLINE_FUNCTION.test(argument.text))
+            argument.code = hash(squeeze(bare.slice(argument.start, argument.end)));
 }
 
 /** Ce qui ne compte pas dans l'empreinte : commentaires, relais, tests écrits à côté du code. */

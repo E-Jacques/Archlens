@@ -854,13 +854,7 @@ class MarkupReader {
       }),
     );
 
-    const to = LINK_NAME.test(name)
-      ? attributes.find((attribute) => attribute.name === 'to' || attribute.name === 'href')
-      : name === 'a'
-        ? attributes.find(
-            (attribute) => attribute.name === 'href' && ABSOLUTE_PATH_VALUE.test(attribute.node?.text ?? ''),
-          )
-        : undefined;
+    const to = linkTarget(name, attributes);
 
     if (to?.node) {
       const argument = this.tools.readArgument(to.node);
@@ -931,6 +925,16 @@ class MarkupReader {
 /** L'adresse d'un `to="/x"` ou d'un `to={{ pathname: '/x' }}`. */
 const address = (argument: Argument): PartialText | undefined =>
   argument.properties?.pathname?.string ?? argument.properties?.to?.string ?? argument.string;
+
+function linkTarget(name: string, attributes: { name: string; node: SyntaxNode }[]) {
+  return LINK_NAME.test(name)
+    ? attributes.find((attribute) => attribute.name === 'to' || attribute.name === 'href')
+    : name === 'a'
+      ? attributes.find(
+          (attribute) => attribute.name === 'href' && ABSOLUTE_PATH_VALUE.test(attribute.node?.text ?? ''),
+        )
+      : undefined;
+}
 
 /** Un magasin Zustand : `create<T>()(persist((set, get) => ({ … })))`. */
 export function zustand(

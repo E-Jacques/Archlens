@@ -226,6 +226,27 @@ export function sequencer(
 
 type Site = SequenceCall['at'];
 
+interface HandlerCallInput {
+  point: InterfacePoint;
+  otherSite: PointSite;
+  call: Call;
+  label: string;
+  site: Site;
+  scope: Target;
+  argumentList: Argument[];
+}
+
+/** Les arguments où peut se trouver le traitement : on écarte les textes, on ouvre `{ handler }`. */
+function handlerArguments(call: Call): Argument[] {
+  return call.argumentList.flatMap((argument) =>
+    argument.properties?.handler
+      ? [argument.properties.handler]
+      : argument.string && 'literal' in argument.string[0]
+        ? []
+        : [argument],
+  );
+}
+
 class Sequencer {
   readonly resolver: Resolver;
   readonly opening: (call: Call, at: Target) => Opening | undefined;
@@ -325,16 +346,7 @@ class Sequencer {
 
     if (!body.length) {
       for (const opening of entry.opens ?? []) body.push(opens(opening, entry.at));
-      for (const setter of entry.sets ?? [])
-        body.push({
-          to: lane({ id: 'x:état', name: 'État de l’écran', kind: 'dehors' }),
-          name: setter,
-          text: `modifie ${setter}`,
-          sig: `modifie ${setter}`,
-          code: '',
-          at: entry.at,
-          body: [],
-        });
+      pushStateChanges(entry, body, lane);
     }
 
     return {
@@ -416,17 +428,22 @@ class Sequencer {
           scope,
       );
 
-    const argumentList = otherSite.call.argumentList.flatMap((argument) =>
-      argument.properties?.handler
-        ? [argument.properties.handler]
-        : argument.string && 'literal' in argument.string[0]
-          ? []
-          : [argument],
-    );
+    const argumentList = handlerArguments(otherSite.call);
 
     const handler = point.kind === 'http' ? this.namedHandler(argumentList, scope) : undefined;
 
     if (handler) return enter(handler);
+
+    return this.handlerCall(
+      { point, otherSite, call: otherSite.call, label, site, scope, argumentList },
+      tracer,
+    );
+  }
+
+  private handlerCall(
+    { point, otherSite, call, label, site, scope, argumentList }: HandlerCallInput,
+    { classLane, fileLane, walk }: Tracer,
+  ): SequenceCall {
     const to = otherSite.type ? classLane(otherSite.type) : fileLane(otherSite.file);
 
     const codes =
@@ -439,14 +456,7 @@ class Sequencer {
           ];
 
     // Un abonnement : le traitement suit, dans la même fonction (`consumer.run({ eachMessage })`).
-    const body = walk(
-      scope,
-      to,
-      codes,
-      otherSite.call.start,
-      point.kind === 'http' ? otherSite.call.end : Infinity,
-      true,
-    );
+    const body = walk(scope, to, codes, call.start, point.kind === 'http' ? call.end : Infinity, true);
 
     return {
       to,
@@ -509,6 +519,19 @@ class Sequencer {
       ...(isCut() ? { cut: true } : {}),
     };
   }
+}
+
+function pushStateChanges(entry: Entry, body: SequenceNode[], lane: (lane: Lane) => string) {
+  for (const setter of entry.sets ?? [])
+    body.push({
+      to: lane({ id: 'x:état', name: 'État de l’écran', kind: 'dehors' }),
+      name: setter,
+      text: `modifie ${setter}`,
+      sig: `modifie ${setter}`,
+      code: '',
+      at: entry.at,
+      body: [],
+    });
 }
 
 function traceOf(app: Sequencer) {

@@ -585,27 +585,7 @@ class DrawerPanel {
   }
 
   private onGrab(): void {
-    this.element.addEventListener('scroll', this.reach, { passive: true });
-
-    this.element.addEventListener('pointerdown', (event) => {
-      if (
-        !PHONE.matches ||
-        event.button ||
-        (event.target as Element).closest('input,textarea,select,.diagram,.segs')
-      )
-        return;
-
-      this.grab = {
-        id: event.pointerId,
-        y: event.clientY,
-        height: this.height,
-        time: performance.now(),
-        last: event.clientY,
-        speed: 0,
-      };
-
-      this.slid = false;
-    });
+    this.watchGrab();
 
     this.element.addEventListener('pointermove', (event) => {
       if (!this.grab || this.grab.id !== event.pointerId) return;
@@ -634,6 +614,30 @@ class DrawerPanel {
       this.grab.last = event.clientY;
       this.grab.time = now;
       this.put(Math.max(PANEL.least, Math.min(this.room() - PANEL.top, this.grab.height + delta)));
+    });
+  }
+
+  private watchGrab() {
+    this.element.addEventListener('scroll', this.reach, { passive: true });
+
+    this.element.addEventListener('pointerdown', (event) => {
+      if (
+        !PHONE.matches ||
+        event.button ||
+        (event.target as Element).closest('input,textarea,select,.diagram,.segs')
+      )
+        return;
+
+      this.grab = {
+        id: event.pointerId,
+        y: event.clientY,
+        height: this.height,
+        time: performance.now(),
+        last: event.clientY,
+        speed: 0,
+      };
+
+      this.slid = false;
     });
   }
 

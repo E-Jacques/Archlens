@@ -1,6 +1,7 @@
 import type {
   Annotation,
   Argument,
+  Call,
   FileFacts,
   Callable,
   Parameter,
@@ -227,15 +228,7 @@ const hooks: BodyHooks = {
 
         break;
       case 'new_expression':
-        callable.calls.push(
-          makeCall(
-            node,
-            compact(field(node, 'constructor')),
-            undefined,
-            children(field(node, 'arguments')).map(readArgument),
-            true,
-          ),
-        );
+        callable.calls.push(newObjectCall(node));
 
         break;
       case 'for_in_statement':
@@ -269,6 +262,16 @@ const hooks: BodyHooks = {
     }
   },
 };
+
+function newObjectCall(node: SyntaxNode): Call {
+  return makeCall(
+    node,
+    compact(field(node, 'constructor')),
+    undefined,
+    children(field(node, 'arguments')).map(readArgument),
+    true,
+  );
+}
 
 function visitCall(node: SyntaxNode, callable: Callable): void {
   let callee = field(node, 'function');
@@ -464,14 +467,7 @@ function members(type: TypeDeclaration, body: SyntaxNode | null, abstractMembers
     pending = [];
     const name = field(node, 'name')?.text ?? '';
 
-    readMember({
-      member: node,
-      name,
-      type,
-      annotations,
-      abstractMembers,
-      initializer: constructorCallable,
-    });
+    readMember({ member: node, name, type, annotations, abstractMembers, initializer: constructorCallable });
   }
 
   if (constructorCallable && (constructorCallable.calls.length || constructorCallable.references.length))
@@ -549,14 +545,7 @@ function readField({
     return;
   }
 
-  let type =
-    typeName ||
-    (value?.type === 'new_expression'
-      ? compact(field(value, 'constructor')) +
-        (children(value).find((node) => node.type === 'type_arguments')?.text ?? '')
-      : injected(value));
-
-  if (has(node, '?')) type += '?';
+  let type = declaredType(typeName, value, node);
 
   otherType.fields.push(
     makeField(name, type, node, {
@@ -570,6 +559,19 @@ function readField({
   );
 
   if (value && constructorCallable) collect(value, constructorCallable, hooks);
+}
+
+function declaredType(typeName: string, value: SyntaxNode | null, node: SyntaxNode) {
+  let type =
+    typeName ||
+    (value?.type === 'new_expression'
+      ? compact(field(value, 'constructor')) +
+        (children(value).find((node) => node.type === 'type_arguments')?.text ?? '')
+      : injected(value));
+
+  if (has(node, '?')) type += '?';
+
+  return type;
 }
 
 export function extractTypeScript(path: string, root: SyntaxNode): FileFacts {
@@ -896,6 +898,25 @@ class TypeScriptFile {
     }
 
     collect(node, this.file.top, hooks);
+    this.keepConstants(value, name, node);
+    const typeName = typeText(field(node, 'type'));
+
+    this.file.statics.push(
+      makeField(
+        name,
+        typeName || (value?.type === 'new_expression' ? compact(field(value, 'constructor')) : ''),
+        node,
+        {
+          visibility: exported ? 'public' : 'private',
+          isStatic: true,
+          readonly: true,
+          initializer: value ? compact(value) : undefined,
+        },
+      ),
+    );
+  }
+
+  private keepConstants(value: SyntaxNode | null, name: string, node: SyntaxNode) {
     let otherNode = value;
 
     while (otherNode && TYPE_ASSERTION.test(otherNode.type)) otherNode = children(otherNode)[0] ?? null;
@@ -927,21 +948,6 @@ class TypeScriptFile {
     if (otherNode?.type === 'object') addProperties(readArgument(otherNode), name);
     if (otherNode?.type === 'call_expression' && field(otherNode, 'function')?.text === 'Object.freeze')
       addProperties(readArgument(children(field(otherNode, 'arguments'))[0]), name);
-    const typeName = typeText(field(node, 'type'));
-
-    this.file.statics.push(
-      makeField(
-        name,
-        typeName || (value?.type === 'new_expression' ? compact(field(value, 'constructor')) : ''),
-        node,
-        {
-          visibility: exported ? 'public' : 'private',
-          isStatic: true,
-          readonly: true,
-          initializer: value ? compact(value) : undefined,
-        },
-      ),
-    );
   }
 
   private addFunction(name: string, node: SyntaxNode, value: SyntaxNode | null, exported: boolean): void {

@@ -1,5 +1,5 @@
 // Revue guidée : un point à la fois, puis le bilan.
-import type { DecisionOption } from '@archlens/core/model.ts';
+import type { ComponentChild } from 'preact';
 import { copy, save } from '../lib/actions.ts';
 import { HOST } from '../lib/host.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -209,14 +209,7 @@ function PointBody({
           {` : ${definition[1][0].toLowerCase()}${definition[1].slice(1)}`}
         </p>
       ) : null}
-      {known.length ? (
-        <div class="puces">
-          <span class="soft">Voir la fiche</span>
-          {known.slice(0, MOST_MODULES).map((moduleId) => (
-            <Chip key={moduleId} id={moduleId} />
-          ))}
-        </div>
-      ) : null}
+      {knownModules(known)}
       {finding.locs.length ? (
         <details>
           <summary>{`Où dans le code (${finding.locs.length})`}</summary>
@@ -233,6 +226,17 @@ interface VerdictChoiceProps {
   icon: Verdict;
   label: string;
   index: number;
+}
+
+function knownModules(known: string[]): ComponentChild {
+  return known.length ? (
+    <div class="puces">
+      <span class="soft">Voir la fiche</span>
+      {known.slice(0, MOST_MODULES).map((moduleId) => (
+        <Chip key={moduleId} id={moduleId} />
+      ))}
+    </div>
+  ) : null;
 }
 
 function VerdictChoice({

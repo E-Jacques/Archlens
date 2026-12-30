@@ -1,6 +1,7 @@
 import type {
   Annotation,
   Argument,
+  Call,
   FileFacts,
   Callable,
   Parameter,
@@ -20,7 +21,6 @@ import {
   emptyType,
   field,
   children,
-  line,
   literal,
   LOOP_CALLS,
   makeCall,
@@ -190,15 +190,7 @@ const hooks: BodyHooks = {
         break;
       }
       case 'object_creation_expression':
-        callable.calls.push(
-          makeCall(
-            node,
-            (field(node, 'type')?.text ?? '').replace(TYPE_ARGUMENTS, ''),
-            undefined,
-            children(field(node, 'arguments')).map(argument),
-            true,
-          ),
-        );
+        callable.calls.push(newObjectCall(node));
 
         break;
       case 'explicit_constructor_invocation':
@@ -228,6 +220,16 @@ const hooks: BodyHooks = {
     }
   },
 };
+
+function newObjectCall(node: SyntaxNode): Call {
+  return makeCall(
+    node,
+    (field(node, 'type')?.text ?? '').replace(TYPE_ARGUMENTS, ''),
+    undefined,
+    children(field(node, 'arguments')).map(argument),
+    true,
+  );
+}
 
 function visitVariable(node: SyntaxNode, callable: Callable): void {
   const valueNode = field(node, 'value');

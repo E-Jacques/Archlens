@@ -2,6 +2,7 @@
 import type { Point } from '../lib/nav.ts';
 import { DELTA, type DeltaLink, type Touch } from './data.ts';
 import {
+  type DrawnLink,
   alarmed,
   kindLabel,
   linkText,
@@ -151,13 +152,7 @@ class DeltaPainter {
   private readonly hits: Hit[];
   private readonly focus: Focus | undefined;
   private readonly cut: (text: string, max: number, size: number, bold: number) => string;
-  private links!: {
-    link: DeltaLink;
-    begin: Point;
-    control: Point;
-    finish: Point;
-    on: (length: number) => Point;
-  }[];
+  private links!: DrawnLink[];
   private boxes!: DeltaBox[];
   private cards!: Map<string, DeltaCard>;
   // Beaucoup de liens de code s'effacent derrière les échanges, sauf ceux du module choisi.
@@ -213,16 +208,7 @@ class DeltaPainter {
         this.toScreen(...link.finish),
       ];
 
-      this.pen.globalAlpha =
-        !this.lit(link.link) || !this.shown.has(link.link.status)
-          ? ALPHA.filteredLink
-          : this.loud(link.link)
-            ? 1
-            : this.home
-              ? ALPHA.linkBehind
-              : link.link.kind === 'code'
-                ? ALPHA.codeLink
-                : ALPHA.exchange;
+      this.setLinkAlpha(link);
 
       const angle = Math.atan2(otherPoint[1] - control[1], otherPoint[0] - control[0]);
       const tip = 13;
@@ -250,6 +236,19 @@ class DeltaPainter {
         );
       this.pen.fill();
     }
+  }
+
+  private setLinkAlpha(link: DrawnLink) {
+    this.pen.globalAlpha =
+      !this.lit(link.link) || !this.shown.has(link.link.status)
+        ? ALPHA.filteredLink
+        : this.loud(link.link)
+          ? 1
+          : this.home
+            ? ALPHA.linkBehind
+            : link.link.kind === 'code'
+              ? ALPHA.codeLink
+              : ALPHA.exchange;
   }
 
   private drawBoxes(): void {
@@ -308,29 +307,14 @@ class DeltaPainter {
     this.rect(cardX, cardY, cardWidth, cardHeight, Math.min(RADIUS.card, RADIUS.card * this.scale + 1));
     const words = this.scale >= WORDS_ZOOM;
 
-    this.cardBack({
-      words,
-      color,
-      cardX,
-      cardY,
-      cardHeight,
-      cardWidth,
-    });
+    this.cardBack({ words, color, cardX, cardY, cardHeight, cardWidth });
 
     if (isChosen) {
       this.ring(cardX, cardY, cardWidth, cardHeight);
     }
 
     if (words) {
-      this.cardText({
-        cardX,
-        cardWidth,
-        touch,
-        cardY,
-        cardHeight,
-        color,
-        card,
-      });
+      this.cardText({ cardX, cardWidth, touch, cardY, cardHeight, color, card });
     }
 
     if (alarmed.has(touch.id) && this.scale > ALARM_ZOOM) {
@@ -415,20 +399,24 @@ class DeltaPainter {
         room,
       );
 
-      card.lines.forEach((part, index) =>
-        this.cardLine(part, left, cardY + (CARD.linesY + index * ROW.height) * this.scale, cardWidth),
-      );
-
-      if (card.more)
-        this.text(
-          `et ${card.more} de plus`,
-          left,
-          cardY + (CARD.linesY + card.lines.length * ROW.height) * this.scale,
-          CARD.kindSize * this.scale,
-          WEIGHT.regular,
-          this.colors.soft,
-        );
+      this.drawCardLines(card, left, cardY, cardWidth);
     }
+  }
+
+  private drawCardLines(card: DeltaCard, left: number, cardY: number, cardWidth: number) {
+    card.lines.forEach((part, index) =>
+      this.cardLine(part, left, cardY + (CARD.linesY + index * ROW.height) * this.scale, cardWidth),
+    );
+
+    if (card.more)
+      this.text(
+        `et ${card.more} de plus`,
+        left,
+        cardY + (CARD.linesY + card.lines.length * ROW.height) * this.scale,
+        CARD.kindSize * this.scale,
+        WEIGHT.regular,
+        this.colors.soft,
+      );
   }
 
   private boxTitle({ boxY, box, status, boxX, color, boxWidth }: BoxTitleInput): void {

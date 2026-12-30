@@ -3,7 +3,7 @@
 import type { PatternName } from './patterns/catalog.ts';
 import type { RuleId } from './review/rules.ts';
 
-export type otherLanguage = 'typescript' | 'rust' | 'java';
+export type Language = 'typescript' | 'rust' | 'java';
 
 export interface SourceLocation {
   file: string;
@@ -162,7 +162,7 @@ export interface TypeDeclaration {
   id: string;
   name: string;
   kind: TypeKind;
-  lang: otherLanguage;
+  lang: Language;
   file: string;
   line: number;
   endLine: number;
@@ -201,7 +201,7 @@ export interface RustImplementation {
 
 export interface FileFacts {
   path: string;
-  lang: otherLanguage;
+  lang: Language;
   project: string;
   module: string;
   packageName?: string;
@@ -249,7 +249,7 @@ export interface Project {
   /** Noms réseau connus : service docker-compose, spring.application.name… */
   aliases: string[];
   config: Record<string, string>;
-  langs: otherLanguage[];
+  langs: Language[];
   files: number;
   lines: number;
   types: number;

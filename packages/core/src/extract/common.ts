@@ -7,7 +7,7 @@ import type {
   FileFacts,
   Flow,
   Callable,
-  otherLanguage,
+  Language,
   Local,
   PartialText,
   TypeDeclaration,
@@ -127,7 +127,7 @@ export const emptyCallable = (name: string, kind: Callable['kind'], node: Syntax
 export const emptyType = (
   name: string,
   kind: TypeKind,
-  lang: otherLanguage,
+  lang: Language,
   file: string,
   node: SyntaxNode,
 ): TypeDeclaration => ({
@@ -152,7 +152,7 @@ export const emptyType = (
   span: [node.startIndex, node.endIndex],
 });
 
-export const emptyFile = (path: string, lang: otherLanguage, root: SyntaxNode): FileFacts => ({
+export const emptyFile = (path: string, lang: Language, root: SyntaxNode): FileFacts => ({
   path,
   lang,
   project: '',
@@ -242,6 +242,14 @@ function flow(node: SyntaxNode, callable: Callable): void {
       ? (children(bareNode).find((node) => !COMMENT_SUFFIX.test(node.type)) ?? null)
       : bareNode;
 
+  return frameOf(node, inner, add);
+}
+
+function frameOf(
+  node: SyntaxNode,
+  inner: (bareNode: SyntaxNode | null) => SyntaxNode | null,
+  add: (kind: Flow['kind'], group: number, label: string, bareNode: SyntaxNode | null | undefined) => void,
+) {
   switch (node.type) {
     case 'if_statement':
     case 'if_expression':

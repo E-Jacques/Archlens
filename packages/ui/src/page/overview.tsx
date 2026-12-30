@@ -318,30 +318,7 @@ function ReadingList() {
 }
 
 function Facts() {
-  const review = REVIEW!;
-
-  const of = (text: string) =>
-    review.interfaces
-      .filter((interfaceChange) => interfaceChange.status === text)
-      .map(
-        (interfaceChange) =>
-          `${interfaceChange.project} ${ROLE[interfaceChange.role]} ${interfaceChange.channel ?? interfaceChange.label}`,
-      );
-
-  const rows: [string, string[]][] = (
-    [
-      ['Modules ajoutés', review.modulesAdded],
-      ['Modules supprimés', review.modulesRemoved],
-      ['Nouvelles dépendances', review.refsAdded.map((edge) => `${edge.from} → ${edge.to}`)],
-      ['Dépendances retirées', review.refsRemoved.map((edge) => `${edge.from} → ${edge.to}`)],
-      ['Échanges ajoutés', of('ajoutée')],
-      ['Échanges retirés', of('supprimée')],
-      ['Contrats modifiés', of('contrat modifié')],
-      ['Patterns apparus', review.patterns.added],
-      ['Patterns disparus', review.patterns.removed],
-      ['Patterns modifiés', review.patterns.changed.map((change) => change.name)],
-    ] as [string, string[]][]
-  ).filter(([, names]) => names.length);
+  const rows: [string, string[]][] = factRows();
 
   if (!rows.length) return null;
 
@@ -383,6 +360,33 @@ const Minor = ({ finding }: { finding: FindingRow }) => (
     {finding.locs.length ? <Locations of={finding.locs.slice(0, MOST.places)} /> : null}
   </div>
 );
+
+function factRows() {
+  const review = REVIEW!;
+
+  const of = (text: string) =>
+    review.interfaces
+      .filter((interfaceChange) => interfaceChange.status === text)
+      .map(
+        (interfaceChange) =>
+          `${interfaceChange.project} ${ROLE[interfaceChange.role]} ${interfaceChange.channel ?? interfaceChange.label}`,
+      );
+
+  return (
+    [
+      ['Modules ajoutés', review.modulesAdded],
+      ['Modules supprimés', review.modulesRemoved],
+      ['Nouvelles dépendances', review.refsAdded.map((edge) => `${edge.from} → ${edge.to}`)],
+      ['Dépendances retirées', review.refsRemoved.map((edge) => `${edge.from} → ${edge.to}`)],
+      ['Échanges ajoutés', of('ajoutée')],
+      ['Échanges retirés', of('supprimée')],
+      ['Contrats modifiés', of('contrat modifié')],
+      ['Patterns apparus', review.patterns.added],
+      ['Patterns disparus', review.patterns.removed],
+      ['Patterns modifiés', review.patterns.changed.map((change) => change.name)],
+    ] as [string, string[]][]
+  ).filter(([, names]) => names.length);
+}
 
 /** Rien à dessiner : le dire, plutôt qu'une carte vide. */
 function noChange(): Surface {

@@ -1,16 +1,13 @@
 import type { PatternRole } from '@archlens/core/model.ts';
-import type { VNode } from 'preact';
-import type { Confidence, LayerViolation } from '@archlens/core/model.ts';
-import type { PatternCard } from '@archlens/core/patterns/catalog.ts';
+import type { RefObject, VNode } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import { Icon } from '../lib/icons.tsx';
-import { PHONE } from '../lib/nav.ts';
 import { Term } from '../lib/pop.tsx';
 import { counted, plain, unique } from '../lib/text.ts';
 import { REVIEW, VIEW, type PatternRow } from './data.ts';
 import { Chooser, Diagram, Locations, Page, Rich, Segmented, Tag, Where } from './parts.tsx';
 import { showType } from './sheets.tsx';
-import { replaceAddress, closeSheet, repaint, stacked } from './state.ts';
+import { replaceAddress, stacked } from './state.ts';
 
 const MOST_UNFILTERED = 12;
 const MOST = { violations: 8, places: 4, names: 8, usages: 10, evidence: 3 };
@@ -85,14 +82,7 @@ export function Patterns({ focus }: { focus?: string }) {
       plain(`${pattern.pattern} ${where(pattern)}`).includes(plain(text)),
   );
 
-  const pick = (pattern: PatternRow) => {
-    replaceAddress('patterns', pattern.key);
-    if (stacked()) requestAnimationFrame(() => art.current?.scrollIntoView({ block: 'start' }));
-  };
-
-  const row = (pattern: PatternRow) => (
-    <PatternRowButton key={pattern.key} pattern={pattern} current={current} pick={pick} />
-  );
+  const row = rowReader(art, current);
 
   const list = () => <PatternList text={text} setText={setText} row={row} patterns={patterns} />;
 
@@ -110,6 +100,17 @@ export function Patterns({ focus }: { focus?: string }) {
         </article>
       </div>
     </Page>
+  );
+}
+
+function rowReader(art: RefObject<HTMLDivElement>, current: PatternRow) {
+  const pick = (pattern: PatternRow) => {
+    replaceAddress('patterns', pattern.key);
+    if (stacked()) requestAnimationFrame(() => art.current?.scrollIntoView({ block: 'start' }));
+  };
+
+  return (pattern: PatternRow) => (
+    <PatternRowButton key={pattern.key} pattern={pattern} current={current} pick={pick} />
   );
 }
 

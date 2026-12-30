@@ -96,6 +96,11 @@ function format(tree: SyntaxNode | undefined): PartialText | undefined {
   }
 
   rest.push(current);
+
+  return fillPlaceholders(rest, node);
+}
+
+function fillPlaceholders(rest: string[], node: SyntaxNode) {
   const named: Record<string, string> = dictionary();
   const positional: string[] = [];
 
@@ -237,12 +242,7 @@ const hooks: BodyHooks = {
 
         break;
       case 'let_declaration': {
-        const valueNode = field(node, 'value');
-        const patternNode = field(node, 'pattern');
-        const id = patternNode && identifiersIn(patternNode);
-
-        if (valueNode && id?.length === 1)
-          callable.locals[id[0]] = makeLocal(valueNode, hooks, field(node, 'type'));
+        keepLocal(node, callable);
         break;
       }
       // `if let Some(next) = &self.next` : `next` désigne le champ.
@@ -265,6 +265,15 @@ const hooks: BodyHooks = {
     }
   },
 };
+
+function keepLocal(node: SyntaxNode, callable: Callable) {
+  const valueNode = field(node, 'value');
+  const patternNode = field(node, 'pattern');
+  const id = patternNode && identifiersIn(patternNode);
+
+  if (valueNode && id?.length === 1)
+    callable.locals[id[0]] = makeLocal(valueNode, hooks, field(node, 'type'));
+}
 
 function visitMacro(node: SyntaxNode, callable: Callable): void {
   // tree-sitter ne parse pas l'intérieur des macros : on y repêche au moins les constructions de types.
@@ -515,18 +524,10 @@ class RustFile {
         this.readUse(node);
         break;
       case 'struct_item':
-        this.fields(makeType('struct'), field(node, 'body'));
-        break;
       case 'enum_item':
-        readEnum(makeType, node);
-
-        break;
       case 'type_item':
-        makeType('alias').fields.push(makeField('=', compact(field(node, 'type')), node));
-        break;
       case 'trait_item':
-        readTrait(makeType, node);
-
+        this.readType(node, makeType);
         break;
       case 'impl_item':
         this.readImplementation(node);
@@ -551,6 +552,25 @@ class RustFile {
             children(field(node, 'body')),
             inModule ? `${inModule}::${field(node, 'name')!.text}` : field(node, 'name')!.text,
           );
+        break;
+    }
+  }
+
+  private readType(node: SyntaxNode, makeType: (kind: TypeDeclaration['kind']) => TypeDeclaration): void {
+    switch (node.type) {
+      case 'struct_item':
+        this.fields(makeType('struct'), field(node, 'body'));
+        break;
+      case 'enum_item':
+        readEnum(makeType, node);
+
+        break;
+      case 'type_item':
+        makeType('alias').fields.push(makeField('=', compact(field(node, 'type')), node));
+        break;
+      case 'trait_item':
+        readTrait(makeType, node);
+
         break;
     }
   }

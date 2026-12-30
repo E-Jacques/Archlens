@@ -259,24 +259,7 @@ class UmlPlanner {
   }
 
   run(): UmlPlan {
-    for (const relation of this.relations)
-      this.lead.set(
-        this.root(this.byCard.get(relation.from)!.classNode.project),
-        this.root(this.byCard.get(relation.to)!.classNode.project),
-      );
-
-    const groups = Object.values(
-      Object.groupBy(this.cards, (card) => this.root(card.classNode.project)),
-    ) as UmlCard[][];
-
-    const parts = groups.map((list) => {
-      const ids = new Set(list.map((card) => card.id));
-      const relations = this.relations.filter((relation) => ids.has(relation.from));
-
-      return (list.length <= MOST_TOGETHER && this.best(list, relations)) || this.spread(list, relations);
-    });
-
-    arrange(parts, this.aspect, GROUPS_GAP);
+    const parts = this.placeGroups();
 
     const boxes: UmlBox[] = [];
 
@@ -319,6 +302,29 @@ class UmlPlanner {
       cards: this.byCard,
       world: [left, top, right - left, bottom - top],
     };
+  }
+
+  private placeGroups() {
+    for (const relation of this.relations)
+      this.lead.set(
+        this.root(this.byCard.get(relation.from)!.classNode.project),
+        this.root(this.byCard.get(relation.to)!.classNode.project),
+      );
+
+    const groups = Object.values(
+      Object.groupBy(this.cards, (card) => this.root(card.classNode.project)),
+    ) as UmlCard[][];
+
+    const parts = groups.map((list) => {
+      const ids = new Set(list.map((card) => card.id));
+      const relations = this.relations.filter((relation) => ids.has(relation.from));
+
+      return (list.length <= MOST_TOGETHER && this.best(list, relations)) || this.spread(list, relations);
+    });
+
+    arrange(parts, this.aspect, GROUPS_GAP);
+
+    return parts;
   }
 
   private root(path: string): string {
@@ -968,20 +974,24 @@ class UmlPainter {
         )
       )
         continue;
-      const [point, beforeLast] = [points.at(-1)!, points.at(-2)!];
-      const angle = Math.atan2(point[1] - beforeLast[1], point[0] - beforeLast[0]);
-      const tip = Math.max(ARROW.least, ARROW.size * Math.min(1, this.scale));
-      const up = relation.kind === 'extends' || relation.kind === 'implements';
-      const back: Point = up ? [point[0] - Math.cos(angle) * tip, point[1] - Math.sin(angle) * tip] : point;
-
-      this.pen.strokeStyle = relation.status ? this.tone(relation.status) : this.colors.soft;
-      this.pen.lineWidth = (relation.status ? LINK.changed : LINK.plain) + (relation === this.chosen ? 2 : 0);
-      this.pen.setLineDash(relation.kind === 'extends' || relation.kind === 'holds' ? [] : DASHES);
-      this.trace(points, back);
-      this.pen.setLineDash([]);
-
-      this.arrowHead(point, angle, tip, up);
+      this.drawArrow(points, relation);
     }
+  }
+
+  private drawArrow(points: Point[], relation: Relation) {
+    const [point, beforeLast] = [points.at(-1)!, points.at(-2)!];
+    const angle = Math.atan2(point[1] - beforeLast[1], point[0] - beforeLast[0]);
+    const tip = Math.max(ARROW.least, ARROW.size * Math.min(1, this.scale));
+    const up = relation.kind === 'extends' || relation.kind === 'implements';
+    const back: Point = up ? [point[0] - Math.cos(angle) * tip, point[1] - Math.sin(angle) * tip] : point;
+
+    this.pen.strokeStyle = relation.status ? this.tone(relation.status) : this.colors.soft;
+    this.pen.lineWidth = (relation.status ? LINK.changed : LINK.plain) + (relation === this.chosen ? 2 : 0);
+    this.pen.setLineDash(relation.kind === 'extends' || relation.kind === 'holds' ? [] : DASHES);
+    this.trace(points, back);
+    this.pen.setLineDash([]);
+
+    this.arrowHead(point, angle, tip, up);
   }
 
   private arrowHead(point: Point, angle: number, tip: number, up: boolean): void {
@@ -1045,40 +1055,34 @@ class UmlPainter {
         this.pen.fill();
 
         if (!this.tiny) {
-          this.cardBody({
-            status,
-            alpha,
-            color,
-            cardX,
-            cardY,
-            cardWidth,
-            card,
-            cardHeight,
-            radius: rank,
-          });
+          this.cardBody({ status, alpha, color, cardX, cardY, cardWidth, card, cardHeight, radius: rank });
         }
 
-        if (card.id === this.chosen) {
-          this.ring({
-            cardX,
-            cardY,
-            cardWidth,
-            cardHeight,
-            radius: rank,
-          });
-        }
-
-        if (alarmed.has(card.id) && this.scale > ZOOM.alarm) {
-          this.alarm(cardX, cardWidth, cardY);
-        }
-
-        if (alpha > ALPHA.clickable)
-          this.hits.push({
-            box: [cardX, cardY, cardWidth, cardHeight],
-            picked: card.picked,
-            small: cardWidth < LEAST_TARGET.width || cardHeight < LEAST_TARGET.height,
-          });
+        this.finishCard(card, [cardX, cardY, cardWidth, cardHeight], rank, alpha);
       }
+  }
+
+  /** Anneau de la carte choisie, alerte, et zone où l'on peut cliquer. */
+  private finishCard(
+    card: UmlCard,
+    [cardX, cardY, cardWidth, cardHeight]: Box,
+    rank: number,
+    alpha: number,
+  ): void {
+    if (card.id === this.chosen) {
+      this.ring({ cardX, cardY, cardWidth, cardHeight, radius: rank });
+    }
+
+    if (alarmed.has(card.id) && this.scale > ZOOM.alarm) {
+      this.alarm(cardX, cardWidth, cardY);
+    }
+
+    if (alpha > ALPHA.clickable)
+      this.hits.push({
+        box: [cardX, cardY, cardWidth, cardHeight],
+        picked: card.picked,
+        small: cardWidth < LEAST_TARGET.width || cardHeight < LEAST_TARGET.height,
+      });
   }
 
   private cardBody({
@@ -1103,6 +1107,18 @@ class UmlPainter {
     this.pen.stroke();
     this.pen.setLineDash([]);
     const fine = MEMBER.text * this.scale >= LEAST_READABLE;
+
+    this.cardTitle({ status, color, cardX, cardY, cardWidth, card, cardHeight }, fine);
+
+    if (fine) {
+      this.sections({ cardY, card, cardX, cardWidth, alpha });
+    }
+  }
+
+  private cardTitle(
+    { status, color, cardX, cardY, cardWidth, card, cardHeight }: Omit<CardBodyInput, 'alpha' | 'radius'>,
+    fine: boolean,
+  ): void {
     const size = Math.max(CARD.name * this.scale, CARD.leastName);
     const secondStereotype = STEREO(card.classNode);
     const sign = status ? `${SIGN[status]} ` : '';
@@ -1140,10 +1156,6 @@ class UmlPainter {
       status ? this.colors.ink : this.colors.soft,
       nameWidth - prefixWidth + 1,
     );
-
-    if (fine) {
-      this.sections({ cardY, card, cardX, cardWidth, alpha });
-    }
   }
 
   private sections({ cardY, card, cardX, cardWidth, alpha }: SectionsInput): void {
@@ -1267,24 +1279,7 @@ class UmlPainter {
             (box, otherBox) =>
               Number(otherBox.on) - Number(box.on) || otherBox.cards.length - box.cards.length,
           )) {
-        const [boxX, boxY, boxWidth, boxHeight] = box.screenBox!;
-
-        this.pen.globalAlpha = box.on ? 1 : ALPHA.unlitName;
-        const cardX = boxX + boxWidth / 2;
-
-        this.pill(
-          box.module.name.length > MOST_NAME
-            ? `${box.module.name.slice(0, MOST_NAME - 1)}…`
-            : box.module.name,
-          [
-            [cardX, boxY + boxHeight / 2],
-            [cardX, boxY],
-            [cardX, boxY + boxHeight],
-          ],
-          this.colors.panel,
-          this.colors.ink,
-          box.module.status ? this.tone(box.module.status) : this.colors.road,
-        );
+        this.drawLabel(box);
       }
     else
       for (const link of this.plan.links) {
@@ -1304,6 +1299,25 @@ class UmlPainter {
 
         if (box) this.hits.push({ box, link: link.link });
       }
+  }
+
+  private drawLabel(box: UmlBox) {
+    const [boxX, boxY, boxWidth, boxHeight] = box.screenBox!;
+
+    this.pen.globalAlpha = box.on ? 1 : ALPHA.unlitName;
+    const cardX = boxX + boxWidth / 2;
+
+    this.pill(
+      box.module.name.length > MOST_NAME ? `${box.module.name.slice(0, MOST_NAME - 1)}…` : box.module.name,
+      [
+        [cardX, boxY + boxHeight / 2],
+        [cardX, boxY],
+        [cardX, boxY + boxHeight],
+      ],
+      this.colors.panel,
+      this.colors.ink,
+      box.module.status ? this.tone(box.module.status) : this.colors.road,
+    );
   }
 
   private seen(status?: string): boolean {

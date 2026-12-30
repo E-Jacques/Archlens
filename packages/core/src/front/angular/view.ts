@@ -1,7 +1,7 @@
 // Vue Angular : ce que l'utilisateur peut faire et ce qu'il voit, d'après le gabarit d'un composant.
 import type { TypeDeclaration } from '../../model.ts';
 import * as posix from '../../posix.ts';
-import type { Action, FrontContext, Show, View, ViewAdapter } from '../ports.ts';
+import type { FrontContext, View, ViewAdapter } from '../ports.ts';
 import { parseTemplate, type Block, type Piece, type Tag, type Text } from './template.ts';
 
 const MAX_LABEL = 70;

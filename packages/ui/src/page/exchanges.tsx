@@ -1,14 +1,13 @@
 import type { SequenceView } from '@archlens/core/review/sequences.ts';
 import { useRef, useState } from 'preact/hooks';
 import { Icon } from '../lib/icons.tsx';
-import { PHONE } from '../lib/nav.ts';
 import { Term } from '../lib/pop.tsx';
 import { lastOf, plain } from '../lib/text.ts';
 import { VIEW } from './data.ts';
 import { exchanges, KINDS, type Exchange } from './exchanges-model.ts';
 import { projectName } from './map.ts';
 import { Chip, Chooser, Link, Page, Segmented, Where } from './parts.tsx';
-import { replaceAddress, closeSheet, go, repaint, ui, stacked } from './state.ts';
+import { replaceAddress, go, repaint, ui, stacked } from './state.ts';
 
 const MOST_UNFILTERED = 12;
 const MOST_SITES = 12;

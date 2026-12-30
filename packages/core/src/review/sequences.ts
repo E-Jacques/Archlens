@@ -275,18 +275,10 @@ class SequenceComparer {
             .filter((part) => !partner(part, otherNode.parts))
             .flatMap((part) => part.body.flatMap(reach));
 
-          while (
-            index < first.length &&
-            common(fresh, reach(first[index])) &&
-            !second.slice(rightIndex).some((node) => alike(first[index], node))
-          )
-            had.push(first[index++]);
-          while (
-            rightIndex < second.length &&
-            common(lost, reach(second[rightIndex])) &&
-            !first.slice(index).some((node) => alike(node, second[rightIndex]))
-          )
-            has.push(second[rightIndex++]);
+          had.push(...movedFrom(first.slice(index), second.slice(rightIndex), fresh));
+          index += had.length;
+          has.push(...movedFrom(second.slice(rightIndex), first.slice(index), lost));
+          rightIndex += has.length;
         }
 
         out.push(this.pair(node, otherNode, had, has));
@@ -358,21 +350,7 @@ class SequenceComparer {
     const left = [...first.parts];
     const frame: Frame = { id: this.id++, frame: second.frame, parts: [] };
 
-    const found = second.parts.map((part) => {
-      const index = left.findIndex((otherPart) => otherPart.label === part.label);
-
-      return index < 0 ? undefined : left.splice(index, 1)[0];
-    });
-
-    second.parts.forEach((part, index) => {
-      if (!found[index]) {
-        const otherIndex = left.findIndex((otherPart) =>
-          common(otherPart.body.flatMap(reach), part.body.flatMap(reach)),
-        );
-
-        if (otherIndex >= 0) found[index] = left.splice(otherIndex, 1)[0];
-      }
-    });
+    const found = pairParts(second, left);
 
     second.parts.forEach((part, index) => {
       const otherPart = found[index];
@@ -591,6 +569,26 @@ class SequenceComparer {
   }
 }
 
+function pairParts(second: SequenceFrame, left: { label: string; body: SequenceNode[] }[]) {
+  const found = second.parts.map((part) => {
+    const index = left.findIndex((otherPart) => otherPart.label === part.label);
+
+    return index < 0 ? undefined : left.splice(index, 1)[0];
+  });
+
+  second.parts.forEach((part, index) => {
+    if (!found[index]) {
+      const otherIndex = left.findIndex((otherPart) =>
+        common(otherPart.body.flatMap(reach), part.body.flatMap(reach)),
+      );
+
+      if (otherIndex >= 0) found[index] = left.splice(otherIndex, 1)[0];
+    }
+  });
+
+  return found;
+}
+
 function shareOut(
   frame: SequenceFrame,
   rest: SequenceNode[],
@@ -622,4 +620,13 @@ function commonLengths(first: SequenceNode[], second: SequenceNode[]): Int32Arra
         : Math.max(lengths[index + 1][rightIndex], lengths[index][rightIndex + 1]);
 
   return lengths;
+}
+
+/** Les appels qui suivaient le `if` et que l'autre version range dans une branche. */
+function movedFrom(nodes: SequenceNode[], others: SequenceNode[], known: string[]): SequenceNode[] {
+  const end = nodes.findIndex(
+    (node) => !common(known, reach(node)) || others.some((other) => alike(node, other)),
+  );
+
+  return end < 0 ? nodes : nodes.slice(0, end);
 }

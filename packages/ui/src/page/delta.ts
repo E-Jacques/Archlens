@@ -30,7 +30,7 @@ import {
   type UmlPlan,
 } from './uml.ts';
 
-import { ALARM, MODULE_NAME, ROW, WEIGHT } from './ink.ts';
+import { MODULE_NAME, ROW, WEIGHT } from './ink.ts';
 
 /** Ce que coûte une place : un dessin étalé dans un sens, son étendue, l'éloignement de ses voisins. */
 const PRICE = { spread: 0.3, distance: 0.35 };
@@ -194,18 +194,9 @@ function costOf(spot: Rect, done: Rect[], tied: Rect[], aspect: number): number 
   );
 }
 
-/** Pose des rectangles sans qu'ils se touchent, en épousant la forme de l'écran ; `pull` : couples à rapprocher. */
-export function arrange<T extends Rect>(
-  boxes: T[],
-  aspect: number,
-  far: number,
-  pull: [string, string][] = [],
-  key: (box: T) => string = (box) => box as never,
-): Map<string, T> {
-  const at = new Map<string, T>();
-  const done: T[] = [];
+/** Les plus grandes d'abord ; les boîtes reliées à la suite, près de ce à quoi elles tiennent. */
+function byPull<T extends Rect>(boxes: T[], pull: [string, string][], key: (box: T) => string): T[] {
   const order = [...boxes].sort((first, box) => box.width * box.height - first.width * first.height);
-  // Les modules reliés se posent à la suite, près de ce à quoi ils tiennent.
   const queue: T[] = [];
 
   while (order.length) {
@@ -224,7 +215,21 @@ export function arrange<T extends Rect>(
     queue.push(...order.splice(index, 1));
   }
 
-  for (const box of queue) {
+  return queue;
+}
+
+/** Pose des rectangles sans qu'ils se touchent, en épousant la forme de l'écran ; `pull` : couples à rapprocher. */
+export function arrange<T extends Rect>(
+  boxes: T[],
+  aspect: number,
+  far: number,
+  pull: [string, string][] = [],
+  key: (box: T) => string = (box) => box as never,
+): Map<string, T> {
+  const at = new Map<string, T>();
+  const done: T[] = [];
+
+  for (const box of byPull(boxes, pull, key)) {
     const tied = pull
       .filter(([file, text]) => file === key(box) || text === key(box))
       .map(([file, text]) => at.get(file === key(box) ? text : file))
@@ -265,9 +270,17 @@ export interface DeltaBox extends Rect {
   on: boolean;
   screenBox?: Box;
 }
+/** Un lien placé : sa courbe, et le point atteint à une fraction de sa longueur. */
+export interface DrawnLink {
+  link: DeltaLink;
+  begin: Point;
+  control: Point;
+  finish: Point;
+  on: (length: number) => Point;
+}
 export interface DeltaPlan {
   boxes: DeltaBox[];
-  links: { link: DeltaLink; begin: Point; control: Point; finish: Point; on: (length: number) => Point }[];
+  links: DrawnLink[];
   at: Map<string, DeltaBox>;
   world: Box;
   cards: Map<string, DeltaCard>;

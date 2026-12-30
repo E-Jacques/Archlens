@@ -184,28 +184,7 @@ class DiagramView {
 
     this.held = lit;
 
-    this.catchWheel();
-
-    this.camera = camera(this.view, {
-      draw: ({ x, y, scale }) => {
-        if (this.svg) this.svg.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
-      },
-      world: () => {
-        const rectangle = this.svg?.viewBox.baseVal;
-
-        return rectangle && [0, 0, rectangle.width, rectangle.height];
-      },
-      min: 0.05,
-      max: 6,
-      free: () => this.whole() || this.held2,
-      onempty: (point) => {
-        const rectangle = this.view.getBoundingClientRect();
-
-        return !document
-          .elementFromPoint(point[0] + rectangle.left, point[1] + rectangle.top)
-          ?.closest('.pick');
-      },
-    });
+    this.createCamera();
 
     this.full = html('button.btn', { onclick: () => this.spread(!this.whole()) }, 'Plein écran');
 
@@ -275,6 +254,31 @@ class DiagramView {
 
     this.place(0, 0, rectangle.width, rectangle.height, ZOOM.most);
   };
+
+  private createCamera() {
+    this.catchWheel();
+
+    this.camera = camera(this.view, {
+      draw: ({ x, y, scale }) => {
+        if (this.svg) this.svg.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
+      },
+      world: () => {
+        const rectangle = this.svg?.viewBox.baseVal;
+
+        return rectangle && [0, 0, rectangle.width, rectangle.height];
+      },
+      min: 0.05,
+      max: 6,
+      free: () => this.whole() || this.held2,
+      onempty: (point) => {
+        const rectangle = this.view.getBoundingClientRect();
+
+        return !document
+          .elementFromPoint(point[0] + rectangle.left, point[1] + rectangle.top)
+          ?.closest('.pick');
+      },
+    });
+  }
 
   private catchWheel(): void {
     this.view.addEventListener('pointerdown', (event) => {

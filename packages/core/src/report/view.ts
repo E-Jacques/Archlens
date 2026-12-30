@@ -61,12 +61,7 @@ export function buildView(snapshot: Snapshot, findings: Finding[], repo = '', re
   const targets: Record<string, Targets> = {};
   const targetsFor = (key: string) => (targets[key] = {});
 
-  const withCard = (pattern: PatternInstance) => ({
-    ...pattern,
-    projectName: name(pattern.project),
-    card: CATALOG[pattern.pattern],
-    diagram: patternDiagram(snapshot, pattern, targetsFor(pattern.key)),
-  });
+  const withCard = cardReader(name, snapshot, targetsFor);
 
   return {
     schema: 'archlens/1',
@@ -93,6 +88,15 @@ export function buildView(snapshot: Snapshot, findings: Finding[], repo = '', re
     diagrams: diagramsView(snapshot, review, targetsFor),
     review: review && reviewView(review, name),
   };
+}
+
+function cardReader(name: (id: string) => string, snapshot: Snapshot, targetsFor: (key: string) => {}) {
+  return (pattern: PatternInstance) => ({
+    ...pattern,
+    projectName: name(pattern.project),
+    card: CATALOG[pattern.pattern],
+    diagram: patternDiagram(snapshot, pattern, targetsFor(pattern.key)),
+  });
 }
 
 function diagramsView(

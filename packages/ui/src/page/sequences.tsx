@@ -76,16 +76,6 @@ export function Next({ to }: { to?: string }) {
 function StepSheet({ sequence, step, from }: { sequence: SequenceRow; step: Step; from: string }) {
   const lane = (id: string) => sequence.lanes.find((lane) => lane.id === id)!;
 
-  const One = ({ lane }: { lane: LaneView }) =>
-    lane.kind === 'classe' || lane.kind === 'fichier' ? (
-      <button class="puce" onClick={() => laneSheet(lane)}>
-        {lane.name}
-        {lane.status ? <span class="soft">{` ${lane.status}`}</span> : null}
-      </button>
-    ) : (
-      <b>{lane.name}</b>
-    );
-
   return (
     <>
       <header>
@@ -93,9 +83,9 @@ function StepSheet({ sequence, step, from }: { sequence: SequenceRow; step: Step
         <h2 class="nom">{step.text}</h2>
       </header>
       <div class="puces">
-        <One lane={lane(from)} />
+        <LaneLink lane={lane(from)} />
         <Icon name="next" />
-        <One lane={lane(step.to)} />
+        <LaneLink lane={lane(step.to)} />
       </div>
       <StepChange step={step} />
       <Next to={step.next} />
@@ -115,6 +105,17 @@ function StepSheet({ sequence, step, from }: { sequence: SequenceRow; step: Step
         </div>
       </Part>
     </>
+  );
+}
+
+function LaneLink({ lane }: { lane: LaneView }) {
+  return lane.kind === 'classe' || lane.kind === 'fichier' ? (
+    <button class="puce" onClick={() => laneSheet(lane)}>
+      {lane.name}
+      {lane.status ? <span class="soft">{` ${lane.status}`}</span> : null}
+    </button>
+  ) : (
+    <b>{lane.name}</b>
   );
 }
 

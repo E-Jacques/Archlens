@@ -124,15 +124,8 @@ export class Shapes {
   /** Qui appelle ce contrat à travers son type. */
   usersOf(type: TypeDeclaration): User[] {
     if (!this.#users) {
-      this.#users = new Map();
-
-      const open = this.#index.types.filter(
-        (type) =>
-          promised(type).length &&
-          this.#index.allSubtypes(type).filter((type) => !type.isAbstract).length +
-            this.objectsOf(type).length >
-            1,
-      );
+      const users = (this.#users = new Map<string, User[]>());
+      const open = this.openTypes();
 
       const ids = new Set(open.map((type) => type.id));
       const names = new Set(open.flatMap((type) => promised(type).map((callable) => callable.name)));
@@ -157,7 +150,7 @@ export class Shapes {
             )
           )
             continue;
-          const list = this.#users.get(type.id) ?? this.#users.set(type.id, []).get(type.id)!;
+          const list = users.get(type.id) ?? users.set(type.id, []).get(type.id)!;
 
           if (!list.some((user) => user.name === label(unit) && user.loc.file === unit.file.path))
             list.push({
@@ -174,6 +167,18 @@ export class Shapes {
 
     return this.#users.get(type.id) ?? [];
   }
+
+  /** Les contrats qui ont au moins deux variantes. */
+  private openTypes(): TypeDeclaration[] {
+    return this.#index.types.filter(
+      (type) =>
+        promised(type).length &&
+        this.#index.allSubtypes(type).filter((type) => !type.isAbstract).length +
+          this.objectsOf(type).length >
+          1,
+    );
+  }
+
   #reach(call: Call, unit: Unit): Target | undefined {
     return this.#resolver.call(call, {
       file: unit.file,
@@ -207,33 +212,37 @@ export class Shapes {
       );
 
       if (families.length < 2) continue;
-      const contracts = families[0].parts.map((part) => part.contract);
-
-      const shape = this.#index.types.find(
-        (type) =>
-          type.isAbstract &&
-          contracts.every((otherType) =>
-            type.fields.some((field) => this.#index.typeIn(field.type, type) === otherType),
-          ),
-      );
-
-      const file = this.#index.byPath.get(families[0].file)!;
-
-      out.push({
-        subject: shape
-          ? {
-              id: shape.id,
-              name: shape.name,
-              project: shape.project,
-              loc: { file: shape.file, line: shape.line },
-            }
-          : { name: families[0].table, project: file.project, loc: families[0].loc },
-        families,
-        chooser: this.#chooser(families),
-      });
+      this.pushKit(families, out);
     }
 
     return out;
+  }
+
+  private pushKit(families: Family[], out: Kit[]) {
+    const contracts = families[0].parts.map((part) => part.contract);
+
+    const shape = this.#index.types.find(
+      (type) =>
+        type.isAbstract &&
+        contracts.every((otherType) =>
+          type.fields.some((field) => this.#index.typeIn(field.type, type) === otherType),
+        ),
+    );
+
+    const file = this.#index.byPath.get(families[0].file)!;
+
+    out.push({
+      subject: shape
+        ? {
+            id: shape.id,
+            name: shape.name,
+            project: shape.project,
+            loc: { file: shape.file, line: shape.line },
+          }
+        : { name: families[0].table, project: file.project, loc: families[0].loc },
+      families,
+      chooser: this.#chooser(families),
+    });
   }
 
   private collectFamilies(

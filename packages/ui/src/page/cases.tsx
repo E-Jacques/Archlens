@@ -701,18 +701,7 @@ function OneScreen({ screen, pick }: { screen: ScreenView; pick?: string }) {
     />
   );
 
-  const status = current && (use ? statusOf(screen, use) : current.status);
-
-  const panel = (
-    <>
-      <ScreenHead current={current} screen={screen} status={status} />
-      {current ? (
-        <PickedNode current={current} ways={ways} screen={screen} lit={lit} />
-      ) : (
-        <WholeScreen screen={screen} />
-      )}
-    </>
-  );
+  const panel = screenPanel(current, use, screen, ways, lit);
 
   return <MapScreen id={id} draw={draw} top={top} panel={panel} label={screen.title} />;
 }
@@ -726,6 +715,27 @@ interface ScreenActionsProps {
   nameOf: (use: UseView) => string;
   current: ScreenNodeView | undefined;
   lone: boolean;
+}
+
+function screenPanel(
+  current: ScreenNodeView | undefined,
+  use: UseView | undefined,
+  screen: ScreenView,
+  ways: UseView[],
+  lit: () => Lit & { uses: ScreenView['uses'] },
+) {
+  const status = current && (use ? statusOf(screen, use) : current.status);
+
+  return (
+    <>
+      <ScreenHead current={current} screen={screen} status={status} />
+      {current ? (
+        <PickedNode current={current} ways={ways} screen={screen} lit={lit} />
+      ) : (
+        <WholeScreen screen={screen} />
+      )}
+    </>
+  );
 }
 
 function ScreenActions({ screen, sequence, suite, ways, way, nameOf, current, lone }: ScreenActionsProps) {

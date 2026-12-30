@@ -12,6 +12,7 @@ import type {
   TypeDeclaration,
   Annotation,
   Local,
+  Import,
 } from '../model.ts';
 import { Resolver } from './resolver.ts';
 import type { SourceTree } from '../source/tree.ts';
@@ -190,6 +191,13 @@ const PLURAL_S = /s$/;
 const TOPIC_SEPARATOR = /[./]/;
 const REGEX_SPECIAL = /[^\w-]/g;
 
+/** Une route écrite à la main dans le code : `if (path === '/x')`. */
+interface WrittenRoute {
+  method: string;
+  path: string;
+  line: number;
+  range: [number, number];
+}
 interface Site {
   file: FileFacts;
   callable: Callable;
@@ -353,9 +361,7 @@ function fromRegex(source: string): string {
 }
 
 /** Routes qu'un serveur sans framework reconnaît lui-même : `if (route === 'GET /api/dossier')`, `if (path.startsWith('/files/'))`. */
-function written(
-  callable: Callable,
-): { method: string; path: string; line: number; range: [number, number] }[] {
+function written(callable: Callable): WrittenRoute[] {
   const out: ReturnType<typeof written> = [];
 
   for (const flow of callable.flows) {
@@ -401,6 +407,10 @@ function written(
   }
 
   // `/` avec une clé dans l'adresse est une variante de `GET /`, pas une route de plus.
+  return withoutCovered(out);
+}
+
+function withoutCovered(out: WrittenRoute[]): WrittenRoute[] {
   return out.filter(
     (route) =>
       route.method !== 'ANY' ||
@@ -774,17 +784,7 @@ class InterfaceFinder {
     );
 
     for (const annotation of callable.annotations) {
-      this.readAnnotation({
-        file,
-        annotation,
-        callable,
-        feign,
-        base,
-        site,
-        payload,
-        spring,
-        nest,
-      });
+      this.readAnnotation({ file, annotation, callable, feign, base, site, payload, spring, nest });
     }
   }
 
@@ -810,17 +810,7 @@ class InterfaceFinder {
             : undefined);
 
       if (verb) {
-        this.addAnnotatedRoutes({
-          annotation,
-          callable,
-          file,
-          feign,
-          base,
-          site,
-          verb,
-          payload,
-          spring,
-        });
+        this.addAnnotatedRoutes({ annotation, callable, file, feign, base, site, verb, payload, spring });
       }
     } else if (file.lang === 'typescript' && nest) {
       this.addNestRoute({ annotation, nest, site, callable, payload });
@@ -884,26 +874,9 @@ class InterfaceFinder {
     file,
   }: AddAnnotatedRouteInput): void {
     if (feign || retrofit) {
-      this.addDeclaredClient({
-        feign,
-        site,
-        prefix,
-        path: resolved,
-        callable,
-        verb,
-        payload,
-      });
+      this.addDeclaredClient({ feign, site, prefix, path: resolved, callable, verb, payload });
     } else if (spring || base) {
-      this.addSpringRoute({
-        file,
-        site,
-        callable,
-        spring,
-        verb,
-        prefix,
-        path: resolved,
-        payload,
-      });
+      this.addSpringRoute({ file, site, callable, spring, verb, prefix, path: resolved, payload });
     }
   }
 
@@ -1039,25 +1012,7 @@ class InterfaceFinder {
     this.now = {};
     const { file, callable, type } = unit;
 
-    const scopeOf = (call: Call): Scope => {
-      const root = LEADING_IDENTIFIER.exec(call.receiver ?? '')?.[0];
-
-      const holder = Object.entries(callable.locals).find(
-        ([, local]) => call.start >= local.start && call.end <= local.end,
-      )?.[0];
-
-      return {
-        file: file.path,
-        start: call.start,
-        variables: [
-          lastId(call.receiver),
-          root,
-          holder,
-          callable.name,
-          callable.name === '<module>' ? '' : 'default',
-        ].filter(Boolean) as string[],
-      };
-    };
+    const scopeOf = scopeReader(callable, file);
 
     const local = (name: string) => callable.locals[name] ?? file.top.locals[name];
 
@@ -1108,11 +1063,17 @@ class InterfaceFinder {
       patchForObject: 'PATCH',
     };
 
-    const baseCall = [callable, ...(type?.methods ?? [])].flatMap((callable) =>
-      callable.calls
-        .filter((call) => call.name === 'baseUrl' && call.argumentList.length)
-        .map((call) => this.index.evaluate(call.argumentList[0].string, file, callable, type)),
-    )[0];
+    this.collectJavaCalls(callable, type, file, REST, unit);
+  }
+
+  private collectJavaCalls(
+    callable: Callable,
+    type: TypeDeclaration | undefined,
+    file: FileFacts,
+    REST: Record<string, string>,
+    unit: Site,
+  ) {
+    const baseCall = this.baseUrlOf(callable, type, file);
 
     const stream = this.imports(file, KAFKA_STREAMS_PACKAGE);
 
@@ -1147,6 +1108,14 @@ class InterfaceFinder {
     }
   }
 
+  private baseUrlOf(callable: Callable, type: TypeDeclaration | undefined, file: FileFacts) {
+    return [callable, ...(type?.methods ?? [])].flatMap((callable) =>
+      callable.calls
+        .filter((call) => call.name === 'baseUrl' && call.argumentList.length)
+        .map((call) => this.index.evaluate(call.argumentList[0].string, file, callable, type)),
+    )[0];
+  }
+
   private collectTypeScript({ file, local, callable, type, unit, scopeOf }: CollectTypeScriptInput): void {
     const web = this.imports(file, WEB_PACKAGE);
 
@@ -1170,18 +1139,7 @@ class InterfaceFinder {
     };
 
     for (const call of callable.calls) {
-      this.collectTsCall({
-        call,
-        web,
-        unit,
-        scopeOf,
-        callable,
-        isRouter,
-        file,
-        instance,
-        type,
-        httpLibrary,
-      });
+      this.collectTsCall({ call, web, unit, scopeOf, callable, isRouter, file, instance, type, httpLibrary });
     }
   }
 
@@ -1217,14 +1175,22 @@ class InterfaceFinder {
     )
       return;
 
-    this.collectFetch({
-      call,
-      firstArgument,
-      callable,
-      unit,
-      secondArgument,
-    });
+    this.collectFetch({ call, firstArgument, callable, unit, secondArgument });
 
+    this.addClientFunction(call, firstArgument, secondArgument, unit);
+
+    this.addFastifyRoutes({ call, firstArgument, isRouter, unit, scopeOf });
+    // Montages : app.use('/x', router) ; fastify.register(plugin, { prefix }) ; app.route('/x', sub)
+    const isRegistry = call.name === 'register';
+
+    if (ROUTER_MOUNT.test(call.name) && call.argumentList.length && isRouter(call.receiver)) {
+      this.addMount({ isRegistry, secondArgument, unit, call, firstArgument, file, scopeOf });
+    }
+
+    this.collectTsMessages({ file, call, firstArgument, unit, type });
+  }
+
+  private addClientFunction(call: Call, firstArgument: Argument, secondArgument: Argument, unit: Site) {
     if (!call.receiver && HTTP_CLIENT_FUNCTION.test(call.name) && firstArgument) {
       const properties = firstArgument.properties ?? secondArgument?.properties;
 
@@ -1236,24 +1202,6 @@ class InterfaceFinder {
         this.evaluate(firstArgument.properties ? firstArgument.properties.url : firstArgument, unit),
       );
     }
-
-    this.addFastifyRoutes({ call, firstArgument, isRouter, unit, scopeOf });
-    // Montages : app.use('/x', router) ; fastify.register(plugin, { prefix }) ; app.route('/x', sub)
-    const isRegistry = call.name === 'register';
-
-    if (ROUTER_MOUNT.test(call.name) && call.argumentList.length && isRouter(call.receiver)) {
-      this.addMount({
-        isRegistry,
-        secondArgument,
-        unit,
-        call,
-        firstArgument,
-        file,
-        scopeOf,
-      });
-    }
-
-    this.collectTsMessages({ file, call, firstArgument, unit, type });
   }
 
   private addRouterCall({
@@ -1289,14 +1237,7 @@ class InterfaceFinder {
       }
 
       if (firstArgument?.string && !isRouter(call.receiver)) {
-        this.addClientCall({
-          instance,
-          call,
-          type,
-          httpLibrary,
-          unit,
-          firstArgument,
-        });
+        this.addClientCall({ instance, call, type, httpLibrary, unit, firstArgument });
       }
     }
 
@@ -1460,15 +1401,7 @@ class InterfaceFinder {
       callable.calls.some((call) => RUST_HTTP_CLIENT_CALL.test(call.receiver ?? ''));
 
     for (const call of callable.calls) {
-      this.collectRustCall({
-        call,
-        web,
-        unit,
-        file,
-        scopeOf,
-        callable,
-        usesReqwest,
-      });
+      this.collectRustCall({ call, web, unit, file, scopeOf, callable, usesReqwest });
     }
   }
 
@@ -1510,15 +1443,7 @@ class InterfaceFinder {
       }
     }
 
-    this.collectRustClients({
-      usesReqwest,
-      call,
-      firstArgument,
-      receiver,
-      unit,
-      secondArgument,
-      file,
-    });
+    this.collectRustClients({ usesReqwest, call, firstArgument, receiver, unit, secondArgument, file });
   }
 
   private findHttpInstance(
@@ -1617,25 +1542,7 @@ class InterfaceFinder {
 
   private collectTsMessages({ file, call, firstArgument, unit, type }: CollectTsMessagesInput): void {
     // --- Messagerie
-    const kafka = this.imports(file, KAFKA_PACKAGE) || KAFKA_CLIENT_NAME.test(call.receiver ?? '');
-
-    if (call.name === 'send' && kafka && firstArgument?.properties?.topic)
-      this.addMessage(
-        unit,
-        call.line,
-        'publish',
-        'kafka',
-        this.evaluate(firstArgument.properties.topic, unit),
-      );
-    if (call.name === 'sendBatch' && firstArgument?.properties?.topicMessages)
-      for (const it of firstArgument.properties.topicMessages.items ?? [])
-        if (it.properties?.topic)
-          this.addMessage(unit, call.line, 'publish', 'kafka', this.evaluate(it.properties.topic, unit));
-    if (call.name === 'subscribe' && kafka && firstArgument?.properties)
-      [
-        ...this.many(firstArgument.properties.topic, unit),
-        ...this.many(firstArgument.properties.topics, unit),
-      ].forEach((resolved) => this.addMessage(unit, call.line, 'subscribe', 'kafka', resolved));
+    this.collectTsKafka(file, call, firstArgument, unit);
     const field = type?.fields.find((field) => field.name === lastId(call.receiver));
 
     if (
@@ -1651,6 +1558,38 @@ class InterfaceFinder {
         this.nestTransport(file),
         this.evaluate(firstArgument, unit),
       );
+    this.collectTsBrokers(file, call, firstArgument, unit);
+    if (call.isNew && this.imports(file, BULL_PACKAGE) && BULL_CLASS.test(call.name) && firstArgument?.string)
+      this.addMessage(
+        unit,
+        call.line,
+        call.name === 'Queue' ? 'publish' : 'subscribe',
+        'bullmq',
+        this.evaluate(firstArgument, unit),
+      );
+    this.collectAwsMessages(call, firstArgument, unit);
+  }
+
+  private collectAwsMessages(call: Call, firstArgument: Argument, unit: Site): void {
+    if (call.isNew && SQS_COMMAND.test(call.name) && firstArgument?.properties?.QueueUrl)
+      this.addMessage(
+        unit,
+        call.line,
+        call.name[0] === 'S' ? 'publish' : 'subscribe',
+        'sqs',
+        this.evaluate(firstArgument.properties.QueueUrl, unit),
+      );
+    if (call.isNew && call.name === 'PublishCommand' && firstArgument?.properties?.TopicArn)
+      this.addMessage(
+        unit,
+        call.line,
+        'publish',
+        'sns',
+        this.evaluate(firstArgument.properties.TopicArn, unit),
+      );
+  }
+
+  private collectTsBrokers(file: FileFacts, call: Call, firstArgument: Argument, unit: Site): void {
     if (this.imports(file, AMQP_PACKAGE)) this.amqp(unit, call);
     if (this.imports(file, NATS_PACKAGE) && NATS_METHOD.test(call.name) && firstArgument?.string)
       this.addMessage(
@@ -1676,48 +1615,62 @@ class InterfaceFinder {
         'mqtt',
         this.evaluate(firstArgument, unit),
       );
-    if (call.isNew && this.imports(file, BULL_PACKAGE) && BULL_CLASS.test(call.name) && firstArgument?.string)
-      this.addMessage(
-        unit,
-        call.line,
-        call.name === 'Queue' ? 'publish' : 'subscribe',
-        'bullmq',
-        this.evaluate(firstArgument, unit),
-      );
-    if (call.isNew && SQS_COMMAND.test(call.name) && firstArgument?.properties?.QueueUrl)
-      this.addMessage(
-        unit,
-        call.line,
-        call.name[0] === 'S' ? 'publish' : 'subscribe',
-        'sqs',
-        this.evaluate(firstArgument.properties.QueueUrl, unit),
-      );
-    if (call.isNew && call.name === 'PublishCommand' && firstArgument?.properties?.TopicArn)
+  }
+
+  private collectTsKafka(file: FileFacts, call: Call, firstArgument: Argument, unit: Site): void {
+    const kafka = this.imports(file, KAFKA_PACKAGE) || KAFKA_CLIENT_NAME.test(call.receiver ?? '');
+
+    if (call.name === 'send' && kafka && firstArgument?.properties?.topic)
       this.addMessage(
         unit,
         call.line,
         'publish',
-        'sns',
-        this.evaluate(firstArgument.properties.TopicArn, unit),
+        'kafka',
+        this.evaluate(firstArgument.properties.topic, unit),
       );
+    if (call.name === 'sendBatch' && firstArgument?.properties?.topicMessages)
+      for (const it of firstArgument.properties.topicMessages.items ?? [])
+        if (it.properties?.topic)
+          this.addMessage(unit, call.line, 'publish', 'kafka', this.evaluate(it.properties.topic, unit));
+    if (call.name === 'subscribe' && kafka && firstArgument?.properties)
+      [
+        ...this.many(firstArgument.properties.topic, unit),
+        ...this.many(firstArgument.properties.topics, unit),
+      ].forEach((resolved) => this.addMessage(unit, call.line, 'subscribe', 'kafka', resolved));
   }
 
-  private collectJavaMessages({
-    type,
-    receiver,
-    callable,
-    call,
-    firstArgument,
-    unit,
-    file,
-    stream,
-    secondArgument,
-  }: CollectJavaMessagesInput): void {
+  private collectJavaMessages(input: CollectJavaMessagesInput): void {
+    const { type, receiver, callable, call, firstArgument, unit, secondArgument } = input;
+
     const receiverType =
       type?.fields.find((field) => field.name === lastId(receiver))?.type ??
       callable.parameters.find((parameter) => parameter.name === lastId(receiver))?.type ??
       '';
 
+    this.collectJavaKafka(input, receiverType);
+
+    if (
+      TEMPLATE_SEND_METHOD.test(call.name) &&
+      RABBIT_TYPE.test(receiverType || receiver) &&
+      firstArgument?.string
+    ) {
+      if (call.argumentList.length >= EXCHANGE_KEY_AND_MESSAGE)
+        this.addMessage(unit, call.line, 'publish', 'rabbitmq', this.evaluate(secondArgument, unit), {
+          exchange: this.evaluate(firstArgument, unit).value,
+        });
+      else this.addMessage(unit, call.line, 'publish', 'rabbitmq', this.evaluate(firstArgument, unit));
+    }
+
+    if (call.name === 'convertAndSend' && JMS_TYPE.test(receiverType || receiver))
+      this.addMessage(unit, call.line, 'publish', 'jms', this.evaluate(firstArgument, unit));
+    if (SEND_PREFIX.test(call.name) && SQS_TEMPLATE_TYPE.test(receiverType) && firstArgument?.string)
+      this.addMessage(unit, call.line, 'publish', 'sqs', this.evaluate(firstArgument, unit));
+  }
+
+  private collectJavaKafka(
+    { receiver, call, firstArgument, unit, file, stream }: CollectJavaMessagesInput,
+    receiverType: string,
+  ): void {
     if (
       call.name === 'send' &&
       KAFKA_TEMPLATE_TYPE.test(receiverType || receiver.replace(LEADING_K, 'K')) &&
@@ -1745,53 +1698,14 @@ class InterfaceFinder {
       this.addMessage(unit, call.line, 'subscribe', 'kafka', this.evaluate(firstArgument, unit));
     if (stream && call.name === 'to' && firstArgument?.string)
       this.addMessage(unit, call.line, 'publish', 'kafka', this.evaluate(firstArgument, unit));
-
-    if (
-      TEMPLATE_SEND_METHOD.test(call.name) &&
-      RABBIT_TYPE.test(receiverType || receiver) &&
-      firstArgument?.string
-    ) {
-      if (call.argumentList.length >= EXCHANGE_KEY_AND_MESSAGE)
-        this.addMessage(unit, call.line, 'publish', 'rabbitmq', this.evaluate(secondArgument, unit), {
-          exchange: this.evaluate(firstArgument, unit).value,
-        });
-      else this.addMessage(unit, call.line, 'publish', 'rabbitmq', this.evaluate(firstArgument, unit));
-    }
-
-    if (call.name === 'convertAndSend' && JMS_TYPE.test(receiverType || receiver))
-      this.addMessage(unit, call.line, 'publish', 'jms', this.evaluate(firstArgument, unit));
-    if (SEND_PREFIX.test(call.name) && SQS_TEMPLATE_TYPE.test(receiverType) && firstArgument?.string)
-      this.addMessage(unit, call.line, 'publish', 'sqs', this.evaluate(firstArgument, unit));
   }
 
-  private addJavaClient({
-    REST,
-    call,
-    firstArgument,
-    unit,
-    secondArgument,
-    receiver,
-    baseCall,
-    file,
-    callable,
-  }: AddJavaClientInput): void {
-    if (REST[call.name] && firstArgument)
-      this.client(unit, call.line, 'RestTemplate', REST[call.name], this.evaluate(firstArgument, unit));
-    else if (call.name === 'exchange' && secondArgument && HTTP_METHOD_CONSTANT.test(secondArgument.text))
-      this.client(
-        unit,
-        call.line,
-        'RestTemplate',
-        secondArgument.text.split('.').pop()!,
-        this.evaluate(firstArgument, unit),
-      );
-    else if (
-      REST_TEMPLATE_VOID_METHOD.test(call.name) &&
-      REST_CLIENT_NAME.test(receiver) &&
-      firstArgument?.string
-    )
-      this.client(unit, call.line, 'RestTemplate', call.name, this.evaluate(firstArgument, unit));
-    else if (call.name === 'uri' && firstArgument?.string && WEB_CLIENT_CHAIN.test(receiver)) {
+  private addJavaClient(input: AddJavaClientInput): void {
+    const { call, firstArgument, unit, receiver, baseCall, file, callable } = input;
+
+    if (this.addRestTemplateCall(input)) return;
+
+    if (call.name === 'uri' && firstArgument?.string && WEB_CLIENT_CHAIN.test(receiver)) {
       const value = WEB_CLIENT_METHOD.exec(receiver)?.[1] ?? WEB_CLIENT_METHOD_CONSTANT.exec(receiver)![1];
 
       this.client(unit, call.line, 'WebClient', value, this.evaluate(firstArgument, unit), baseCall);
@@ -1819,6 +1733,36 @@ class InterfaceFinder {
 
       this.client(unit, call.line, 'OkHttp', foundCall?.name ?? 'GET', this.evaluate(firstArgument, unit));
     }
+  }
+
+  /** Appel par `RestTemplate` ; vrai si c'en était un. */
+  private addRestTemplateCall({
+    REST,
+    call,
+    firstArgument,
+    unit,
+    secondArgument,
+    receiver,
+  }: AddJavaClientInput): boolean {
+    if (REST[call.name] && firstArgument)
+      this.client(unit, call.line, 'RestTemplate', REST[call.name], this.evaluate(firstArgument, unit));
+    else if (call.name === 'exchange' && secondArgument && HTTP_METHOD_CONSTANT.test(secondArgument.text))
+      this.client(
+        unit,
+        call.line,
+        'RestTemplate',
+        secondArgument.text.split('.').pop()!,
+        this.evaluate(firstArgument, unit),
+      );
+    else if (
+      REST_TEMPLATE_VOID_METHOD.test(call.name) &&
+      REST_CLIENT_NAME.test(receiver) &&
+      firstArgument?.string
+    )
+      this.client(unit, call.line, 'RestTemplate', call.name, this.evaluate(firstArgument, unit));
+    else return false;
+
+    return true;
   }
 
   private addAxumRoutes({
@@ -1902,16 +1846,7 @@ class InterfaceFinder {
       const imported = file.imports.find((imported) => imported.local === name);
       const otherFile = imported && this.index.resolveTsImport(imported.source, file.path)?.file;
 
-      const names = imported
-        ? [
-            imported.name === '*' ? lastId(argument.text) : imported.name,
-            ...(imported.name === 'default' && otherFile
-              ? otherFile.reexports
-                  .filter((imported) => imported.local === 'default')
-                  .map((imported) => imported.name)
-              : []),
-          ]
-        : [name];
+      const names = imported ? routerNames(imported, argument, otherFile) : [name];
 
       if (otherFile || !imported)
         this.mounts.push({
@@ -1941,16 +1876,7 @@ class InterfaceFinder {
 
     const local = callable.locals[argument.text];
 
-    const files = new Set([
-      file.path,
-      ...this.index.files
-        .filter(
-          (otherFile) =>
-            otherFile.project === file.project &&
-            otherFile.functions.some((callable) => names.includes(callable.name)),
-        )
-        .map((file) => file.path),
-    ]);
+    const files = this.mountedFiles(file, names);
 
     for (const otherFile of files) {
       // `orders::router()` : le segment de module départage les fonctions homonymes.
@@ -1975,6 +1901,19 @@ class InterfaceFinder {
         },
       });
     }
+  }
+
+  private mountedFiles(file: FileFacts, names: string[]) {
+    return new Set([
+      file.path,
+      ...this.index.files
+        .filter(
+          (otherFile) =>
+            otherFile.project === file.project &&
+            otherFile.functions.some((callable) => names.includes(callable.name)),
+        )
+        .map((file) => file.path),
+    ]);
   }
 
   private collectRustClients({
@@ -2013,6 +1952,10 @@ class InterfaceFinder {
       );
     if (call.name === 'to' && RDKAFKA_RECORD.test(receiver))
       this.addMessage(unit, call.line, 'publish', 'kafka', this.evaluate(firstArgument, unit));
+    this.collectRustMessages(call, file, firstArgument, unit);
+  }
+
+  private collectRustMessages(call: Call, file: FileFacts, firstArgument: Argument, unit: Site) {
     if (call.name === 'subscribe' && this.imports(file, RDKAFKA_CRATE) && firstArgument)
       this.many(firstArgument, unit).forEach((resolved) =>
         this.addMessage(unit, call.line, 'subscribe', 'kafka', resolved),
@@ -2079,22 +2022,7 @@ class InterfaceFinder {
 
   private collectGrpc(): void {
     if (this.protoServices.size) {
-      const rpc = (site: Site, line: number, role: 'server' | 'client', tech: string, name: string) => {
-        const proto = this.protoServices.get(name);
-
-        if (proto)
-          this.add(site, line, {
-            kind: 'grpc',
-            role,
-            tech,
-            label: proto.packageName ? `${proto.packageName}.${name}` : name,
-            shape: role === 'server' ? proto.rpcs : {},
-          });
-      };
-
-      for (const type of this.index.types) {
-        this.collectGrpcType(type, rpc);
-      }
+      const rpc = this.collectGrpcTypes();
 
       for (const unit of this.index.units())
         for (const call of unit.callable.calls) {
@@ -2126,6 +2054,27 @@ class InterfaceFinder {
     }
   }
 
+  private collectGrpcTypes() {
+    const rpc = (site: Site, line: number, role: 'server' | 'client', tech: string, name: string) => {
+      const proto = this.protoServices.get(name);
+
+      if (proto)
+        this.add(site, line, {
+          kind: 'grpc',
+          role,
+          tech,
+          label: proto.packageName ? `${proto.packageName}.${name}` : name,
+          shape: role === 'server' ? proto.rpcs : {},
+        });
+    };
+
+    for (const type of this.index.types) {
+      this.collectGrpcType(type, rpc);
+    }
+
+    return rpc;
+  }
+
   private collectGrpcType(
     type: TypeDeclaration,
     rpc: (site: Site, line: number, role: 'server' | 'client', tech: string, name: string) => void,
@@ -2133,21 +2082,7 @@ class InterfaceFinder {
     const file = this.index.byPath.get(type.file)!;
     const site: Site = { file, callable: file.top, type };
 
-    for (const parentName of type.extends) {
-      const name = GRPC_BASE_CLASS.exec(head(parentName))?.[1];
-
-      if (name)
-        this.add(site, type.line, {
-          kind: 'grpc',
-          role: 'server',
-          tech: 'grpc-java',
-          handler: type.name,
-          label: this.protoServices.get(name)?.packageName
-            ? `${this.protoServices.get(name)!.packageName}.${name}`
-            : name,
-          shape: this.protoServices.get(name)?.rpcs ?? {},
-        });
-    }
+    this.addJavaGrpcServers(type, site);
 
     if (type.lang === 'rust')
       for (const contractName of type.implements)
@@ -2172,6 +2107,24 @@ class InterfaceFinder {
             'NestJS gRPC',
             this.evaluate(annotation.argumentList[0], site).value,
           );
+  }
+
+  private addJavaGrpcServers(type: TypeDeclaration, site: Site) {
+    for (const parentName of type.extends) {
+      const name = GRPC_BASE_CLASS.exec(head(parentName))?.[1];
+
+      if (name)
+        this.add(site, type.line, {
+          kind: 'grpc',
+          role: 'server',
+          tech: 'grpc-java',
+          handler: type.name,
+          label: this.protoServices.get(name)?.packageName
+            ? `${this.protoServices.get(name)!.packageName}.${name}`
+            : name,
+          shape: this.protoServices.get(name)?.rpcs ?? {},
+        });
+    }
   }
 
   /** Un client HTTP maison (`get(path) { return this.http.get(join(base, path)) }`) : la requête est chez ses appelants. */
@@ -2563,6 +2516,39 @@ const tokens = (text: string) =>
     .split(NON_ALPHANUMERIC)
     .filter((part) => part && !NOISE.test(part))
     .map((part) => part.replace(PLURAL_S, ''));
+
+function scopeReader(callable: Callable, file: FileFacts) {
+  return (call: Call): Scope => {
+    const root = LEADING_IDENTIFIER.exec(call.receiver ?? '')?.[0];
+
+    const holder = Object.entries(callable.locals).find(
+      ([, local]) => call.start >= local.start && call.end <= local.end,
+    )?.[0];
+
+    return {
+      file: file.path,
+      start: call.start,
+      variables: [
+        lastId(call.receiver),
+        root,
+        holder,
+        callable.name,
+        callable.name === '<module>' ? '' : 'default',
+      ].filter(Boolean) as string[],
+    };
+  };
+}
+
+function routerNames(imported: Import, argument: Argument, otherFile: FileFacts | undefined) {
+  return [
+    imported.name === '*' ? lastId(argument.text) : imported.name,
+    ...(imported.name === 'default' && otherFile
+      ? otherFile.reexports
+          .filter((imported) => imported.local === 'default')
+          .map((imported) => imported.name)
+      : []),
+  ];
+}
 
 export function projectFromHints(projects: Project[], hints: string[], host?: string): Project | undefined {
   const names = projects.map((project) => ({

@@ -335,6 +335,38 @@ class Reviewer {
   private compareTypes(): void {
     const gone = this.base.types.filter((type) => !this.headTypes.has(type.id));
 
+    const moved = this.compareNewTypes(gone);
+
+    for (const type of gone)
+      if (!moved.has(type))
+        this.types.push({
+          type,
+          status: 'supprimé',
+          details: [],
+          dependents: this.usedBy(this.base, type),
+        });
+
+    for (const type of this.head.types) {
+      const foundType = this.baseTypes.get(type.id);
+      const details = foundType ? typeDetails(foundType, type) : [];
+
+      if (details.length)
+        this.types.push({
+          type,
+          old: foundType,
+          status: 'modifié',
+          details,
+          dependents: this.usedBy(this.head, type),
+        });
+    }
+
+    this.types.sort(
+      (first, second) =>
+        second.dependents - first.dependents || first.type.name.localeCompare(second.type.name),
+    );
+  }
+
+  private compareNewTypes(gone: TypeDeclaration[]) {
     const fresh = this.head.types.filter((type) => !this.baseTypes.has(type.id));
 
     const moved = new Set<TypeDeclaration>();
@@ -371,33 +403,7 @@ class Reviewer {
         });
     }
 
-    for (const type of gone)
-      if (!moved.has(type))
-        this.types.push({
-          type,
-          status: 'supprimé',
-          details: [],
-          dependents: this.usedBy(this.base, type),
-        });
-
-    for (const type of this.head.types) {
-      const foundType = this.baseTypes.get(type.id);
-      const details = foundType ? typeDetails(foundType, type) : [];
-
-      if (details.length)
-        this.types.push({
-          type,
-          old: foundType,
-          status: 'modifié',
-          details,
-          dependents: this.usedBy(this.head, type),
-        });
-    }
-
-    this.types.sort(
-      (first, second) =>
-        second.dependents - first.dependents || first.type.name.localeCompare(second.type.name),
-    );
+    return moved;
   }
 
   private compareInterfaces(): void {
@@ -724,23 +730,27 @@ class Reviewer {
         recommendation: 'Réutiliser le type existant, ou renommer si les concepts diffèrent.',
         decision: {
           question: `Un seul ${type.name} ou deux ?`,
-          options: [
-            this.option(
-              'Réutiliser l’existant',
-              ['Une seule définition à faire évoluer'],
-              ['Dépendance vers son module'],
-            ),
-            this.option(
-              'Garder deux types distincts',
-              ['Contextes indépendants'],
-              ['Conversions, et confusion si le nom reste identique'],
-            ),
-          ],
+          options: this.duplicateOptions(),
         },
       });
     else {
       this.reportCopy(type);
     }
+  }
+
+  private duplicateOptions(): DecisionOption[] {
+    return [
+      this.option(
+        'Réutiliser l’existant',
+        ['Une seule définition à faire évoluer'],
+        ['Dépendance vers son module'],
+      ),
+      this.option(
+        'Garder deux types distincts',
+        ['Contextes indépendants'],
+        ['Conversions, et confusion si le nom reste identique'],
+      ),
+    ];
   }
 
   private reportOrphan(type: TypeDeclaration): void {
@@ -945,16 +955,7 @@ class Reviewer {
         ? mates.filter((type) => type.name.endsWith(suffix) && type.name !== suffix)
         : [];
 
-    const home = (group: TypeDeclaration[], min: number) => {
-      const counts = new Map<string, number>();
-
-      group.forEach((type) => counts.set(type.module, (counts.get(type.module) ?? 0) + 1));
-      const [moduleName, count] = [...counts].sort((first, second) => second[1] - first[1])[0] ?? [];
-
-      return moduleName && count! >= min && count! / group.length >= HABIT_SHARE && moduleName !== type.module
-        ? moduleName
-        : undefined;
-    };
+    const home = habitReader(type);
 
     const target = home(siblings, 1) ?? home(family, MIN_FAMILY);
 
@@ -1099,4 +1100,17 @@ class Reviewer {
   private rankOf(severity: Severity): number {
     return this.findings.filter((finding) => finding.severity === severity).length;
   }
+}
+
+function habitReader(type: TypeDeclaration) {
+  return (group: TypeDeclaration[], min: number) => {
+    const counts = new Map<string, number>();
+
+    group.forEach((type) => counts.set(type.module, (counts.get(type.module) ?? 0) + 1));
+    const [moduleName, count] = [...counts].sort((first, second) => second[1] - first[1])[0] ?? [];
+
+    return moduleName && count! >= min && count! / group.length >= HABIT_SHARE && moduleName !== type.module
+      ? moduleName
+      : undefined;
+  };
 }

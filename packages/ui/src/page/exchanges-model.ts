@@ -5,6 +5,8 @@ const REPLACED_BY = 'remplacée par ';
 
 const EXCHANGE_RULE = /^(INTERFACE|CANAL|CONTRAT|APPEL)/;
 
+type InterfaceChange = NonNullable<typeof REVIEW>['interfaces'][number];
+
 interface Site {
   project: string;
   handler?: string;
@@ -150,42 +152,46 @@ class ExchangeBook {
       )
         continue;
 
-      const calls = VIEW.interfaces.filter(
-        (point) => point.label === interfaceChange.label && point.role !== interfaceChange.role,
-      );
-
-      calls.forEach((point) => this.taken.add(point));
-
-      const after = interfaceChange.details
-        .find((detail) => detail.startsWith(REPLACED_BY))
-        ?.slice(REPLACED_BY.length);
-
-      this.out.push({
-        key: `r|${interfaceChange.label}|${interfaceChange.projectId}`,
-        name: interfaceChange.channel ?? interfaceChange.label,
-        kind: interfaceChange.kind,
-        from: [interfaceChange.projectId],
-        to: calls.length
-          ? unique(calls.map((point) => point.project))
-          : VIEW.projects
-              .filter((project) => interfaceChange.consumers.includes(project.name))
-              .map((project) => project.id),
-        state: interfaceChange.breaking ? 'Rupture' : 'Retirée',
-        bad: interfaceChange.breaking,
-        cut: true,
-        before: interfaceChange.label,
-        after: after ?? 'retirée',
-        text: interfaceChange.breaking
-          ? after
-            ? 'L’adresse a changé. Les appelants utilisent encore l’ancienne.'
-            : 'Elle a disparu, et quelqu’un l’utilise encore.'
-          : 'La branche la retire, personne ne l’utilisait ici.',
-        notes: interfaceChange.details.filter((detail) => !detail.startsWith('remplacée')),
-        sites: [source(interfaceChange), ...calls.map(source)],
-        shape: shaped(calls),
-        expected: true,
-      });
+      this.addRemovedPoint(interfaceChange);
     }
+  }
+
+  private addRemovedPoint(interfaceChange: InterfaceChange) {
+    const calls = VIEW.interfaces.filter(
+      (point) => point.label === interfaceChange.label && point.role !== interfaceChange.role,
+    );
+
+    calls.forEach((point) => this.taken.add(point));
+
+    const after = interfaceChange.details
+      .find((detail) => detail.startsWith(REPLACED_BY))
+      ?.slice(REPLACED_BY.length);
+
+    this.out.push({
+      key: `r|${interfaceChange.label}|${interfaceChange.projectId}`,
+      name: interfaceChange.channel ?? interfaceChange.label,
+      kind: interfaceChange.kind,
+      from: [interfaceChange.projectId],
+      to: calls.length
+        ? unique(calls.map((point) => point.project))
+        : VIEW.projects
+            .filter((project) => interfaceChange.consumers.includes(project.name))
+            .map((project) => project.id),
+      state: interfaceChange.breaking ? 'Rupture' : 'Retirée',
+      bad: interfaceChange.breaking,
+      cut: true,
+      before: interfaceChange.label,
+      after: after ?? 'retirée',
+      text: interfaceChange.breaking
+        ? after
+          ? 'L’adresse a changé. Les appelants utilisent encore l’ancienne.'
+          : 'Elle a disparu, et quelqu’un l’utilise encore.'
+        : 'La branche la retire, personne ne l’utilisait ici.',
+      notes: interfaceChange.details.filter((detail) => !detail.startsWith('remplacée')),
+      sites: [source(interfaceChange), ...calls.map(source)],
+      shape: shaped(calls),
+      expected: true,
+    });
   }
 
   private addMessages(): void {

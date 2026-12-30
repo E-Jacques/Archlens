@@ -42,6 +42,15 @@ export function systems(projects: Project[]): System[] {
 
   for (const project of projects) if (project.files) put(groups, top(project), project.id);
 
+  const out: { id: string; modules: string[] }[] = splitGroups(put, groups);
+
+  return withNames(by, out);
+}
+
+function splitGroups(
+  put: (groups: Map<string, string[]>, key: string, value: string) => void,
+  groups: Map<string, string[]>,
+) {
   const out: { id: string; modules: string[] }[] = [];
 
   const split = (id: string, modules: string[]) => {
@@ -72,7 +81,7 @@ export function systems(projects: Project[]): System[] {
   for (const [id, modules] of [...groups].sort((first, second) => first[0].localeCompare(second[0])))
     split(id, modules);
 
-  return withNames(by, out);
+  return out;
 }
 
 function withNames(by: Map<string, Project>, out: { id: string; modules: string[] }[]): System[] {

@@ -1,7 +1,5 @@
 // Fiches : module, système, classe, élément touché, lien.
 import type { VNode } from 'preact';
-import type { Confidence, PatternRole, LayerViolation, TypeKind } from '@archlens/core/model.ts';
-import type { PatternCard } from '@archlens/core/patterns/catalog.ts';
 import type { Part as TouchPart, TouchedLink } from '@archlens/core/review/delta.ts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Icon, type IconName } from '../lib/icons.tsx';
@@ -739,17 +737,7 @@ function SystemSheet({ system: otherSystem }: { system: NonNullable<ReturnType<t
       <Part title="Ses modules">
         <div class="liens">
           {otherSystem.modules.map((moduleId) => {
-            const status = statusOf(moduleId);
-
-            return (
-              <button key={moduleId} class="lien" onClick={() => showProject(moduleId)}>
-                <b>{projectName(moduleId)}</b>
-                <span class="soft">
-                  {projects.get(moduleId)!.description ?? counted(typesOf(moduleId).length, 'classe')}
-                </span>
-                {status ? <Statistic of={status} /> : null}
-              </button>
-            );
+            return moduleLink(moduleId);
           })}
         </div>
       </Part>
@@ -761,6 +749,20 @@ function SystemSheet({ system: otherSystem }: { system: NonNullable<ReturnType<t
       </Part>
       <Files ids={otherSystem.modules} />
     </>
+  );
+}
+
+function moduleLink(moduleId: string) {
+  const status = statusOf(moduleId);
+
+  return (
+    <button key={moduleId} class="lien" onClick={() => showProject(moduleId)}>
+      <b>{projectName(moduleId)}</b>
+      <span class="soft">
+        {projects.get(moduleId)!.description ?? counted(typesOf(moduleId).length, 'classe')}
+      </span>
+      {status ? <Statistic of={status} /> : null}
+    </button>
   );
 }
 

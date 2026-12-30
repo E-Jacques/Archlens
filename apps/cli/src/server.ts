@@ -1,4 +1,3 @@
-import type { Target } from '@archlens/core/analysis/resolver.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -17,9 +16,6 @@ import {
   gitHubHeaders,
   toJob,
   Trouble,
-  type Loaded,
-  type Repo,
-  type Pull,
   type GitHub,
 } from '@archlens/github/client.ts';
 import { publish } from '@archlens/github/remarks.ts';
@@ -259,15 +255,7 @@ class LocalServer {
     } else {
       say({ step: 2 });
 
-      const inspection =
-        request.kind === 'depot'
-          ? await inspectLocal(this.root, { ...options, ref: request.ref })
-          : await compareLocal(this.root, {
-              ...options,
-              base: request.base,
-              head: request.head,
-              label: request.head ? undefined : situation(this.root).branch,
-            });
+      const inspection = await this.inspectRequest(request, options);
 
       view = inspection.view;
     }
@@ -275,6 +263,25 @@ class LocalServer {
     this.remember(id, { request, stamp, view });
 
     return id;
+  }
+
+  private async inspectRequest(
+    request: { kind: 'depot'; ref?: string } | { kind: 'branche'; base: string; head?: string },
+    options: {
+      exclude: string[] | undefined;
+      includeTests: boolean | undefined;
+      lenient: boolean;
+      onProgress: (detail: string) => void;
+    },
+  ) {
+    return request.kind === 'depot'
+      ? await inspectLocal(this.root, { ...options, ref: request.ref })
+      : await compareLocal(this.root, {
+          ...options,
+          base: request.base,
+          head: request.head,
+          label: request.head ? undefined : situation(this.root).branch,
+        });
   }
 
   private send(

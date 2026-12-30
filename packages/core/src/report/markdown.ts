@@ -279,6 +279,14 @@ export function reviewMarkdown(review: Review): string {
   pushDecisions(review, out);
   pushReading(read, out, skim);
   pushTypes(review, out, snapshot);
+  pushClosing(review, out);
+  if (snapshot.warnings.length)
+    out.push('## Limites de l’analyse', '', ...snapshot.warnings.map((warning) => `- ${warning}`), '');
+
+  return out.join('\n');
+}
+
+function pushClosing(review: Review, out: string[]) {
   if (review.resolved.length)
     out.push('## Réglé par ce changement', '', ...review.resolved.map((finding) => `- ${finding.title}`), '');
   if (review.preexisting)
@@ -286,10 +294,6 @@ export function reviewMarkdown(review: Review): string {
       `<sub>${plural(review.preexisting, 'constat')} déjà présent${review.preexisting > 1 ? 's' : ''} avant ce changement, non repris ici : \`archlens analyze\`.</sub>`,
       '',
     );
-  if (snapshot.warnings.length)
-    out.push('## Limites de l’analyse', '', ...snapshot.warnings.map((warning) => `- ${warning}`), '');
-
-  return out.join('\n');
 }
 
 function listFacts(review: Review, name: (id: string) => string): string[] {
@@ -485,14 +489,7 @@ export function explainMarkdown(snapshot: Snapshot, id: string): string {
     (neighbour) => neighbour.kind === 'extends' || neighbour.kind === 'implements',
   );
 
-  pushUsage({
-    out,
-    type,
-    implementations,
-    constructors,
-    factories,
-    signatureOf,
-  });
+  pushUsage({ out, type, implementations, constructors, factories, signatureOf });
 
   pushRoles(snapshot, id, out);
   pushInterfacesOf(snapshot, type, out);
@@ -562,6 +559,30 @@ function pushNeighbours({
   snapshot,
   type,
 }: PushNeighboursInput): void {
+  pushNeighbourRows(out, incoming, VERBS, outgoing);
+
+  out.push(
+    '## Voisinage',
+    '',
+    ...fence(
+      classDiagram(
+        snapshot,
+        [type, ...new Set([...incoming, ...outgoing].map((neighbour) => neighbour.type))].slice(
+          0,
+          MAX_DIAGRAM_CLASSES,
+        ),
+        { members: DIAGRAM_MEMBERS },
+      ),
+    ),
+  );
+}
+
+function pushNeighbourRows(
+  out: string[],
+  incoming: { type: TypeDeclaration; kind: EdgeKind }[],
+  VERBS: { extends: string; implements: string; creates: string; holds: string; uses: string },
+  outgoing: { type: TypeDeclaration; kind: EdgeKind }[],
+) {
   out.push(
     `## Utilisé par (${incoming.length})`,
     '',
@@ -579,23 +600,6 @@ function pushNeighbours({
         (neighbour) => `- ${VERBS[neighbour.kind]} \`${neighbour.type.name}\` — ${location(neighbour.type)}`,
       ),
     '',
-  );
-
-  out.push(
-    '## Voisinage',
-    '',
-    ...fence(
-      classDiagram(
-        snapshot,
-        [type, ...new Set([...incoming, ...outgoing].map((neighbour) => neighbour.type))].slice(
-          0,
-          MAX_DIAGRAM_CLASSES,
-        ),
-        {
-          members: DIAGRAM_MEMBERS,
-        },
-      ),
-    ),
   );
 }
 

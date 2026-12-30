@@ -323,6 +323,15 @@ class ArchitectureDetector {
       return;
     }
 
+    this.detectCleanLayers(scope, hasUse, inversions, frameworkUse);
+  }
+
+  private detectCleanLayers(
+    scope: Scope,
+    hasUse: boolean,
+    inversions: TypeDeclaration[],
+    frameworkUse: ReportCleanInput['frameworkUse'],
+  ): void {
     const layerOf = this.classify(scope.files, CLEAN);
     const countAtRank = (rank: number) => [...layerOf.values()].filter((layer) => layer.rank === rank).length;
 
@@ -332,14 +341,7 @@ class ArchitectureDetector {
       countAtRank(TECHNICAL_RANK) &&
       (hasUse || countAtRank(2) || inversions.length)
     ) {
-      this.reportClean({
-        scope,
-        layerOf,
-        hasUse,
-        countAtRank,
-        inversions,
-        frameworkUse,
-      });
+      this.reportClean({ scope, layerOf, hasUse, countAtRank, inversions, frameworkUse });
 
       scope.files.forEach((file) => this.styled.add(file.project));
 
@@ -456,14 +458,9 @@ class ArchitectureDetector {
     );
   }
 
-  private reportHexagonal({
-    scope,
-    layerOf,
-    layers,
-    count,
-    inversions,
-    frameworkUse,
-  }: ReportHexagonalInput): void {
+  private reportHexagonal(input: ReportHexagonalInput): void {
+    const { scope, layerOf, layers, count, inversions, frameworkUse } = input;
+
     this.layered(
       'Architecture hexagonale',
       scope,
@@ -479,12 +476,7 @@ class ArchitectureDetector {
           .map((layer) => layer.name.toLowerCase())
           .join(', ')} identifiés par le rangement`,
         ...(inversions.length
-          ? [
-              `ports implémentés à l’extérieur : ${inversions
-                .slice(0, SHOWN.some)
-                .map((type) => `\`${type.name}\``)
-                .join(', ')}`,
-            ]
+          ? [`ports implémentés à l’extérieur : ${quotedNames(inversions, SHOWN.some)}`]
           : []),
       ],
       this.where(layers, layerOf, {
@@ -502,14 +494,9 @@ class ArchitectureDetector {
     );
   }
 
-  private reportClean({
-    scope,
-    layerOf,
-    hasUse,
-    countAtRank,
-    inversions,
-    frameworkUse,
-  }: ReportCleanInput): void {
+  private reportClean(input: ReportCleanInput): void {
+    const { scope, layerOf, hasUse, countAtRank, inversions, frameworkUse } = input;
+
     this.layered(
       'Clean Architecture',
       scope,
@@ -523,14 +510,7 @@ class ArchitectureDetector {
         `cercles identifiés : ${CLEAN.filter((layer) => countAtRank(layer.rank))
           .map((layer) => layer.name.toLowerCase())
           .join(', ')}`,
-        ...(inversions.length
-          ? [
-              `inversion par ${inversions
-                .slice(0, SHOWN.few)
-                .map((type) => `\`${type.name}\``)
-                .join(', ')}`,
-            ]
-          : []),
+        ...(inversions.length ? [`inversion par ${quotedNames(inversions, SHOWN.few)}`] : []),
       ],
       this.where(CLEAN, layerOf, {
         Entités: 'Règle valable pour toute l’entreprise',
@@ -816,19 +796,26 @@ class ArchitectureDetector {
         project.id,
         name,
         START.clear + (types.length > 1 && otherTypes.length > 1 ? CLUE.light : 0),
-        {
-          roles: [
-            ...types.slice(0, SHOWN.many).map((type) => this.role('Écriture', type)),
-            ...otherTypes.slice(0, SHOWN.many).map((type) => this.role('Lecture', type)),
-          ],
-          evidence: [`${types.length} gestionnaire(s) de commande, ${otherTypes.length} de requête`],
-          usage: [
-            'Modifier l’état : une commande et son gestionnaire.',
-            'Lire : une requête, sans effet de bord.',
-          ],
-        },
+        this.cqrsDetails(types, otherTypes),
       );
     this.reportEventSourcing(innerTypes, project, name);
+  }
+
+  private cqrsDetails(
+    types: TypeDeclaration[],
+    otherTypes: TypeDeclaration[],
+  ): Partial<PatternInstance> & Pick<PatternInstance, 'roles' | 'evidence' | 'usage'> {
+    return {
+      roles: [
+        ...types.slice(0, SHOWN.many).map((type) => this.role('Écriture', type)),
+        ...otherTypes.slice(0, SHOWN.many).map((type) => this.role('Lecture', type)),
+      ],
+      evidence: [`${types.length} gestionnaire(s) de commande, ${otherTypes.length} de requête`],
+      usage: [
+        'Modifier l’état : une commande et son gestionnaire.',
+        'Lire : une requête, sans effet de bord.',
+      ],
+    };
   }
 
   private detectRepository(all: TypeDeclaration[], project: Project, name: string): void {
@@ -882,13 +869,7 @@ class ArchitectureDetector {
         evidence: [
           `${repos.length} dépôt(s)${data.length ? `, dont ${data.length} généré(s) par Spring Data` : ''}`,
         ],
-        usage: [
-          `Injecter le dépôt par son interface (${repos
-            .slice(0, SHOWN.few)
-            .map((type) => `\`${type.name}\``)
-            .join(', ')}).`,
-          'Nouvelle requête : une méthode au vocabulaire métier, pas une requête exposée.',
-        ],
+        usage: repositoryUsage(repos),
         usageSites: holders
           .slice(0, SHOWN.dozen)
           .map((type) => ({ file: type.file, line: type.line, what: `${type.name} détient un dépôt` })),
@@ -1173,20 +1154,25 @@ class ArchitectureDetector {
         text,
         project.name,
         START.weak + (named ? CLUE.name : 0) + Math.min(back.length, MAX_FRONTS_COUNTED) * CLUE.light,
-        {
-          roles: [
-            this.projectRole('BFF', text),
-            ...back.map((second) => this.projectRole('Service agrégé', second)),
-          ],
-          evidence: [
-            `expose du HTTP et appelle ${back.length} service(s) ; aucun module interne ne l’appelle`,
-          ],
-          usage: [
-            'Y placer l’agrégation et l’adaptation à l’écran ; laisser les règles métier dans les services.',
-          ],
-        },
+        this.backendForFrontendDetails(text, back),
       );
     }
+  }
+
+  private backendForFrontendDetails(
+    text: string,
+    back: string[],
+  ): Partial<PatternInstance> & Pick<PatternInstance, 'roles' | 'evidence' | 'usage'> {
+    return {
+      roles: [
+        this.projectRole('BFF', text),
+        ...back.map((second) => this.projectRole('Service agrégé', second)),
+      ],
+      evidence: [`expose du HTTP et appelle ${back.length} service(s) ; aucun module interne ne l’appelle`],
+      usage: [
+        'Y placer l’agrégation et l’adaptation à l’écran ; laisser les règles métier dans les services.',
+      ],
+    };
   }
 
   private detectEventDriven(net: ProjectLink[], root: '.'): void {
@@ -1355,6 +1341,14 @@ class ArchitectureDetector {
     return group ? `${this.projectLabel(file.project)} › ${file.module}` : file.module;
   }
 
+  private layerSummary(layer: Layer, files: FileFacts[], scope: Scope) {
+    return {
+      name: layer.name,
+      packages: [...new Set(files.map((file) => this.packageOf(file, scope.group)))],
+      files: files.length,
+    };
+  }
+
   private layered(
     pattern: PatternName,
     scope: Scope,
@@ -1376,14 +1370,7 @@ class ArchitectureDetector {
     const otherViolations = new Map<string, LayerViolation>();
 
     for (const edge of this.edges) {
-      this.recordDependency({
-        layerOf,
-        edge,
-        rules,
-        count,
-        scope,
-        violations: otherViolations,
-      });
+      this.recordDependency({ layerOf, edge, rules, count, scope, violations: otherViolations });
     }
 
     const violations = [...otherViolations.values(), ...(rules.extra ?? [])];
@@ -1402,15 +1389,7 @@ class ArchitectureDetector {
         name: layer.name,
         loc: this.fileLocation(filesOf(layer)[0]),
       })),
-      layers: present.map((layer) => {
-        const files = filesOf(layer);
-
-        return {
-          name: layer.name,
-          packages: [...new Set(files.map((file) => this.packageOf(file, scope.group)))],
-          files: files.length,
-        };
-      }),
+      layers: present.map((layer) => this.layerSummary(layer, filesOf(layer), scope)),
       layerEdges: [...count.values()],
       violations,
     });
@@ -1437,15 +1416,7 @@ class ArchitectureDetector {
 
     if (!bad && !strict) return;
 
-    this.recordViolation({
-      edge,
-      scope,
-      violations,
-      source: layer,
-      target: otherLayer,
-      strict,
-      rules,
-    });
+    this.recordViolation({ edge, scope, violations, source: layer, target: otherLayer, strict, rules });
   }
 
   private recordViolation({
@@ -1546,3 +1517,19 @@ class ArchitectureDetector {
 }
 
 const base = (file: FileFacts) => file.path.split('/').pop()!.replace(EXTENSION, '');
+
+function repositoryUsage(repos: TypeDeclaration[]): string[] {
+  return [
+    `Injecter le dépôt par son interface (${repos
+      .slice(0, SHOWN.few)
+      .map((type) => `\`${type.name}\``)
+      .join(', ')}).`,
+    'Nouvelle requête : une méthode au vocabulaire métier, pas une requête exposée.',
+  ];
+}
+
+const quotedNames = (types: TypeDeclaration[], count: number): string =>
+  types
+    .slice(0, count)
+    .map((type) => `\`${type.name}\``)
+    .join(', ');

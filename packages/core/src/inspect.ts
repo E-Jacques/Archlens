@@ -75,6 +75,14 @@ export async function inspect(
     reference,
   );
 
+  return inspectionOf(otherSnapshot, otherReview, options);
+}
+
+function inspectionOf(
+  otherSnapshot: Snapshot,
+  otherReview: Review,
+  options: InspectOptions,
+): Inspection | PromiseLike<Inspection> {
   return {
     snapshot: otherSnapshot,
     findings: otherReview.findings,

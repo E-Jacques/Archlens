@@ -205,10 +205,14 @@ async function answer(
     return;
   }
 
-  const file = path.resolve(root, message.open.file);
+  await openBeside(root, message.open);
+}
+
+async function openBeside(root: string, place: { file: string; line: number }): Promise<void> {
+  const file = path.resolve(root, place.file);
 
   if (path.relative(root, file).startsWith('..')) return;
-  const at = new vscode.Position(Math.max(0, message.open.line - 1), 0);
+  const at = new vscode.Position(Math.max(0, place.line - 1), 0);
 
   try {
     await vscode.window.showTextDocument(vscode.Uri.file(file), {
@@ -217,9 +221,7 @@ async function answer(
       selection: new vscode.Range(at, at),
     });
   } catch {
-    void vscode.window.showInformationMessage(
-      `archlens : ${message.open.file} n’est pas dans la copie de travail.`,
-    );
+    void vscode.window.showInformationMessage(`archlens : ${place.file} n’est pas dans la copie de travail.`);
   }
 }
 

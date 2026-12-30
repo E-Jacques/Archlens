@@ -1,12 +1,4 @@
 // Modules : l'arborescence, le détail d'un module ou d'un système, et l'architecture de leurs classes.
-import type { PatternCard } from '@archlens/core/patterns/catalog.ts';
-import type {
-  BuildSystem,
-  otherLanguage,
-  Confidence,
-  PatternRole,
-  LayerViolation,
-} from '@archlens/core/model.ts';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { html } from '../lib/dom.ts';
 import { Term } from '../lib/pop.tsx';
@@ -97,6 +89,10 @@ export function Modules({ focus }: { focus?: string }) {
     if (at.key === 'm' ? !projects.has(at.id) : !system(at.id)) at = { key: 'm', id: first };
   }
 
+  return modulesPage(at);
+}
+
+function modulesPage(at: Spot) {
   const { key, id, pack, classId } = at;
 
   return (
@@ -754,13 +750,7 @@ function ClassPanel({ ids, pack, classId, title = 'Ses classes' }: ClassPanelPro
 
   return (
     <section class="pan classes" id="classes">
-      <div class="entre">
-        <h2>
-          {title}
-          <span class="soft">{` ${whole.length}`}</span>
-        </h2>
-        <Segmented options={[...LEVELS]} value={level} onPick={setLevel} label="Niveau de détail" />
-      </div>
+      <ClassPanelHead title={title} count={whole.length} level={level} setLevel={setLevel} />
       <PartChoice names={unambiguous(parts)} many={many} part={part} setPart={setPart} setMax={setMax} />
       <ClassesDrawing
         only={only}
@@ -783,6 +773,25 @@ interface PartChoiceProps {
   part: string;
   setPart: (value: string) => void;
   setMax: (value: number) => void;
+}
+
+interface ClassPanelHeadProps {
+  title: string;
+  count: number;
+  level: number;
+  setLevel: (level: number) => void;
+}
+
+function ClassPanelHead({ title, count, level, setLevel }: ClassPanelHeadProps) {
+  return (
+    <div class="entre">
+      <h2>
+        {title}
+        <span class="soft">{` ${count}`}</span>
+      </h2>
+      <Segmented options={[...LEVELS]} value={level} onPick={setLevel} label="Niveau de détail" />
+    </div>
+  );
 }
 
 function PartChoice({ names, many, part, setPart, setMax }: PartChoiceProps) {

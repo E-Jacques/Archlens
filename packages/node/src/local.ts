@@ -159,9 +159,7 @@ export function resolveReference(root: string, reference: string): string {
   const result = spawnSync(
     'git',
     ['rev-parse', '--verify', '--quiet', '--end-of-options', `${reference}^{commit}`],
-    {
-      cwd: root,
-    },
+    { cwd: root },
   );
 
   if (result.status === 0) return result.stdout.toString().trim();

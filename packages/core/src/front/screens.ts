@@ -1056,19 +1056,7 @@ class ScreenBuilder {
         if (target) this.tracer.reads(this.tracer.fetches(target)).forEach((point) => from.points.add(point));
         again(member.field.initializer ?? '');
         if (this.tracer.state.member(member.field).kind === 'état')
-          for (const otherType of this.tracer.lineage(type))
-            for (const callable of otherType.methods)
-              if (this.tracer.state.fills(callable.body, name))
-                this.tracer
-                  .reads(
-                    this.tracer.fetches({
-                      file: this.tracer.index.homeOf(otherType, callable),
-                      callable,
-                      owner: otherType,
-                      self: type,
-                    }),
-                  )
-                  .forEach((point) => from.points.add(point));
+          this.addFillingReads(type, name, from.points);
 
         return;
       }
@@ -1084,6 +1072,23 @@ class ScreenBuilder {
     digest(name, new Set());
 
     return from;
+  }
+
+  /** Les échanges lus par les méthodes qui remplissent cet état. */
+  private addFillingReads(type: TypeDeclaration, name: string, points: Set<InterfacePoint>): void {
+    for (const otherType of this.tracer.lineage(type))
+      for (const callable of otherType.methods)
+        if (this.tracer.state.fills(callable.body, name))
+          this.tracer
+            .reads(
+              this.tracer.fetches({
+                file: this.tracer.index.homeOf(otherType, callable),
+                callable,
+                owner: otherType,
+                self: type,
+              }),
+            )
+            .forEach((point) => points.add(point));
   }
 
   private follow(

@@ -289,6 +289,14 @@ function typeParts(first: TypeDeclaration, second: TypeDeclaration): TypeParts {
       });
   }
 
+  pushTypeFlags(first, second, out);
+  if (!out.length && !methods.length && !fields.length && !values.length && first.code !== second.code)
+    out.push({ status: 'modifié', text: 'déclaration' });
+
+  return { marks: out, methods, fields, values };
+}
+
+function pushTypeFlags(first: TypeDeclaration, second: TypeDeclaration, out: Part[]) {
   if (first.isAbstract !== second.isAbstract)
     out.push({ status: 'modifié', text: second.isAbstract ? 'devient abstrait' : 'devient concret' });
   if (first.isExported !== second.isExported)
@@ -296,10 +304,6 @@ function typeParts(first: TypeDeclaration, second: TypeDeclaration): TypeParts {
       status: 'modifié',
       text: second.isExported ? 'devient visible hors du fichier' : 'n’est plus exporté',
     });
-  if (!out.length && !methods.length && !fields.length && !values.length && first.code !== second.code)
-    out.push({ status: 'modifié', text: 'déclaration' });
-
-  return { marks: out, methods, fields, values };
 }
 
 function compareFields(first: TypeDeclaration, second: TypeDeclaration, fields: Part[]): void {

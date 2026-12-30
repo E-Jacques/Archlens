@@ -197,12 +197,6 @@ export function Decisions({ focus }: { focus?: string }) {
   const free = draft.q === FREE;
   const { winner, say } = conclude(draft);
 
-  const change = (callable: () => void) => {
-    callable();
-    persist();
-    repaint();
-  };
-
   const add = () => {
     const value = name.trim();
 
@@ -234,6 +228,13 @@ export function Decisions({ focus }: { focus?: string }) {
       <Context draft={draft} change={change} />
     </div>
   );
+}
+
+/** Applique un changement, l'enregistre et redessine. */
+function change(callable: () => void): void {
+  callable();
+  persist();
+  repaint();
 }
 
 function QuestionChoice({ questions, draft }: { questions: string[]; draft: Draft }) {

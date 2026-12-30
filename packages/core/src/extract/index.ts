@@ -1,5 +1,5 @@
-import { Language, Parser } from 'web-tree-sitter';
-import type { FileFacts, otherLanguage } from '../model.ts';
+import { Language as GrammarFile, Parser } from 'web-tree-sitter';
+import type { FileFacts, Language } from '../model.ts';
 import type { SyntaxNode } from './common.ts';
 import { fingerprint } from './fingerprint.ts';
 import { grammars, type Grammar } from './grammars.ts';
@@ -35,7 +35,7 @@ function parserFor(grammar: Grammar): Promise<Parser> {
       await (ready ??= Parser.init(grammars().options));
       const parser = new Parser();
 
-      parser.setLanguage(await Language.load(grammars().wasm(grammar)));
+      parser.setLanguage(await GrammarFile.load(grammars().wasm(grammar)));
 
       return parser;
     })();
@@ -58,7 +58,7 @@ function grammarOf(file: string): Grammar | undefined {
 
 export const isSource = (file: string): boolean => grammarOf(file) !== undefined;
 
-export const languageOf = (file: string): otherLanguage | undefined => {
+export const languageOf = (file: string): Language | undefined => {
   const grammar = grammarOf(file);
 
   return grammar === 'tsx' ? 'typescript' : grammar;

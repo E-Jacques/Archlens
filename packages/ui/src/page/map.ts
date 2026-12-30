@@ -1,11 +1,11 @@
 // Carte du dépôt : un bloc par module, un plateau par système. Même plan au sol pour les deux affichages.
-import { svg } from '../lib/dom.ts';
+import { svg, type SvgChild } from '../lib/dom.ts';
 import { camera, PHONE, type Box, type Pad, type Point, type Camera } from '../lib/nav.ts';
 import { counted, unique } from '../lib/text.ts';
 import { byId, nice, projects, REVIEW, SEVERITIES, VIEW } from './data.ts';
 import { router } from './router.ts';
 
-import { BASELINE, EPSILON } from './ink.ts';
+import { EPSILON } from './ink.ts';
 
 /** Au-delà, les liens ne se tracent qu'à la demande. */
 const MOST_MODULES = 14;
@@ -296,21 +296,24 @@ export const marks = VIEW.findings.flatMap((finding, index): Mark[] => {
 
   if (finding.rule === 'DOUBLON') return pill(`${finding.title.split(' ')[0]} × 2`);
   if (finding.rule === 'CONTRAT-MODIFIE' && moduleIds.length > 1)
-    return networks
-      .filter((network) => moduleIds.includes(network.from) && moduleIds.includes(network.to))
-      .slice(0, 1)
-      .map((network): Mark => ({
-        finding: index,
-        kind: 'net',
-        from: network.from,
-        to: network.to,
-        text: 'contrat modifié',
-      }))
-      .concat(pill('contrat modifié'))
-      .slice(0, 1);
+    return contractMark(moduleIds, index).concat(pill('contrat modifié')).slice(0, 1);
 
   return pill(finding.label);
 });
+
+/** Le lien réseau dont le contrat change, s'il relie deux de ces modules. */
+function contractMark(moduleIds: string[], index: number): Mark[] {
+  return networks
+    .filter((network) => moduleIds.includes(network.from) && moduleIds.includes(network.to))
+    .slice(0, 1)
+    .map((network): Mark => ({
+      finding: index,
+      kind: 'net',
+      from: network.from,
+      to: network.to,
+      text: 'contrat modifié',
+    }));
+}
 
 /** Texte d'un échange : sa route, ses verbes sur une même route, ou leur nombre. */
 function flowText(kind: string, labels: string[]): string {
@@ -1271,23 +1274,27 @@ class RepoMapView {
       [topCorner, rightCorner, low(bottomCorner), leftCorner].forEach((point) => this.grow(...point));
       this.plates.push({ system, bottom: bottomCorner, left: leftCorner, right: rightCorner } as Plate);
     } else {
-      element.append(
-        svg('rect.edge', {
-          x: left,
-          y: top + TRAY.shadow,
-          width: right - left,
-          height: bottom - top,
-          rx: TRAY.radius,
-        }),
-        svg('rect.floor', { x: left, y: top, width: right - left, height: bottom - top, rx: TRAY.radius }),
-      );
-
-      this.grow(left, top);
-      this.grow(right, bottom + TRAY.shadow);
+      this.drawFlatPlate(element, left, top, right, bottom);
       this.plates.push({ system, x: left, y: top, width: right - left } as Plate);
     }
 
     this.add('slabs', element, 'slab', { modules: system.modules });
+  }
+
+  private drawFlatPlate(element: SVGGElement, left: number, top: number, right: number, bottom: number) {
+    element.append(
+      svg('rect.edge', {
+        x: left,
+        y: top + TRAY.shadow,
+        width: right - left,
+        height: bottom - top,
+        rx: TRAY.radius,
+      }),
+      svg('rect.floor', { x: left, y: top, width: right - left, height: bottom - top, rx: TRAY.radius }),
+    );
+
+    this.grow(left, top);
+    this.grow(right, bottom + TRAY.shadow);
   }
 
   private drawBlocks(): void {
@@ -1391,15 +1398,7 @@ class RepoMapView {
         `g.name${loud ? '' : '.whisper'}`,
         {},
         svg('text', { x: at.centerX, y: at.y + this.fontSize, 'font-size': this.fontSize }, project.name),
-        text
-          ? this.written(
-              'text.st',
-              text,
-              at.centerX,
-              at.y + this.fontSize * NAME.statusY,
-              this.fontSize * NAME.statusSize,
-            )
-          : null,
+        this.statusLine(text, at),
       ),
       'mod',
       { modules: [id] },
@@ -1409,6 +1408,21 @@ class RepoMapView {
       this.grow(at.x, at.y);
       this.grow(at.x + width, at.y + height);
     }
+  }
+
+  private statusLine(
+    text: string | undefined,
+    at: Rect & { centerX: number; centerY: number; cost: number },
+  ): SvgChild {
+    return text
+      ? this.written(
+          'text.st',
+          text,
+          at.centerX,
+          at.y + this.fontSize * NAME.statusY,
+          this.fontSize * NAME.statusSize,
+        )
+      : null;
   }
 
   private nameSystems(): void {
@@ -1634,6 +1648,16 @@ class RepoMapView {
       this.isometric(rectangle.x + rectangle.width / 2, rectangle.y + rectangle.height / 2, elevation),
     );
 
+    return this.reserveTower(leftCorner, topCorner, rightCorner, bottomCorner, elevation);
+  }
+
+  private reserveTower(
+    leftCorner: Point,
+    topCorner: Point,
+    rightCorner: Point,
+    bottomCorner: Point,
+    elevation: number,
+  ): Box {
     this.free.block(
       leftCorner[0] + TOWER.airX,
       topCorner[1] + TOWER.airY,

@@ -674,13 +674,23 @@ export class Resolver {
       );
     }
 
-    if (LOWERCASE_PATH.test(call.receiver) && !SELF_WORD.test(call.receiver)) {
-      const target = this.#function(call.name, file, call.receiver);
+    return this.callOnValue(call.receiver, call.name, argumentCount, at, depth);
+  }
+
+  private callOnValue(
+    receiver: string,
+    name: string,
+    argumentCount: number,
+    at: Target,
+    depth: number,
+  ): Target | undefined {
+    if (LOWERCASE_PATH.test(receiver) && !SELF_WORD.test(receiver)) {
+      const target = this.#function(name, at.file, receiver);
 
       if (target) return target;
     }
 
-    const sent = MUTATE_CALL.test(call.name) && THIS_FIELD.exec(call.receiver)?.[1];
+    const sent = MUTATE_CALL.test(name) && THIS_FIELD.exec(receiver)?.[1];
 
     if (sent && at.self) {
       const target = this.method(at.self, `${sent}.mutate`);
@@ -688,9 +698,9 @@ export class Resolver {
       if (target) return target;
     }
 
-    const value = this.value(call.receiver, at, depth + 1);
+    const value = this.value(receiver, at, depth + 1);
 
-    return value && !value.box ? this.method(value.type, call.name, argumentCount) : undefined;
+    return value && !value.box ? this.method(value.type, name, argumentCount) : undefined;
   }
 
   private callOnSelf({ at, call, argumentCount, owner, file }: CallOnSelfInput): Target | undefined {

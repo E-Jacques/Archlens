@@ -1,7 +1,15 @@
 // Commenter : C, puis un clic sur un élément, ou un cadre autour de plusieurs. Les remarques vont dans un fichier pour un agent, ou sur la pull request.
 import type { RefObject } from 'preact';
 import type { Touch } from '@archlens/core/review/delta.ts';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type StateUpdater,
+  type MutableRef,
+  type Dispatch,
+} from 'preact/hooks';
 import { remarksFile, scopeOf, type Remark, type Target } from '@archlens/core/remarks.ts';
 import { copy, save as store, toast } from '../lib/actions.ts';
 import { HOST } from '../lib/host.ts';
@@ -301,25 +309,7 @@ function useAim(at: RefObject<HTMLDivElement>) {
   const [lit, setLit] = useState<Spot[]>([]);
   const [box, setBox] = useState<Box>();
 
-  const move = (event: PointerEvent) => {
-    if (!from.current) {
-      setLit(
-        caught(
-          zoneAt(event.clientX, event.clientY),
-          [event.clientX, event.clientY, POINT_SIZE, POINT_SIZE],
-          true,
-        ),
-      );
-
-      return;
-    }
-
-    const box = boxTo(from.current, event);
-
-    if (small(box)) return;
-    setBox(box);
-    setLit(caught(from.current.zone, box, false));
-  };
+  const move = aimMover(from, setLit, setBox);
 
   const end = (event: PointerEvent) => {
     const origin = from.current;
@@ -354,6 +344,32 @@ function useAim(at: RefObject<HTMLDivElement>) {
   };
 
   return { lit, box, start, move, end, cancel };
+}
+
+function aimMover(
+  from: MutableRef<Origin | undefined>,
+  setLit: Dispatch<StateUpdater<Spot[]>>,
+  setBox: Dispatch<StateUpdater<Box | undefined>>,
+) {
+  return (event: PointerEvent) => {
+    if (!from.current) {
+      setLit(
+        caught(
+          zoneAt(event.clientX, event.clientY),
+          [event.clientX, event.clientY, POINT_SIZE, POINT_SIZE],
+          true,
+        ),
+      );
+
+      return;
+    }
+
+    const box = boxTo(from.current, event);
+
+    if (small(box)) return;
+    setBox(box);
+    setLit(caught(from.current.zone, box, false));
+  };
 }
 
 function Aim() {

@@ -57,25 +57,7 @@ function fold(nodes: ScreenNodeView[], edges: ScreenEdgeView[], uses: UseView[],
     )
       continue;
     const [node] = nodes.splice(own, 1);
-    const newIds = new Map<string, string | undefined>();
-
-    for (let index = edges.length - 1; index >= 0; index--) {
-      const edge = edges[index];
-
-      if (edge.from === oldId) {
-        newIds.set(edge.id, undefined);
-        edges.splice(index, 1);
-        continue;
-      }
-
-      if (edge.to === oldId) {
-        const id = edgeId({ from: edge.from, to: newId });
-
-        newIds.set(edge.id, id);
-        if (edges.some((edge) => edge.id === id)) edges.splice(index, 1);
-        else edges[index] = { ...edge, id, to: newId };
-      }
-    }
+    const newIds = redirectEdges(edges, oldId, newId);
 
     for (const use of uses)
       if (use.edges.some((edge) => newIds.has(edge)))
@@ -86,6 +68,30 @@ function fold(nodes: ScreenNodeView[], edges: ScreenEdgeView[], uses: UseView[],
     if (node.changes) shown.changes = node.changes;
     if (node.status && !shown.status) shown.status = 'modifié';
   }
+}
+
+function redirectEdges(edges: ScreenEdgeView[], oldId: string, newId: string) {
+  const newIds = new Map<string, string | undefined>();
+
+  for (let index = edges.length - 1; index >= 0; index--) {
+    const edge = edges[index];
+
+    if (edge.from === oldId) {
+      newIds.set(edge.id, undefined);
+      edges.splice(index, 1);
+      continue;
+    }
+
+    if (edge.to === oldId) {
+      const id = edgeId({ from: edge.from, to: newId });
+
+      newIds.set(edge.id, id);
+      if (edges.some((edge) => edge.id === id)) edges.splice(index, 1);
+      else edges[index] = { ...edge, id, to: newId };
+    }
+  }
+
+  return newIds;
 }
 
 /** Tous les écrans, comparés à la base quand il y en a une. Les deux versions sont fondues en une. */
@@ -203,6 +209,16 @@ class ScreenComparer {
 
     const nodes = mergeNodes(baseNodes, headNodes, compared);
 
+    return this.mergedScreen(first, second, compared, nodes, screen);
+  }
+
+  private mergedScreen(
+    first: Screen | undefined,
+    second: Screen | undefined,
+    compared: boolean,
+    nodes: ScreenNodeView[],
+    screen: Screen,
+  ) {
     const [headEdges, baseEdges] = [first, second].map(
       (screen) => new Map(screen?.edges.map((edge) => [edgeId(edge), edge]) ?? []),
     );
@@ -216,21 +232,11 @@ class ScreenComparer {
       (screen) => new Map(screen?.uses.map((use) => [use.node, use]) ?? []),
     );
 
-    const uses = this.mergeUses({
-      baseUses,
-      headUses,
-      compared,
-      statuses,
-      edges: edgesById,
-    });
+    const uses = this.mergeUses({ baseUses, headUses, compared, statuses, edges: edgesById });
 
     fold(nodes, edges, uses, [...(first?.nodes ?? []), ...(second?.nodes ?? [])]);
 
-    const opens = [...new Set([...(second?.opens ?? []), ...(first?.opens ?? [])])].map((to) => {
-      const status = compared ? only(!!first?.opens.includes(to), !!second?.opens.includes(to)) : undefined;
-
-      return { to, ...(status ? { status } : {}) };
-    });
+    const opens = mergeOpens(first, second, compared);
 
     const status = compared
       ? (only(!!first, !!second) ??
@@ -354,4 +360,16 @@ function mergeEdges(
   });
 
   return edges;
+}
+
+function mergeOpens(
+  first: Screen | undefined,
+  second: Screen | undefined,
+  compared: boolean,
+): ScreenView['opens'] {
+  return [...new Set([...(second?.opens ?? []), ...(first?.opens ?? [])])].map((to) => {
+    const status = compared ? only(!!first?.opens.includes(to), !!second?.opens.includes(to)) : undefined;
+
+    return { to, ...(status ? { status } : {}) };
+  });
 }

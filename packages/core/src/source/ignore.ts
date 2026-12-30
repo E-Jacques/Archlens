@@ -48,6 +48,10 @@ export function gitignore(files: Map<string, string>): (folder: string) => boole
         }),
     );
 
+  return ignoredBy(rules);
+}
+
+function ignoredBy(rules: { at: string; keep: boolean; test: RegExp }[]): (folder: string) => boolean {
   const hit = (path: string) =>
     rules.reduce((on, rule) => {
       const relative =

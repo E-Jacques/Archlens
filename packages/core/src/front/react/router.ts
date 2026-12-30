@@ -355,16 +355,7 @@ class RouteReader {
       return;
     }
 
-    const load = [
-      this.callableOf(properties.loader, file),
-      ...(far
-        ? ['loader', 'clientLoader'].map((name) => {
-            const callable = this.resolver.exported(far, name);
-
-            return callable?.callable && { file: callable.file, callable: callable.callable };
-          })
-        : []),
-    ].filter((callable): callable is Target => !!callable);
+    const load = this.loadersOf(properties, file, far);
 
     if (properties.children?.items) {
       this.walk(properties.children, file, { ...on, path, before: [...on.before, ...load] }, depth + 1);
@@ -375,6 +366,19 @@ class RouteReader {
     const view = this.viewOf(text, file);
 
     if (view) this.emit(view, { ...on, path }, load);
+  }
+
+  private loadersOf(properties: Record<string, Argument>, file: FileFacts, far: FileFacts | undefined) {
+    return [
+      this.callableOf(properties.loader, file),
+      ...(far
+        ? ['loader', 'clientLoader'].map((name) => {
+            const callable = this.resolver.exported(far, name);
+
+            return callable?.callable && { file: callable.file, callable: callable.callable };
+          })
+        : []),
+    ].filter((callable): callable is Target => !!callable);
   }
 
   // Une route écrite en code connaît son parent.

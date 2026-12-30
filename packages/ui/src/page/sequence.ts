@@ -1,6 +1,6 @@
 // Dessin d'une séquence : ce qui est visible, où, puis le SVG. Une version, ou deux côte à côte.
 import type { Frame, LaneView, SequenceView, Step, StepNode } from '@archlens/core/review/sequences.ts';
-import { svg, html } from '../lib/dom.ts';
+import { svg, html, type SvgChild } from '../lib/dom.ts';
 import { camera, PHONE, type Camera, type Pad } from '../lib/nav.ts';
 import { unique } from '../lib/text.ts';
 import { SIGN, TONE } from './delta.ts';
@@ -213,16 +213,7 @@ class SequenceLayout {
 
     if (call) this.every(call);
 
-    const inside = this.view.lanes.filter(
-      (lane) => lane.project !== undefined && lane.kind !== 'dehors' && lane.kind !== 'acteur',
-    );
-
-    const groups = unique(inside.map((lane) => lane.project!))
-      .map((path) => ({
-        project: path,
-        lanes: inside.filter((lane) => lane.project === path && this.seen.has(lane.id)),
-      }))
-      .filter((group) => group.lanes.length);
+    const groups = this.laneGroups();
 
     const lanes: LaneView[] = [
       ...this.view.lanes.filter((lane) => lane.kind === 'acteur'),
@@ -266,6 +257,19 @@ class SequenceLayout {
       height: this.y + WORLD.bottom,
       empty: !call,
     };
+  }
+
+  private laneGroups() {
+    const inside = this.view.lanes.filter(
+      (lane) => lane.project !== undefined && lane.kind !== 'dehors' && lane.kind !== 'acteur',
+    );
+
+    return unique(inside.map((lane) => lane.project!))
+      .map((path) => ({
+        project: path,
+        lanes: inside.filter((lane) => lane.project === path && this.seen.has(lane.id)),
+      }))
+      .filter((group) => group.lanes.length);
   }
 
   private boxOf(
@@ -679,18 +683,7 @@ class Pane {
 
     const length = Math.abs(to - from);
 
-    const middle =
-      from +
-      direction *
-        Math.min(
-          length / 2,
-          Math.max(
-            width(this.sign(message.step.status) + message.label, TEXT.message),
-            width(message.result, TEXT.small),
-          ) /
-            2 +
-            LABEL.margin,
-        );
+    const middle = from + direction * this.halfLabelWidth(length, message);
 
     const text =
       message.step.was && this.side === 'tout'
@@ -718,6 +711,18 @@ class Pane {
     );
 
     return this.hold(element, ...this.mark(message));
+  }
+
+  private halfLabelWidth(length: number, message: MessageRow) {
+    return Math.min(
+      length / 2,
+      Math.max(
+        width(this.sign(message.step.status) + message.label, TEXT.message),
+        width(message.result, TEXT.small),
+      ) /
+        2 +
+        LABEL.margin,
+    );
   }
 
   private foldShape(message: MessageRow): Element {
@@ -856,13 +861,7 @@ class Pane {
       svg(
         'g.cadre',
         {},
-        svg(`rect.bord${this.tone(box.status)}`, {
-          x: left,
-          y: box.y,
-          width: right - left,
-          height: box.end - box.y,
-          rx: 6,
-        }),
+        this.frameBorder(box, left, right),
         box.parts.map((part, index) =>
           svg(
             `g.branche${this.tone(part.status)}`,
@@ -886,6 +885,16 @@ class Pane {
         .filter((message) => message.y > box.y && message.y < box.end)
         .map((message) => `s${message.step.id}`),
     );
+  }
+
+  private frameBorder(box: Box, left: number, right: number): SvgChild {
+    return svg(`rect.bord${this.tone(box.status)}`, {
+      x: left,
+      y: box.y,
+      width: right - left,
+      height: box.end - box.y,
+      rx: 6,
+    });
   }
 
   private drawHeads(heads: Element[]): void {

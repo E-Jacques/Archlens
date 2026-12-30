@@ -1,5 +1,5 @@
 // L'accueil, commun au téléphone et à l'application locale : choisir quoi regarder, puis suivre l'analyse.
-import { render, type ComponentChildren, type RefObject } from 'preact';
+import { render, type ComponentChild, type ComponentChildren, type RefObject } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { parseTarget, Trouble, type GitHub, type Pull, type Repo } from '@archlens/github/client.ts';
 import { flipTheme, isDark, toast } from '../lib/actions.ts';
@@ -516,15 +516,17 @@ function ComparePanel({ folder, head, setHead, base, setBase, same }: ComparePan
           <button class="btn" onClick={() => go('dossier', head)}>{`Voir seulement ${head}`}</button>
         ) : null}
       </div>
-      {same ? (
-        <p class="soft">Choisissez deux branches différentes.</p>
-      ) : (
-        <p class="soft">
-          La comparaison part de leur ancêtre commun. Votre copie de travail n’est pas modifiée.
-        </p>
-      )}
+      {comparisonNote(same)}
     </section>
   ) : null;
+}
+
+function comparisonNote(same: boolean): ComponentChild {
+  return same ? (
+    <p class="soft">Choisissez deux branches différentes.</p>
+  ) : (
+    <p class="soft">La comparaison part de leur ancêtre commun. Votre copie de travail n’est pas modifiée.</p>
+  );
 }
 
 function GitHubPanel({ folder }: { folder: Folder }) {

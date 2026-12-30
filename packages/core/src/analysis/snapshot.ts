@@ -243,6 +243,22 @@ function moduleReferences(workspace: Workspace, edges: ReturnType<typeof fileEdg
 
   const byId = new Map(workspace.projects.map((project) => [project.id, project]));
 
+  markReferences(map, byId);
+
+  return [...map.values()].sort(
+    (first, second) => first.from.localeCompare(second.from) || first.to.localeCompare(second.to),
+  );
+}
+
+interface SetStatusInput {
+  reference: ModuleReference;
+  structural: (declaration: ModuleReference['declared'][number]) => boolean;
+  byId: Map<string, Project>;
+  reachable: (first: string, second: string) => boolean;
+  tooling: (declaration: ModuleReference['declared'][number]) => boolean;
+}
+
+function markReferences(map: Map<string, ModuleReference>, byId: Map<string, Project>) {
   const structural = (declaration: ModuleReference['declared'][number]) =>
     BUILD_ONLY_SCOPE.test(declaration.scope);
 
@@ -277,18 +293,6 @@ function moduleReferences(workspace: Workspace, edges: ReturnType<typeof fileEdg
   for (const reference of map.values()) {
     setStatus({ reference, structural, byId, reachable, tooling });
   }
-
-  return [...map.values()].sort(
-    (first, second) => first.from.localeCompare(second.from) || first.to.localeCompare(second.to),
-  );
-}
-
-interface SetStatusInput {
-  reference: ModuleReference;
-  structural: (declaration: ModuleReference['declared'][number]) => boolean;
-  byId: Map<string, Project>;
-  reachable: (first: string, second: string) => boolean;
-  tooling: (declaration: ModuleReference['declared'][number]) => boolean;
 }
 
 function setStatus({ reference, structural, byId, reachable, tooling }: SetStatusInput): void {
@@ -551,12 +555,6 @@ function packageGraph({
   fileEdges: edges,
   moduleEdges,
 }: PackageGraphInput): () => string[][] {
-  const nested = (first: string, second: string) =>
-    first === 'crate' ||
-    second === 'crate' ||
-    first.startsWith(second + '::') ||
-    second.startsWith(first + '::');
-
   const nameOf = new Map(modules.map((module) => [module.id, module]));
 
   const rust = new Set(
@@ -597,6 +595,16 @@ function packageGraph({
   });
 
   return packageCycles;
+}
+
+/** Un paquet qui contient l'autre. */
+function nested(first: string, second: string): boolean {
+  return (
+    first === 'crate' ||
+    second === 'crate' ||
+    first.startsWith(second + '::') ||
+    second.startsWith(first + '::')
+  );
 }
 
 async function extractAll(
