@@ -1,3 +1,4 @@
+import { escapeAll } from '../text.ts';
 import * as P from '../posix.ts';
 import { parse as parseToml } from 'smol-toml';
 import { parse as parseYaml, parseAllDocuments } from 'yaml';
@@ -121,9 +122,9 @@ export function stripJsonc(s: string): string {
 export function globToRe(glob: string): RegExp {
   const g = glob.replace(CURRENT_FOLDER, '').replace(TRAILING_SLASH, '');
 
-  const re = g
-    .replace(GLOB_SPECIAL, '\\$&')
-    .replace(GLOB_WILDCARD, (m) => (m.startsWith('**') ? '.*' : m === '*' ? '[^/]*' : '[^/]'));
+  const re = escapeAll(g, GLOB_SPECIAL).replace(GLOB_WILDCARD, (m) =>
+    m.startsWith('**') ? '.*' : m === '*' ? '[^/]*' : '[^/]',
+  );
 
   return new RegExp(`^${re}$`);
 }

@@ -1,3 +1,4 @@
+import { STORED } from './lib/keys.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { View } from '@archlens/core/report/view.ts';
@@ -38,7 +39,7 @@ const inJson = (x: unknown) =>
     .replace(PARAGRAPH_SEPARATOR, '\\u2029');
 
 const HEAD = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">`;
-const THEME = `<script>try{var t=localStorage.getItem("archlens:theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>`;
+const THEME = `<script>try{var t=localStorage.getItem("${STORED.theme}");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>`;
 
 /** Page autonome : tout est incorporé, aucun accès réseau à l'ouverture. `local` : la page est servie par l'application. */
 export function html(

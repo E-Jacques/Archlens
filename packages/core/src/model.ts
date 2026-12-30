@@ -1,5 +1,8 @@
 /** Modèle de faits partagé par toutes les analyses. Aucune dépendance à tree-sitter ici. */
 
+import type { PatternName } from './patterns/catalog.ts';
+import type { RuleId } from './review/rules.ts';
+
 export type Lang = 'typescript' | 'rust' | 'java';
 
 export interface Loc {
@@ -341,7 +344,7 @@ export interface LayerViolation {
 
 export interface PatternInstance {
   key: string;
-  pattern: string;
+  pattern: PatternName;
   variant?: string;
   project: string;
   /** Participant principal. */
@@ -532,7 +535,7 @@ export interface DecisionOption {
 }
 
 export interface Finding {
-  rule: string;
+  rule: RuleId;
   severity: Severity;
   title: string;
   detail: string;

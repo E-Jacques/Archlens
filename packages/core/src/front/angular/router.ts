@@ -1,4 +1,5 @@
 // Routeur Angular : tables de routes, gardes, résolveurs et ressources de route, navigations.
+import { CLOSING, OPENING } from '../../text.ts';
 import type { Resolver, Target } from '../../analysis/resolver.ts';
 import type { Arg, Call, FileFacts, TypeDecl } from '../../model.ts';
 import type { Ctx, Route, RouterAdapter, Routing } from '../ports.ts';
@@ -309,8 +310,8 @@ function* entries(s: string, open: number): Generator<[string, string]> {
   for (let i = open; i < s.length; i++) {
     const c = s[i];
 
-    if ('([{'.includes(c)) d++;
-    if (')]}'.includes(c)) d--;
+    if (OPENING.includes(c)) d++;
+    if (CLOSING.includes(c)) d--;
 
     if ((c === ',' && d === 1) || !d) {
       const part = s.slice(from, i).replace(COMMENT, '').trim();
@@ -366,8 +367,8 @@ function listOf(t: string, at: Target, rs: Resolver | undefined, depth: number):
     if (q) {
       if (c === q) q = '';
     } else if (ANY_QUOTE.test(c)) q = c;
-    else if ('([{'.includes(c)) d++;
-    else if (')]}'.includes(c)) d--;
+    else if (OPENING.includes(c)) d++;
+    else if (CLOSING.includes(c)) d--;
     if (c === ',' && !d && !q) {
       parts.push(cur);
       cur = '';

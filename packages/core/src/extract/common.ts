@@ -39,7 +39,45 @@ const isNote = (n: N): boolean => COMMENT_NODE.test(n.type);
 /** Les enfants qui portent du code. Un commentaire peut se glisser partout dans l'arbre : il n'est jamais un enfant. */
 export const kids = (n: N | null | undefined): N[] =>
   n ? (n.namedChildren.filter((k) => k && !isNote(k)) as N[]) : [];
-export const fld = (n: N, f: string): N | null => n.childForFieldName(f);
+/** Les champs que tree-sitter donne aux nœuds des grammaires lues ici. */
+type NodeField =
+  | 'alias'
+  | 'alternative'
+  | 'argument'
+  | 'arguments'
+  | 'body'
+  | 'bounds'
+  | 'condition'
+  | 'consequence'
+  | 'constraint'
+  | 'constructor'
+  | 'declaration'
+  | 'field'
+  | 'function'
+  | 'interfaces'
+  | 'key'
+  | 'left'
+  | 'list'
+  | 'macro'
+  | 'name'
+  | 'object'
+  | 'operator'
+  | 'parameter'
+  | 'parameters'
+  | 'path'
+  | 'pattern'
+  | 'property'
+  | 'return_type'
+  | 'right'
+  | 'source'
+  | 'superclass'
+  | 'trait'
+  | 'type'
+  | 'type_arguments'
+  | 'type_parameters'
+  | 'value';
+
+export const fld = (n: N, f: NodeField): N | null => n.childForFieldName(f);
 /** Dictionnaire sans prototype : un identifiant analysé peut s'appeler `constructor` ou `toString`. */
 export const dict = <T>(): Record<string, T> => Object.create(null);
 export const line = (n: N): number => n.startPosition.row + 1;

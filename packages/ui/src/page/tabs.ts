@@ -1,8 +1,14 @@
 import type { IconName } from '../lib/icons.tsx';
 import { R } from './data.ts';
 
+export type ScreenId =
+  'synthese' | 'modules' | 'echanges' | 'sequences' | 'patterns' | 'decisions' | 'mermaid';
+
+/** Un onglet, ou la visite guidée. */
+export type Place = ScreenId | 'revue';
+
 export interface Tab {
-  id: string;
+  id: ScreenId;
   label: string;
   icon: IconName;
   short?: string;

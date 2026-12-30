@@ -1,3 +1,4 @@
+import { CLOSING, OPENING } from '../text.ts';
 import type { Arg, Call, FileFacts, Fn, TypeDecl } from '../model.ts';
 import { idents, type Index } from './index.ts';
 
@@ -108,8 +109,8 @@ function segments(text: string): string[] {
       continue;
     }
 
-    if ('([{'.includes(c)) depth++;
-    if (')]}'.includes(c)) depth--;
+    if (OPENING.includes(c)) depth++;
+    if (CLOSING.includes(c)) depth--;
     if (!depth && (c === '.' || (c === ':' && text[i + 1] === ':') || (c === '?' && text[i + 1] === '.'))) {
       if (c !== '.') i++;
       out.push(cur);
@@ -133,8 +134,8 @@ function generics(text: string): string[] {
   let d = 0;
 
   for (const c of text.slice(a + 1, b)) {
-    if ('<([{'.includes(c)) d++;
-    if ('>)]}'.includes(c)) d--;
+    if (c === '<' || OPENING.includes(c)) d++;
+    if (c === '>' || CLOSING.includes(c)) d--;
     if (c === ',' && !d) {
       out.push(cur);
       cur = '';

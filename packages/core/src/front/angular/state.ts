@@ -1,4 +1,5 @@
 // État Angular : signaux, ressources, magasins NgRx SignalStore.
+import { escapeAll } from '../../text.ts';
 import type { Call, Field, TypeDecl } from '../../model.ts';
 import type { Member, StateAdapter } from '../ports.ts';
 
@@ -52,7 +53,7 @@ export const angularState: StateAdapter = {
   },
   fills: (body, m) =>
     new RegExp(
-      `this\\.${m.replace(REGEX_SIGILS, '\\$&')}\\.(set|update|next)\\(|patchState\\([^;]*\\b${m.replace(REGEX_SIGILS, '\\$&')}\\b`,
+      `this\\.${escapeAll(m, REGEX_SIGILS)}\\.(set|update|next)\\(|patchState\\([^;]*\\b${escapeAll(m, REGEX_SIGILS)}\\b`,
     ).test(body) || SIGNAL_STORE_WRITE.test(body),
   shared: (t) =>
     own(t, SIGNAL_STORE_DECORATOR) ? 'SignalStore' : own(t, SERVICE_DECORATOR) ? 'service' : undefined,

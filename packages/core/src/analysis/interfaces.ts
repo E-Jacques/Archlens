@@ -1,3 +1,4 @@
+import { escapeAll } from '../text.ts';
 import type {
   Arg,
   Call,
@@ -2052,7 +2053,7 @@ export const channelMatches = (pattern: string, channel: string, tech: string): 
   const re = pattern
     .split(TOPIC_SEPARATOR)
     .map((s) =>
-      s === '*' || s === '+' ? '[^./]+' : s === '>' || s === '#' ? '.*' : s.replace(REGEX_SPECIAL, '\\$&'),
+      s === '*' || s === '+' ? '[^./]+' : s === '>' || s === '#' ? '.*' : escapeAll(s, REGEX_SPECIAL),
     )
     .join('[./]');
 

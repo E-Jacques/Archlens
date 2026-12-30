@@ -1,3 +1,4 @@
+import { escapeAll } from '../text.ts';
 import type { Finding, InterfacePoint, Loc, Snapshot } from '../model.ts';
 import { matchHttp, messageMatches, projectFromHints } from '../analysis/interfaces.ts';
 import { DEFAULTS, type Config } from '../config.ts';
@@ -24,7 +25,7 @@ export const packageLabel = (s: Snapshot, id: string): string => {
   return `${projectName(s, p)} › ${m}`;
 };
 
-const wild = (p: string) => new RegExp(`^${p.replace(REGEX_SPECIAL, '\\$&').replace(STARS, '.*')}$`);
+const wild = (p: string) => new RegExp(`^${escapeAll(p, REGEX_SPECIAL).replace(STARS, '.*')}$`);
 
 const RESTORE: Record<string, string> = {
   'Architecture hexagonale': 'Déclarer un port (interface) côté domaine et l’implémenter dans l’adaptateur.',

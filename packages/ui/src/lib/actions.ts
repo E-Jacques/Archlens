@@ -1,3 +1,4 @@
+import { STORED } from './keys.ts';
 import { HOST } from './host.ts';
 import { typo } from './text.ts';
 
@@ -72,7 +73,7 @@ export function flipTheme(): void {
   document.documentElement.dataset.theme = t;
 
   try {
-    localStorage.setItem('archlens:theme', t);
+    localStorage.setItem(STORED.theme, t);
   } catch {
     /* idem */
   }

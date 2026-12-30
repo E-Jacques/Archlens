@@ -6,7 +6,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { Remark } from '@archlens/core/remarks.ts';
-import { gitHub, parseTarget } from '@archlens/github/client.ts';
+import { GITHUB_API, gitHub, gitHubHeaders, parseTarget } from '@archlens/github/client.ts';
 import { publish } from '@archlens/github/remarks.ts';
 import { saveRemarks } from '@archlens/node/remarks.ts';
 import type { Folder, Request } from '@archlens/ui/protocol.ts';
@@ -153,14 +153,9 @@ async function send(request: Request, remarks: Remark[], sha?: string) {
   const { accessToken } = await vscode.authentication.getSession('github', ['repo'], { createIfNone: true });
 
   const call = (p: string, init: RequestInit = {}) =>
-    fetch(`https://api.github.com/${p}`, {
+    fetch(GITHUB_API + p, {
       ...init,
-      headers: {
-        accept: 'application/vnd.github+json',
-        'user-agent': 'archlens',
-        'x-github-api-version': '2022-11-28',
-        authorization: `Bearer ${accessToken}`,
-      },
+      headers: gitHubHeaders(accessToken),
     });
 
   return publish(

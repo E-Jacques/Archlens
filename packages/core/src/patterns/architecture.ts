@@ -1,3 +1,4 @@
+import type { PatternName } from './catalog.ts';
 import type {
   FileFacts,
   InterfacePoint,
@@ -1155,7 +1156,7 @@ class ArchitectureDetector {
   }
 
   private emit(
-    pattern: string,
+    pattern: PatternName,
     project: string,
     subject: string,
     score: number,
@@ -1231,7 +1232,7 @@ class ArchitectureDetector {
   }
 
   private layered(
-    pattern: string,
+    pattern: PatternName,
     scope: Scope,
     cls: Map<FileFacts, Layer>,
     layers: Layer[],

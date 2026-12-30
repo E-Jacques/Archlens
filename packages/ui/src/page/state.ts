@@ -1,3 +1,5 @@
+import type { Place } from './tabs.ts';
+import { STORED } from '../lib/keys.ts';
 import type { ComponentChildren } from 'preact';
 import type { Remark } from '@archlens/core/remarks.ts';
 import { flipTheme, store } from '../lib/actions.ts';
@@ -34,7 +36,7 @@ interface Sheet {
 
 /** L'état de la page. On le modifie, puis on appelle `repaint()`. */
 export const ui = {
-  view: store.get<string>('archlens:vue') ?? (LARGE || PHONE.matches ? 'plan' : 'relief'),
+  view: store.get<string>(STORED.view) ?? (LARGE || PHONE.matches ? 'plan' : 'relief'),
   /** Sur une branche : la carte, le diagramme de classes, ou le dépôt entier. */
   repoOnly: !R,
   look: 'carte',
@@ -106,7 +108,8 @@ export const toRead = R
 // ---------------------------------------------------------------- Navigation
 const hash = () => location.hash.slice(1).split('/');
 
-export const screen = (): string => hash()[0] || 'synthese';
+/** L'écran demandé par l'adresse. Une adresse inconnue passe aussi : la page montre alors la synthèse. */
+export const screen = (): Place => (hash()[0] || 'synthese') as Place;
 
 export function focusOf(): string | undefined {
   const f = hash()[1];
@@ -118,11 +121,11 @@ export function focusOf(): string | undefined {
   }
 }
 
-export const address = (id: string, focus?: string): string =>
+export const address = (id: Place, focus?: string): string =>
   `#${id}${focus ? `/${encodeURIComponent(focus)}` : ''}`;
 
 /** Change l'adresse sur place, sans revenir en haut ni ajouter à l'historique. */
-export function replaceAddress(id: string, focus: string): void {
+export function replaceAddress(id: Place, focus: string): void {
   history.replaceState(null, '', address(id, focus));
   closeSheet(false);
   repaint();
@@ -131,7 +134,7 @@ export function replaceAddress(id: string, focus: string): void {
 /** La liste et le détail sont l'un sous l'autre, sans que ce soit un téléphone. */
 export const stacked = (): boolean => innerWidth < STACKED_BELOW && !PHONE.matches;
 
-export function go(id: string, focus?: string, spot?: string): void {
+export function go(id: Place, focus?: string, spot?: string): void {
   closeSheet(false);
   if (address(id, focus) !== location.hash) history.pushState(null, '', address(id, focus));
   ui.spot = spot;
@@ -207,7 +210,7 @@ export function judge(k: Verdict): void {
 
 export function setView(v: string): void {
   ui.view = v;
-  store.set('archlens:vue', v);
+  store.set(STORED.view, v);
   repaint();
 }
 

@@ -1,5 +1,15 @@
 import type { GitHubFile, Job } from './run.ts';
 
+export const GITHUB_API = 'https://api.github.com/';
+
+/** Ce que GitHub attend de chaque appel, avec le jeton s'il y en a un. */
+export const gitHubHeaders = (token?: string): Record<string, string> => ({
+  accept: 'application/vnd.github+json',
+  'user-agent': 'archlens',
+  'x-github-api-version': '2022-11-28',
+  ...(token ? { authorization: `Bearer ${token}` } : {}),
+});
+
 const DOT_SEGMENT = /(^|\/)(\.|%2e){1,2}(\/|$|\?)/i;
 const GITHUB_URL = /github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/pull\/(\d+)|[/?#\s]|$)/;
 const SHORT_TARGET = /^\s*([\w.-]+)\/([\w.-]+)(?:#(\d+))?\s*$/;

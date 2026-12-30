@@ -12,7 +12,9 @@ import type { View } from '@archlens/core/report/view.ts';
 import { UserError } from '@archlens/core/source/tree.ts';
 import {
   allowed,
+  GITHUB_API,
   gitHub,
+  gitHubHeaders,
   toJob,
   Trouble,
   type Loaded,
@@ -66,7 +68,7 @@ const ASSETS: Record<string, { name: Parameters<typeof asset>[0]; type: string }
   'GET /home.css': { name: 'home.css', type: 'text/css; charset=utf-8' },
 };
 
-const API = process.env.ARCHLENS_GITHUB_API ?? 'https://api.github.com/';
+const API = process.env.ARCHLENS_GITHUB_API ?? GITHUB_API;
 const MAX_ARCHIVE = 1e9;
 const KEPT = 12;
 
@@ -192,12 +194,7 @@ class LocalServer {
     // fetch retire le jeton de lui-même quand GitHub redirige une archive vers un autre hôte.
     return fetch(API + p, {
       signal,
-      headers: {
-        accept: 'application/vnd.github+json',
-        'user-agent': 'archlens',
-        'x-github-api-version': '2022-11-28',
-        ...(t ? { authorization: `Bearer ${t}` } : {}),
-      },
+      headers: gitHubHeaders(t),
     });
   };
 
@@ -408,13 +405,7 @@ class LocalServer {
       fetch(API + p, {
         method: 'POST',
         body: JSON.stringify(b),
-        headers: {
-          accept: 'application/vnd.github+json',
-          'content-type': 'application/json',
-          'user-agent': 'archlens',
-          'x-github-api-version': '2022-11-28',
-          authorization: `Bearer ${this.token.get()}`,
-        },
+        headers: { ...gitHubHeaders(this.token.get()), 'content-type': 'application/json' },
       });
 
     return this.json(r, await publish(this.gh, write, request.repo, request.number, x.remarks, x.sha));

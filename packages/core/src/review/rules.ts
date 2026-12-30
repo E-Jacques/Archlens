@@ -1,5 +1,11 @@
+interface Rule {
+  label: string;
+  why: string;
+  ask: string;
+}
+
 /** Ce que chaque règle veut dire, en langage courant : affiché dans les rapports à côté du constat. */
-export const RULES: Record<string, { label: string; why: string; ask: string }> = {
+export const RULES = {
   'CYCLE-MODULES': {
     label: 'Cycle entre modules',
     why: 'Deux modules en cycle n’en font qu’un : impossible de compiler, tester ou livrer l’un sans l’autre.',
@@ -100,4 +106,7 @@ export const RULES: Record<string, { label: string; why: string; ask: string }> 
     why: 'Du code que rien n’appelle coûte à lire et à maintenir.',
     ask: 'Peut-on supprimer ce code ?',
   },
-};
+} satisfies Record<string, Rule>;
+
+/** Le nom d'une règle : une faute de frappe ne compile pas. */
+export type RuleId = keyof typeof RULES;

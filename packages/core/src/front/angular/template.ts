@@ -1,3 +1,5 @@
+import { CLOSING, OPENING } from '../../text.ts';
+
 // Lecture d'un gabarit Angular : balises, attributs, et blocs `@if`, `@for`, `@let`…
 
 const COMMENT_END = '-->';
@@ -157,8 +159,8 @@ class TemplateParser {
       if (q) {
         if (c === q) q = '';
       } else if (ANY_QUOTE.test(c)) q = c;
-      else if ('([{'.includes(c)) d++;
-      else if (')]}'.includes(c)) d--;
+      else if (OPENING.includes(c)) d++;
+      else if (CLOSING.includes(c)) d--;
       else if (c === ';' && !d) break;
     }
 

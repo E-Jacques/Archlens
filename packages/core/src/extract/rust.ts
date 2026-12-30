@@ -1,3 +1,4 @@
+import { CLOSING, OPENING } from '../text.ts';
 import type { Annotation, Arg, FileFacts, Fn, Param, Str, TypeDecl, Visibility } from '../model.ts';
 import {
   annotation,
@@ -75,8 +76,8 @@ function format(tree: N | undefined): Str | undefined {
   let cur = '';
 
   for (const ch of tree!.text.slice(f.endIndex - tree!.startIndex, -1)) {
-    if ('([{'.includes(ch)) depth++;
-    if (')]}'.includes(ch)) depth--;
+    if (OPENING.includes(ch)) depth++;
+    if (CLOSING.includes(ch)) depth--;
     if (ch === ',' && !depth) {
       rest.push(cur);
       cur = '';

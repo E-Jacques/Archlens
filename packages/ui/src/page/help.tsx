@@ -1,4 +1,5 @@
 // Aide, et repères de la première visite.
+import { STORED } from '../lib/keys.ts';
 import { useState } from 'preact/hooks';
 import { store } from '../lib/actions.ts';
 import { Ico, type IconName } from '../lib/icons.tsx';
@@ -53,12 +54,12 @@ const Bit = ({ art, title, children }: { art: Kids; title: string; children: str
 );
 
 export function Welcome() {
-  const [open, setOpen] = useState(() => !store.get('archlens:seen'));
+  const [open, setOpen] = useState(() => !store.get(STORED.seen));
 
   if (!open) return null;
 
   const done = () => {
-    store.set('archlens:seen', true);
+    store.set(STORED.seen, true);
     setOpen(false);
   };
 

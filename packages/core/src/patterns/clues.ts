@@ -1,3 +1,4 @@
+import type { PatternName } from './catalog.ts';
 import type { PatternInstance } from '../model.ts';
 
 /** Sous ce score, on ne dit pas « c'est ce pattern » : on dit ce qu'il faudrait voir pour en être sûr. */
@@ -18,7 +19,7 @@ const WANTED: Record<string, string> = {
 
 /** `missing`, quand il en faut un. */
 export const lacking = (
-  pattern: string,
+  pattern: PatternName,
   score: number,
   missing?: string[],
 ): Pick<PatternInstance, 'missing'> =>

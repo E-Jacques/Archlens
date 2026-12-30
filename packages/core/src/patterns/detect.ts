@@ -1,3 +1,4 @@
+import type { PatternName } from './catalog.ts';
 import type {
   Call,
   Field,
@@ -2086,7 +2087,7 @@ class PatternDetector {
   }
 
   private emit(
-    pattern: string,
+    pattern: PatternName,
     subject: Pick<TypeDecl, 'name' | 'project'> & { id?: string },
     sure: number,
     roles: PatternRole[],
@@ -2153,7 +2154,7 @@ class PatternDetector {
     return sites;
   }
 
-  private take(p: string, ...ts: TypeDecl[]): void {
+  private take(p: PatternName, ...ts: TypeDecl[]): void {
     ts.forEach((t) => this.taken.has(t.id) || this.taken.set(t.id, p));
   }
 

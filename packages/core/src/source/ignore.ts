@@ -1,3 +1,4 @@
+import { escapeAll } from '../text.ts';
 import * as P from '../posix.ts';
 
 const NEW_LINE = /\r?\n/;
@@ -25,11 +26,9 @@ export function gitignore(files: Map<string, string>): (dir: string) => boolean 
 
           g = g.replace(LEADING_SLASH, '');
 
-          const re = g
-            .replace(GLOB_SPECIAL, '\\$&')
-            .replace(GLOB_WILDCARD, (m) =>
-              m === '**/' ? '(?:.*/)?' : m === '**' ? '.*' : m === '*' ? '[^/]*' : '[^/]',
-            );
+          const re = escapeAll(g, GLOB_SPECIAL).replace(GLOB_WILDCARD, (m) =>
+            m === '**/' ? '(?:.*/)?' : m === '**' ? '.*' : m === '*' ? '[^/]*' : '[^/]',
+          );
 
           let test: RegExp;
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setGrammars } from '@archlens/core/extract/grammars.ts';
 import type { View } from '@archlens/core/report/view.ts';
-import { gitHub, toJob, Trouble } from '@archlens/github/client.ts';
+import { GITHUB_API, gitHub, gitHubHeaders, toJob, Trouble } from '@archlens/github/client.ts';
 import { run } from '@archlens/github/run.ts';
 import {
   branches,
@@ -71,14 +71,9 @@ async function view(a: Extract<Ask, { kind: 'analyse' }>): Promise<View> {
 function client(token: string | undefined) {
   return gitHub(
     (p, signal) =>
-      fetch(`https://api.github.com/${p}`, {
+      fetch(GITHUB_API + p, {
         signal,
-        headers: {
-          accept: 'application/vnd.github+json',
-          'user-agent': 'archlens',
-          'x-github-api-version': '2022-11-28',
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
-        },
+        headers: gitHubHeaders(token),
       }),
     () => !!token,
   );

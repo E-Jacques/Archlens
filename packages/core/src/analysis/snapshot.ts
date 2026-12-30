@@ -1,3 +1,4 @@
+import { escapeAll } from '../text.ts';
 import type {
   BoundaryViolation,
   Edge,
@@ -286,7 +287,7 @@ function hasTag(p: Project, tag: string): boolean {
   const re = REGEX_TAG.test(tag)
     ? new RegExp(tag.slice(1, -1))
     : tag.includes('*')
-      ? new RegExp(`^${tag.replace(REGEX_SPECIAL, '\\$&').replace(STARS, '.*')}$`)
+      ? new RegExp(`^${escapeAll(tag, REGEX_SPECIAL).replace(STARS, '.*')}$`)
       : null;
 
   return p.tags.some((t) => (re ? re.test(t) : t === tag));

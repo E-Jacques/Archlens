@@ -1,5 +1,6 @@
 // Les écrans d'une application front : ce qu'on y fait, ce qu'on y voit, et tout ce à quoi c'est relié.
 // Le déroulé est le même pour tous les frameworks ; ce qui les distingue est dans `ports.ts` et ses adaptateurs.
+import { CLOSING, OPENING } from '../text.ts';
 import type { Command } from '../analysis/commands.ts';
 import { answers, outgoingCalls, sequencer, type Opening, type Entry } from '../analysis/sequences.ts';
 import type { Index } from '../analysis/index.ts';
@@ -174,8 +175,8 @@ function readArgs(m: RegExpExecArray, code: string) {
     }
 
     if (ANY_QUOTE.test(c)) q = c;
-    else if ('([{'.includes(c)) d++;
-    else if (')]}'.includes(c)) {
+    else if (OPENING.includes(c)) d++;
+    else if (CLOSING.includes(c)) {
       d--;
       if (!d) push(i);
     } else if (c === ',' && d === 1) {
@@ -205,8 +206,8 @@ function after(code: string, i: number): number {
     }
 
     if (ANY_QUOTE.test(c)) q = c;
-    else if ('([{'.includes(c)) d++;
-    else if (')]}'.includes(c)) {
+    else if (OPENING.includes(c)) d++;
+    else if (CLOSING.includes(c)) {
       if (!d) return i + 1;
       d--;
     }
