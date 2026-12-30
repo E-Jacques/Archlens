@@ -4,6 +4,10 @@ import type { Arg, Call, FileFacts, TypeDecl } from '../../model.ts';
 import type { Ctx, Route, RouterAdapter, Routing } from '../ports.ts';
 import { component } from './view.ts';
 
+const SPREAD = '...';
+const MAX_ROUTE_DEPTH = 12;
+const MAX_MATCHER_DEPTH = 5;
+
 const QUOTED = /^(['"`])([\s\S]*)\1$/;
 const LAZY_IMPORT = /import\(\s*(['"`])(.+?)\1\s*\)/;
 const LAZY_EXPORT = /=>\s*\(?\s*\w+\.([\w$]+)/;
@@ -162,7 +166,7 @@ class RouteReader {
 
     for (const r of a.items ?? [])
       if (r.text.startsWith('...')) {
-        const t = table(refOf(r.text.slice(3), f, this.cx), this.cx);
+        const t = table(refOf(r.text.slice(SPREAD.length), f, this.cx), this.cx);
 
         if (t) this.mounted.add(`${t.file.path}|${t.name}`);
       }
@@ -178,7 +182,7 @@ class RouteReader {
   }
 
   private walk(rows: Arg, file: FileFacts, up: In, depth: number): void {
-    if (depth > 12) return;
+    if (depth > MAX_ROUTE_DEPTH) return;
 
     for (const r of rows.items ?? []) {
       this.readRoute(r, file, up, depth);
@@ -201,7 +205,7 @@ class RouteReader {
 
   private readRoute(r: Arg, file: FileFacts, up: In, depth: number): void {
     if (r.text.startsWith('...')) {
-      const t = table(refOf(r.text.slice(3), file, this.cx), this.cx);
+      const t = table(refOf(r.text.slice(SPREAD.length), file, this.cx), this.cx);
 
       if (t) this.walk(t.rows, t.file, up, depth + 1);
 
@@ -325,7 +329,7 @@ function* entries(s: string, open: number): Generator<[string, string]> {
 export function written(text: string, at: Target, rs?: Resolver, depth = 0): string[] {
   const t = text.trim().replace(TYPE_CAST, '');
 
-  if (!t || depth > 5) return [':x'];
+  if (!t || depth > MAX_MATCHER_DEPTH) return [':x'];
   const lit = unquote(t);
 
   if (lit !== undefined && !STRING_THEN_OPERATOR.test(t))

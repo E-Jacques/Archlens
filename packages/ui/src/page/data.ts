@@ -1,5 +1,8 @@
 import type { View } from '@archlens/core/report/view.ts';
 
+/** Les trois premières gravités demandent une décision ; les autres informent. */
+const DECISIVE_SEVERITIES = 3;
+
 /** L'analyse, posée dans la page par l'hôte. Une page montre une seule analyse, du début à la fin. */
 export const V = JSON.parse(document.getElementById('data')!.textContent!) as View;
 export const R = V.review;
@@ -23,7 +26,9 @@ export type Loc = { file: string; line: number };
 
 export const SEV = ['critique', 'haute', 'moyenne', 'faible', 'info'];
 /** Constats assez graves pour demander un avis, avec leur rang dans `V.findings`. */
-export const points = V.findings.map((f, i) => ({ f, i })).filter(({ f }) => SEV.indexOf(f.severity) < 3);
+export const points = V.findings
+  .map((f, i) => ({ f, i }))
+  .filter(({ f }) => SEV.indexOf(f.severity) < DECISIVE_SEVERITIES);
 export const ROLE: Record<string, string> = {
   server: 'expose',
   client: 'appelle',

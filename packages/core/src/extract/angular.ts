@@ -2,6 +2,8 @@
 import type { Arg, Fn, TypeDecl } from '../model.ts';
 import { annotation, compact, emptyFn, emptyType, fld, kids, mkField, type N } from './common.ts';
 
+const MAX_INIT_TEXT = 6000;
+
 const FUNCTION_NODE =
   /^(arrow_function|function_expression|function|function_declaration|method_definition)$/;
 
@@ -260,7 +262,7 @@ class SignalStoreReader {
     } else if (val)
       this.add(
         mkField(key, injected(val), p, {
-          init: swap(compact(val, 6000), n),
+          init: swap(compact(val, MAX_INIT_TEXT), n),
           visibility: key.startsWith('_') ? 'private' : 'public',
           annotations: kind === 'withComputed' ? [annotation('computed', '')] : [],
         }),

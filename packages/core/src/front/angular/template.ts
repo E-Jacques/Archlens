@@ -1,5 +1,12 @@
 // Lecture d'un gabarit Angular : balises, attributs, et blocs `@if`, `@for`, `@let`…
 
+const COMMENT_END = '-->';
+/** Fenêtres de lecture : une expression régulière n'a pas à parcourir tout le gabarit. */
+const LONG_WINDOW = 200;
+const BLOCK_WINDOW = 30;
+const TAG_WINDOW = 80;
+const EQUALS_WINDOW = 50;
+
 const BLANKS = /\s+/g;
 const LETTER = /[a-zA-Z]/;
 const TAG_NAME = /^[\w:.-]+/;
@@ -94,7 +101,7 @@ class TemplateParser {
   private skipComment(): void {
     const e = this.s.indexOf('-->', this.i);
 
-    this.go(e < 0 ? this.s.length : e + 3);
+    this.go(e < 0 ? this.s.length : e + COMMENT_END.length);
   }
 
   private readInterpolation(): void {
@@ -130,8 +137,8 @@ class TemplateParser {
 
   /** `@let x = …;` ou `@if (…) {` : vrai si l'un des deux a été lu. */
   private readControl(): boolean {
-    const declaration = LET_DECLARATION.exec(this.s.slice(this.i, this.i + 200));
-    const block = declaration ? null : CONTROL_BLOCK.exec(this.s.slice(this.i, this.i + 30));
+    const declaration = LET_DECLARATION.exec(this.s.slice(this.i, this.i + LONG_WINDOW));
+    const block = declaration ? null : CONTROL_BLOCK.exec(this.s.slice(this.i, this.i + BLOCK_WINDOW));
 
     if (declaration) this.readLet(declaration);
     else if (block) this.openBlock(block);
@@ -193,7 +200,7 @@ class TemplateParser {
   private readTag(): void {
     this.flush();
     const at = this.line;
-    const name = TAG_NAME.exec(this.s.slice(this.i + 1, this.i + 80))![0];
+    const name = TAG_NAME.exec(this.s.slice(this.i + 1, this.i + TAG_WINDOW))![0];
 
     this.go(this.i + 1 + name.length);
     const { attrs, own } = this.readAttributes();
@@ -225,7 +232,7 @@ class TemplateParser {
         break;
       }
 
-      const m = ATTRIBUTE_NAME.exec(this.s.slice(this.i, this.i + 200));
+      const m = ATTRIBUTE_NAME.exec(this.s.slice(this.i, this.i + LONG_WINDOW));
 
       if (!m) {
         this.go(this.i + 1);
@@ -233,7 +240,7 @@ class TemplateParser {
       }
 
       this.go(this.i + m[0].length);
-      const eq = ATTRIBUTE_EQUALS.exec(this.s.slice(this.i, this.i + 50));
+      const eq = ATTRIBUTE_EQUALS.exec(this.s.slice(this.i, this.i + EQUALS_WINDOW));
       let v = '';
 
       if (eq) {
@@ -247,7 +254,7 @@ class TemplateParser {
           v = this.s.slice(this.i + 1, to);
           this.go(to + 1);
         } else {
-          v = BARE_VALUE.exec(this.s.slice(this.i, this.i + 200))![0];
+          v = BARE_VALUE.exec(this.s.slice(this.i, this.i + LONG_WINDOW))![0];
           this.go(this.i + Math.max(1, v.length));
         }
       }

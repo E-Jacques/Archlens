@@ -5,6 +5,12 @@ import { types, V, type TypeEdge, type TypeRow } from './data.ts';
 import { pname } from './map.ts';
 import { membersOf, type Member } from './members.ts';
 
+const MOST_CLASSES = 30;
+/** Au-delà, le diagramme se lit mieux de gauche à droite. */
+const MOST_TOP_DOWN = 7;
+const MOST_MEMBER_TEXT = 60;
+const MOST_MEMBERS = 6;
+
 const DOUBLE_QUOTES = /"/g;
 const BRACES_OR_LINE_BREAKS = /[{}\r\n]/g;
 const LESS_THAN = /</g;
@@ -135,7 +141,7 @@ class ClassDiagram {
   }
 
   run(): Source {
-    let max = this.o.max ?? 30;
+    let max = this.o.max ?? MOST_CLASSES;
 
     const first = this.o.first;
 
@@ -160,7 +166,11 @@ class ClassDiagram {
     this.drawn = shown.filter((t) => this.links(t.id).some((e) => keep.has(e[0]) && keep.has(e[1])));
 
     this.nameClasses();
-    this.out = ['classDiagram', `  direction ${this.byModule || this.drawn.length > 7 ? 'LR' : 'TB'}`];
+
+    this.out = [
+      'classDiagram',
+      `  direction ${this.byModule || this.drawn.length > MOST_TOP_DOWN ? 'LR' : 'TB'}`,
+    ];
 
     this.drawBodies();
     this.drawLinks();
@@ -234,15 +244,19 @@ class ClassDiagram {
 
       const more = (xs: Member[], k: number) => {
         k = Math.max(k, xs.filter((x) => x.status).length);
-        xs.slice(0, k).forEach((x) => rows.push(cutText(`${mark[x.status!] ?? ''}${safe(x.text)}`, 60)));
+
+        xs.slice(0, k).forEach((x) =>
+          rows.push(cutText(`${mark[x.status!] ?? ''}${safe(x.text)}`, MOST_MEMBER_TEXT)),
+        );
+
         if (xs.length > k) rows.push(`… ${xs.length - k} de plus`);
       };
 
-      more(own.fields, 6);
+      more(own.fields, MOST_MEMBERS);
       if (this.level > 1)
         more(
           own.methods.map((m) => (m.text.includes('(') ? m : { ...m, text: `${m.text}()` })),
-          6,
+          MOST_MEMBERS,
         );
     }
 

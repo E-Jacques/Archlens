@@ -12,6 +12,9 @@ import { saveRemarks } from '@archlens/node/remarks.ts';
 import type { Folder, Request } from '@archlens/ui/protocol.ts';
 import type { Answer, Ask, FromPage } from './protocol.ts';
 
+/** On garde la fin des messages d'erreur : la cause y est. */
+const ERROR_TAIL = 2000;
+
 const PULL_REQUEST_NUMBER = /^\s*#?(\d+)\s*$/;
 
 let context: vscode.ExtensionContext;
@@ -34,7 +37,7 @@ function ask<K extends 'folder' | 'title'>(
     let err = '';
 
     p.stderr!.on('data', (b: Buffer) => {
-      err = (err + b).slice(-2000);
+      err = (err + b).slice(-ERROR_TAIL);
     });
 
     stop?.onCancellationRequested(() => {

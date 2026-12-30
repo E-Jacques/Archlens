@@ -31,6 +31,13 @@ import { html } from '@archlens/ui/html.ts';
 import { serve } from './server.ts';
 import { interactive, openInBrowser, terminal } from './start.ts';
 
+/** Longueur du nom d'un dossier fait à partir d'une adresse. */
+const MAX_FOLDER_NAME = 60;
+const MAX_SUGGESTIONS = 8;
+/** `AAAA-MM-JJ`, au début d'une date ISO. */
+const ISO_DAY_LENGTH = 10;
+const MAX_PORT = 65535;
+
 const DIACRITICS = /[\u0300-\u036f]/g;
 const NON_ALPHANUMERIC = /[^a-z0-9]+/g;
 const OUTER_DASHES = /^-|-$/g;
@@ -81,7 +88,7 @@ const slug = (s: string) =>
     .toLowerCase()
     .replace(NON_ALPHANUMERIC, '-')
     .replace(OUTER_DASHES, '')
-    .slice(0, 60) || 'depot';
+    .slice(0, MAX_FOLDER_NAME) || 'depot';
 
 type Format = 'md' | 'html' | 'json' | 'mermaid';
 
@@ -284,7 +291,7 @@ class Cli {
     if (!hits.length) {
       const near = s.types
         .filter((t) => t.name.toLowerCase().includes(this.args[0].toLowerCase()))
-        .slice(0, 8)
+        .slice(0, MAX_SUGGESTIONS)
         .map((t) => t.name);
 
       throw new UserError(
@@ -326,7 +333,7 @@ class Cli {
     this.write(
       this.formatOf('md') === 'json'
         ? JSON.stringify({ ...d, evaluation: e }, null, 2)
-        : adr(d, e, new Date().toISOString().slice(0, 10)),
+        : adr(d, e, new Date().toISOString().slice(0, ISO_DAY_LENGTH)),
     );
 
     return 0;
@@ -476,7 +483,7 @@ class Cli {
     if (!this.o.output && !this.o.format && !this.failOn && (interactive() || this.o.port)) {
       const port = Number(this.o.port ?? 0);
 
-      if (!Number.isInteger(port) || port < 0 || port > 65535)
+      if (!Number.isInteger(port) || port < 0 || port > MAX_PORT)
         throw new UserError('--port attend un nombre entre 0 et 65535.');
 
       const app = await serve(at.root, {

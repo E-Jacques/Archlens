@@ -2,6 +2,12 @@ import { parse, stringify } from 'yaml';
 import type { Finding } from './model.ts';
 import { UserError } from './source/tree.ts';
 
+/** Les notes et les poids vont de 1 à 5, par demi-points. */
+const MAX_NOTE = 5;
+const EPSILON = 1e-9;
+/** Écart sous lequel deux options sont à égalité, une fois l'arrondi fait. */
+const TIE = 0.005;
+
 export interface Decision {
   title: string;
   context: string;
@@ -64,7 +70,7 @@ export function parseDecision(src: string, file: string): Decision {
     for (const [k, v] of Object.entries(o.scores ?? {})) {
       if (!d.criteria.some((c: any) => c.name === k))
         bad(`l’option « ${o.name} » note un critère inconnu : « ${k} ».`);
-      if (v !== null && (typeof v !== 'number' || v < 1 || v > 5))
+      if (v !== null && (typeof v !== 'number' || v < 1 || v > MAX_NOTE))
         bad(`note hors de 1–5 pour « ${o.name} » / « ${k} » : ${v}.`);
     }
   }
@@ -116,7 +122,7 @@ export function evaluate(d: Decision): Evaluation {
   // Robustesse : jusqu'où faire bouger un poids (0 → double, au moins 5) pour changer de vainqueur ?
   if (complete)
     for (const c of d.criteria) {
-      const max = Math.max(5, c.weight * 2);
+      const max = Math.max(MAX_NOTE, c.weight * 2);
 
       const steps = Array.from({ length: Math.round(max / 0.5) + 1 }, (_, i) => i * 0.5).sort(
         (a, b) => Math.abs(a - c.weight) - Math.abs(b - c.weight),
@@ -125,7 +131,7 @@ export function evaluate(d: Decision): Evaluation {
       for (const v of steps) {
         const r = rank({ ...w, [c.name]: v });
 
-        if (r[0].name !== ranking[0].name && r[0].score - r[1].score > 1e-9) {
+        if (r[0].name !== ranking[0].name && r[0].score - r[1].score > EPSILON) {
           flips.push({ criterion: c.name, from: c.weight, to: v, winner: r[0].name });
           break;
         }
@@ -137,7 +143,7 @@ export function evaluate(d: Decision): Evaluation {
 
 export function adr(d: Decision, e: Evaluation, date: string): string {
   const f = (n: number) => n.toFixed(2).replace('.', ',');
-  const tie = e.ranking[1] && Math.abs(e.ranking[0].score - e.ranking[1].score) < 0.005;
+  const tie = e.ranking[1] && Math.abs(e.ranking[0].score - e.ranking[1].score) < TIE;
 
   const l = [
     `# ${d.title}`,

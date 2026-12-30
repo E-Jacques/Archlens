@@ -42,6 +42,16 @@ import type {
   View,
 } from './ports.ts';
 
+const MAX_CALL_PATH = 14;
+const MAX_SHORT_PATH = 8;
+/** Un écran plus gros ne se lit plus : on s'arrête là. */
+const MAX_NODES = 200;
+const MAX_VIEW_DEPTH = 16;
+const OF_PREFIX = 'de ';
+const MAX_BUTTON_DEPTH = 4;
+const MAX_LABEL_TURNS = 5;
+const NAMED_LABEL_SCORE = 3;
+
 const THIS_CALL_CHAIN = /(?<![\w$.])this((?:\??\.[#\w$]+)+)\(/g;
 const QUESTION_MARKS = /\?/g;
 const ANY_QUOTE = /['"`]/;
@@ -410,7 +420,7 @@ class ScreenTracer {
     if (old) return old;
     const r = new Set<InterfacePoint>();
 
-    if (path.length > 14 || path.includes(t.fn)) return r;
+    if (path.length > MAX_CALL_PATH || path.includes(t.fn)) return r;
 
     for (const c of t.fn.calls) {
       const p = this.outgoing.get(c);
@@ -433,7 +443,7 @@ class ScreenTracer {
   /** Se sert-elle d'une autre classe partagée qui compte ? Alors elle orchestre : ce n'est pas un simple passage vers le serveur. */
   leads(t: Target, own: TypeDecl, path: Fn[] = []): boolean {
     return (
-      path.length < 8 &&
+      path.length < MAX_SHORT_PATH &&
       !path.includes(t.fn) &&
       t.fn.calls.some((c) => {
         if (this.outgoing.has(c)) return false;
@@ -593,14 +603,14 @@ class ScreenBuilder {
   }
 
   private readViews(): void {
-    for (let i = 0; i < this.order.length && i < 200; i++) {
+    for (let i = 0; i < this.order.length && i < MAX_NODES; i++) {
       const v = this.app.view.read(this.order[i], this.app.cx);
 
       this.seenViews.set(this.order[i].id, v);
       for (const c of v.children) if (!this.order.includes(c)) this.order.push(c);
     }
 
-    this.order.length = Math.min(this.order.length, 200);
+    this.order.length = Math.min(this.order.length, MAX_NODES);
 
     this.order.forEach((t) => this.inside.add(t.id));
   }
@@ -1019,7 +1029,7 @@ class ScreenBuilder {
     depth = 0,
     quiet = false,
   ): void {
-    if (depth > 16) return;
+    if (depth > MAX_VIEW_DEPTH) return;
 
     const go = (t: Target) => {
       const own = t.self;
@@ -1322,7 +1332,10 @@ class ScreenBuilder {
   }
 
   private addShown({ within, note, name, details, at, of, src }: AddShownInput): void {
-    const id = this.unique(`v:${within ?? ''}|${note.startsWith('de ') ? `${note.slice(3)}.` : ''}${name}`);
+    const id = this.unique(
+      `v:${within ?? ''}|${note.startsWith('de ') ? `${note.slice(OF_PREFIX.length)}.` : ''}${name}`,
+    );
+
     const all = [...details];
     // `titre.court` dit déjà `titre`.
     const parts = all.filter((d) => !all.some((o) => o !== d && o.startsWith(`${d}.`)));
@@ -1366,7 +1379,7 @@ class ScreenBuilder {
         a.given?.[x.value] ?? FIRST_STRING.exec(this.app.fieldOf(from, x.value)?.f.init ?? '')?.[1] ?? x.label
       );
 
-    return (depth < 4 ? this.buttonOf(x, depth + 1) : undefined) ?? x.label;
+    return (depth < MAX_BUTTON_DEPTH ? this.buttonOf(x, depth + 1) : undefined) ?? x.label;
   }
 }
 
@@ -1394,7 +1407,7 @@ function remember({ what, name, seen, src, s, of, rest }: RememberInput): void {
 function findRoute(routing: Routing, from: Route, path: string): Route | undefined {
   let p = path.startsWith('/') ? joined(path) : P.normalize(`${from.path}/${path}`);
 
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < MAX_LABEL_TURNS; i++) {
     const m = routing.moves.get(`${from.app}|${p}`);
 
     if (m === undefined) break;
@@ -1415,7 +1428,7 @@ function findRoute(routing: Routing, from: Route, path: string): Route | undefin
       const w = want[i];
 
       if (h === w) {
-        score += 3;
+        score += NAMED_LABEL_SCORE;
 
         return true;
       }

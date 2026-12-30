@@ -3,6 +3,15 @@ import type { Review } from '../review/diff.ts';
 import { projectName } from '../review/audit.ts';
 import type { Diagram } from './parse.ts';
 
+const MAX_LINK_LABELS = 3;
+const MAX_MEMBER_TEXT = 48;
+const MAX_CLASSES = 40;
+const MAX_MEMBERS = 5;
+const MAX_PACKAGES = 4;
+const MAX_LINKED_ROLES = 24;
+const MAX_ROLES = 20;
+const MAX_LINKS = 40;
+
 const HASHES = /#/g;
 const DOUBLE_QUOTES = /"/g;
 const LESS_THAN = /</g;
@@ -183,7 +192,10 @@ class ModulesMap {
     for (const { l, labels, mark } of this.pairs.values()) {
       const [a, b] = [this.ids.get(`p:${l.from}`), this.ids.get(`p:${l.to}`)];
       const ls = [...labels];
-      const label = ls.slice(0, 3).join('<br/>') + (ls.length > 3 ? `<br/>+${ls.length - 3}` : '');
+
+      const label =
+        ls.slice(0, MAX_LINK_LABELS).join('<br/>') +
+        (ls.length > MAX_LINK_LABELS ? `<br/>+${ls.length - MAX_LINK_LABELS}` : '');
 
       this.lines.push({
         text:
@@ -320,7 +332,11 @@ const generic = (s: string) => {
   // Mermaid note les génériques ~T~ et ne gère pas bien l'imbrication avec virgules.
   const t = s.replace(BRACES, ' ').replace(BLANKS, ' ').replace(RUST_TYPE_NOISE, '').trim();
 
-  return t.replace(LESS_THAN, '~').replace(GREATER_THAN, '~').replace(DOUBLE_QUOTES, "'").slice(0, 48);
+  return t
+    .replace(LESS_THAN, '~')
+    .replace(GREATER_THAN, '~')
+    .replace(DOUBLE_QUOTES, "'")
+    .slice(0, MAX_MEMBER_TEXT);
 };
 
 const VIS = { public: '+', protected: '#', package: '~', private: '-' } as const;
@@ -333,7 +349,7 @@ export interface ClassOptions {
 }
 
 export function classDiagram(s: Snapshot, types: TypeDecl[], o: ClassOptions = {}): string {
-  const max = o.max ?? 40;
+  const max = o.max ?? MAX_CLASSES;
 
   const list =
     types.length > max ? [...types].sort((a, b) => degree(s, b) - degree(s, a)).slice(0, max) : types;
@@ -344,7 +360,7 @@ export function classDiagram(s: Snapshot, types: TypeDecl[], o: ClassOptions = {
 
   if (types.length > list.length)
     out.push(`  %% ${types.length - list.length} type(s) masqué(s) : seuls les plus connectés sont affichés`);
-  const nm = o.members ?? 5;
+  const nm = o.members ?? MAX_MEMBERS;
 
   for (const t of list) {
     pushClass({ ids, t, o, nm, out });
@@ -414,7 +430,7 @@ function layersDiagram(p: PatternInstance): string {
 
   for (const l of ls)
     out.push(
-      `  ${ids.get(l.name)}["${esc(l.name)}<br/>${[...l.packages.slice(0, 4).map(esc), ...(l.packages.length > 4 ? [`+${l.packages.length - 4}`] : [])].join('<br/>')}<br/>${l.files} fichier${l.files > 1 ? 's' : ''}"]`,
+      `  ${ids.get(l.name)}["${esc(l.name)}<br/>${[...l.packages.slice(0, MAX_PACKAGES).map(esc), ...(l.packages.length > MAX_PACKAGES ? [`+${l.packages.length - MAX_PACKAGES}`] : [])].join('<br/>')}<br/>${l.files} fichier${l.files > 1 ? 's' : ''}"]`,
     );
   const bad: number[] = [];
 
@@ -468,7 +484,8 @@ function relationsDiagram(
   const linked = new Set(relations.flatMap((r) => [r.from, r.to]));
   const seen = new Map<string, PatternInstance['roles'][number]>();
 
-  for (const r of p.roles) if (linked.has(r.name) && !seen.has(r.name) && seen.size < 24) seen.set(r.name, r);
+  for (const r of p.roles)
+    if (linked.has(r.name) && !seen.has(r.name) && seen.size < MAX_LINKED_ROLES) seen.set(r.name, r);
 
   const id = (name: string) => {
     const r = seen.get(name)!;
@@ -495,7 +512,7 @@ function rolesDiagram(p: PatternInstance, s: Snapshot): string {
 
   return [
     'flowchart LR',
-    ...p.roles.slice(0, 20).map((r) => `  ${ids.get(r.name)}["${esc(r.name)}<br/>${esc(r.role)}"]`),
+    ...p.roles.slice(0, MAX_ROLES).map((r) => `  ${ids.get(r.name)}["${esc(r.name)}<br/>${esc(r.role)}"]`),
     ...s.links
       .filter((l) => p.roles.some((r) => r.projectId === l.from) && p.roles.some((r) => r.projectId === l.to))
       .map(
@@ -508,7 +525,7 @@ function rolesDiagram(p: PatternInstance, s: Snapshot): string {
 /** Échanges d'un point d'entrée HTTP jusqu'aux autres modules. */
 export function interfacesSequence(s: Snapshot): string {
   const ids = new Ids();
-  const ls = s.links.filter((l) => l.kind !== 'library').slice(0, 40);
+  const ls = s.links.filter((l) => l.kind !== 'library').slice(0, MAX_LINKS);
 
   const parts = new Set(
     ls.flatMap((l) =>

@@ -4,6 +4,8 @@ import * as P from '../../posix.ts';
 import type { Act, Ctx, Show, View, ViewAdapter } from '../ports.ts';
 import { parseTemplate, type Block, type Piece, type Tag, type Text } from './template.ts';
 
+const MAX_LABEL = 70;
+
 const CAMEL_CASE_BOUNDARY = /([a-z\d])([A-Z])/g;
 const QUESTION_MARK = /\?/;
 const TERNARY_STRING = /[?:]\s*'([^']+)'/g;
@@ -303,7 +305,7 @@ class TemplateReader {
 
     return short(
       this.attr(t, 'aria-label') ??
-        (LETTER_OR_DIGIT.test(own) && own.length < 70 ? own : undefined) ??
+        (LETTER_OR_DIGIT.test(own) && own.length < MAX_LABEL ? own : undefined) ??
         this.attr(t, 'actionLabel', 'label', 'heading', 'title', 'placeholder', 'alt', 'name') ??
         '',
     );

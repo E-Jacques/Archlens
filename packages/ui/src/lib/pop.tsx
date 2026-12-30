@@ -1,6 +1,9 @@
 import { render } from 'preact';
 import { GLOSSARY } from './glossary.ts';
 
+const GAP = 8;
+const EDGE = 12;
+
 let pop: HTMLElement | undefined;
 
 export function closePop(): void {
@@ -28,8 +31,8 @@ function popover(anchor: Element, title: string, text: string): void {
 
   const a = anchor.getBoundingClientRect();
 
-  pop.style.left = `${Math.max(8, Math.min(innerWidth - pop.offsetWidth - 8, a.left + a.width / 2 - pop.offsetWidth / 2))}px`;
-  pop.style.top = `${a.bottom + pop.offsetHeight + 12 > innerHeight ? a.top - pop.offsetHeight - 8 : a.bottom + 8}px`;
+  pop.style.left = `${Math.max(GAP, Math.min(innerWidth - pop.offsetWidth - GAP, a.left + a.width / 2 - pop.offsetWidth / 2))}px`;
+  pop.style.top = `${a.bottom + pop.offsetHeight + EDGE > innerHeight ? a.top - pop.offsetHeight - GAP : a.bottom + GAP}px`;
 }
 
 /** Mot souligné : sa définition apparaît au survol, au focus ou au toucher. */

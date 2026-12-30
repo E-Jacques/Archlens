@@ -17,6 +17,8 @@ import {
 import { html } from '@archlens/ui/html.ts';
 import type { Answer, Ask } from './protocol.ts';
 
+const MEGABYTE = 1e6;
+
 const wasm = (f: string) => fileURLToPath(new URL(`./grammaires/${f}`, import.meta.url));
 
 setGrammars({ wasm: (g) => wasm(`${g}.wasm`), init: { locateFile: () => wasm('web-tree-sitter.wasm') } });
@@ -58,7 +60,7 @@ async function view(a: Extract<Ask, { kind: 'analyse' }>): Promise<View> {
       await gh.load(t, {
         max: 1e9,
         onBytes: (n) => {
-          void say({ detail: `Téléchargement : ${Math.round(n / 1e6)} Mo` });
+          void say({ detail: `Téléchargement : ${Math.round(n / MEGABYTE)} Mo` });
         },
       }),
     ),

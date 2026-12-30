@@ -1,5 +1,8 @@
 import { options, type VNode } from 'preact';
 
+const MS_PER_MINUTE = 6e4;
+const MINUTES = { hour: 60, day: 1440, month: 43200 };
+
 const SPACE_BEFORE_PUNCTUATION = / (?=[?!:;»])/g;
 const SPACE_AFTER_QUOTE = /« /g;
 const DIACRITICS = /[\u0300-\u036f]/g;
@@ -15,14 +18,14 @@ export const capital = (s: string): string => s[0].toUpperCase() + s.slice(1);
 export const lastOf = (p: string): string => p.slice(p.lastIndexOf('/') + 1);
 
 export function ago(d: string | number): string {
-  const m = Math.max(1, (Date.now() - new Date(d).getTime()) / 6e4);
+  const m = Math.max(1, (Date.now() - new Date(d).getTime()) / MS_PER_MINUTE);
 
-  return m < 60
+  return m < MINUTES.hour
     ? `il y a ${Math.floor(m)} min`
-    : m < 1440
-      ? `il y a ${Math.floor(m / 60)} h`
-      : m < 43200
-        ? `il y a ${Math.floor(m / 1440)} j`
+    : m < MINUTES.day
+      ? `il y a ${Math.floor(m / MINUTES.hour)} h`
+      : m < MINUTES.month
+        ? `il y a ${Math.floor(m / MINUTES.day)} j`
         : new Date(d).toLocaleDateString('fr', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 

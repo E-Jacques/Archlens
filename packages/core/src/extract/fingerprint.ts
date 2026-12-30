@@ -1,6 +1,19 @@
 import type { FileFacts, Fn, Span } from '../model.ts';
 import type { N } from './common.ts';
 
+// Empreinte cyrb53 : ces valeurs font partie de l'algorithme.
+const SEED_A = 0xdeadbeef;
+const SEED_B = 0x41c6ce57;
+const STEP_A = 2654435761;
+const STEP_B = 1597334677;
+const MIX_A = 2246822507;
+const MIX_B = 3266489909;
+const SHIFT_A = 16;
+const SHIFT_B = 13;
+const TWO_POW_32 = 4294967296;
+const LOW_21_BITS = 2097151;
+const BASE_36 = 36;
+
 const STRING_OR_BLANKS = /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\s+/g;
 const STRING = /("(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`)/;
 const PUNCTUATION_SPACING = / ?([^\w$ ]) ?/g;
@@ -36,19 +49,19 @@ const squeeze = (s: string): string =>
 
 /** cyrb53 : court, rapide et sans dépendance. Il ne protège de rien, il compare. */
 function hash(s: string): string {
-  let [a, b] = [0xdeadbeef, 0x41c6ce57];
+  let [a, b] = [SEED_A, SEED_B];
 
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
 
-    a = Math.imul(a ^ c, 2654435761);
-    b = Math.imul(b ^ c, 1597334677);
+    a = Math.imul(a ^ c, STEP_A);
+    b = Math.imul(b ^ c, STEP_B);
   }
 
-  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
-  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  a = Math.imul(a ^ (a >>> SHIFT_A), MIX_A) ^ Math.imul(b ^ (b >>> SHIFT_B), MIX_B);
+  b = Math.imul(b ^ (b >>> SHIFT_A), MIX_A) ^ Math.imul(a ^ (a >>> SHIFT_B), MIX_B);
 
-  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  return (TWO_POW_32 * (LOW_21_BITS & b) + (a >>> 0)).toString(BASE_36);
 }
 
 /** Remplace des intervalles par des blancs, en une seule passe. */

@@ -15,6 +15,11 @@ import { SIGN, TONE } from './delta.ts';
 import { showProject, showType } from './sheets.tsx';
 import { openSheet, ui, type Surface } from './state.ts';
 
+const ICON = { plain: 20, big: 24 };
+/** Ce qui recouvre la carte : la barre du haut, les boutons, et l'air autour. */
+const MAP_PAD = { top: 30, topPhone: 26, leastTopPhone: 156, buttons: 70, side: 14 };
+const ZOOM_STEP = 1.5;
+
 const INLINE_CODE = /(`[^`]+`)/;
 
 export const TONES = TONE;
@@ -23,7 +28,7 @@ export type Kids = ComponentChildren;
 
 export const Severity = ({ of, big }: { of: string; big?: boolean }) => (
   <p class={`grav ${SEV.indexOf(of) > 2 ? 'soft' : 'mal'}`}>
-    <Ico name={of as IconName} size={big ? 24 : 20} />
+    <Ico name={of as IconName} size={big ? ICON.big : ICON.plain} />
     {capital(of)}
   </p>
 );
@@ -248,10 +253,10 @@ function coveredBy(b: number): ReturnType<Pad> {
     ui.trail.length ? (document.querySelector<HTMLElement>('.fiche')?.offsetWidth ?? 0) : 0;
 
   return [
-    PHONE.matches ? Math.max(b + 26, 156) : b + 30,
-    PHONE.matches ? 14 : 70 + wide(),
-    covered() + 14,
-    14,
+    PHONE.matches ? Math.max(b + MAP_PAD.topPhone, MAP_PAD.leastTopPhone) : b + MAP_PAD.top,
+    PHONE.matches ? MAP_PAD.side : MAP_PAD.buttons + wide(),
+    covered() + MAP_PAD.side,
+    MAP_PAD.side,
   ];
 }
 
@@ -304,10 +309,10 @@ export function MapScreen({ id, draw, top, panel, panelClass = '', label, at = '
 function ZoomButtons() {
   return (
     <div class="zoom">
-      <button aria-label="Agrandir" onClick={() => ui.map?.zoom(1.5)}>
+      <button aria-label="Agrandir" onClick={() => ui.map?.zoom(ZOOM_STEP)}>
         +
       </button>
-      <button aria-label="Réduire" onClick={() => ui.map?.zoom(1 / 1.5)}>
+      <button aria-label="Réduire" onClick={() => ui.map?.zoom(1 / ZOOM_STEP)}>
         −
       </button>
       <button aria-label="Tout voir" title="Tout voir" onClick={() => ui.map?.fit()}>

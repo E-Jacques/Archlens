@@ -12,6 +12,10 @@ import { Chooser, Diagram, Locs, Page, Rich, Segmented, Tag, Where } from './par
 import { showType } from './sheets.tsx';
 import { replaceAddress, closeSheet, repaint, stacked } from './state.ts';
 
+const MOST_UNFILTERED = 12;
+const MOST = { violations: 8, places: 4, names: 8, usages: 10, evidence: 3 };
+const LEVELS = [1, 2, 3];
+
 const CONF: Record<string, [number, string]> = {
   haute: [3, 'Élevée'],
   moyenne: [2, 'Moyenne'],
@@ -20,11 +24,9 @@ const CONF: Record<string, [number, string]> = {
 
 const Bars = ({ level }: { level: number }) => (
   <span class="barres" aria-hidden="true">
-    {[1, 2, 3]
-      .filter((i) => i <= level)
-      .map((i) => (
-        <i key={i} />
-      ))}
+    {LEVELS.filter((i) => i <= level).map((i) => (
+      <i key={i} />
+    ))}
   </span>
 );
 
@@ -156,7 +158,7 @@ function PatternList({ text, setText, row, xs }: PatternListProps) {
 
   return (
     <section class="pan liste" aria-label="Patterns reconnus">
-      {all.length > 12 ? (
+      {all.length > MOST_UNFILTERED ? (
         <input
           type="search"
           placeholder="Filtrer"
@@ -195,7 +197,7 @@ function FamilyFilter({
   family: string;
   setFamily: (value: string) => void;
 }) {
-  return all.length > 12 && families.length > 1 ? (
+  return all.length > MOST_UNFILTERED && families.length > 1 ? (
     <div class="outils">
       <Segmented
         options={[
@@ -272,14 +274,14 @@ function Violations({ p }: { p: PatternRow }) {
         {n(p.violations.length, 'dépendance à contresens', 'dépendances à contresens')}
       </h3>
       <ul>
-        {p.violations.slice(0, 8).map((v, i) => (
+        {p.violations.slice(0, MOST.violations).map((v, i) => (
           <li key={i}>
             <b>{v.from}</b>
             {' → '}
             <b>{v.to}</b>
             <br />
             {v.message}
-            <Locs of={v.locs.slice(0, 4)} />
+            <Locs of={v.locs.slice(0, MOST.places)} />
           </li>
         ))}
       </ul>
@@ -295,7 +297,7 @@ function Roles({ roles }: { roles: [string, PatternRole[] | undefined][] }) {
         <div key={r} class="role">
           <span class="soft">{r}</span>
           <div class="puces">
-            {xs!.slice(0, 8).map((x) =>
+            {xs!.slice(0, MOST.names).map((x) =>
               x.typeId ? (
                 <button class="puce" onClick={() => showType(x.typeId!)}>
                   {x.name}
@@ -304,7 +306,9 @@ function Roles({ roles }: { roles: [string, PatternRole[] | undefined][] }) {
                 <b>{x.name}</b>
               ),
             )}
-            {xs!.length > 8 ? <span class="soft">{`et ${xs!.length - 8} autres`}</span> : null}
+            {xs!.length > MOST.names ? (
+              <span class="soft">{`et ${xs!.length - MOST.names} autres`}</span>
+            ) : null}
           </div>
         </div>
       ))}
@@ -324,7 +328,7 @@ function Usage({ p, sure, level }: { p: PatternRow; sure: string; level: number 
       {p.usageSites.length ? (
         <details>
           <summary>{`Déjà utilisé dans ${n(p.usageSites.length, 'endroit')}`}</summary>
-          {p.usageSites.slice(0, 10).map((u) => (
+          {p.usageSites.slice(0, MOST.usages).map((u) => (
             <div>
               {u.what}
               <div class="locs">
@@ -344,7 +348,7 @@ function Usage({ p, sure, level }: { p: PatternRow; sure: string; level: number 
         </h3>
       )}
       <p class="soft">
-        <Rich>{p.evidence.slice(0, 3).join(' ; ')}</Rich>.
+        <Rich>{p.evidence.slice(0, MOST.evidence).join(' ; ')}</Rich>.
       </p>
     </section>
   );

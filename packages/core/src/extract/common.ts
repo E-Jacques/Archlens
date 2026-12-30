@@ -14,6 +14,9 @@ import type {
   TypeKind,
 } from '../model.ts';
 
+const MAX_CONDITION = 90;
+const MAX_COLLECTION = 50;
+
 const COMMENT_NODE = /^(?:line_|block_)?comment$/;
 const COMMENT_START = /\/[/*]/;
 const LINE_BREAK = /\s*\n\s*/g;
@@ -152,7 +155,7 @@ const short = (n: N | null | undefined): string => {
     .replace(BLANKS, ' ')
     .replace(PARENTHESIZED, (all, x: string) => (balanced(x) ? x : all));
 
-  return t.length > 90 ? `${t.slice(0, 89)}…` : t;
+  return t.length > MAX_CONDITION ? `${t.slice(0, MAX_CONDITION - 1)}…` : t;
 };
 
 function balanced(s: string): boolean {
@@ -170,7 +173,7 @@ function balanced(s: string): boolean {
 export const eachFlow = (a: N, over: string, vars: string[]): Flow => ({
   kind: 'boucle',
   group: a.startIndex,
-  label: `pour chaque ${vars[0] ? `${vars[0]} de ` : 'élément de '}${over.length > 50 ? `${over.slice(0, 49)}…` : over}`,
+  label: `pour chaque ${vars[0] ? `${vars[0]} de ` : 'élément de '}${over.length > MAX_COLLECTION ? `${over.slice(0, MAX_COLLECTION - 1)}…` : over}`,
   start: a.startIndex,
   end: a.endIndex,
 });

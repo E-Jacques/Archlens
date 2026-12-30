@@ -13,6 +13,15 @@ import { head, idents, type Index } from '../analysis/index.ts';
 import { isDouble } from '../analysis/resolver.ts';
 import { lacking } from './clues.ts';
 import { Shapes, type Kit, type Variant, type User, type Front } from './shapes.ts';
+import { CLUE, confidenceOf, MAX_INCOMPLETE_SCORE, MAX_SCORE, MIN_SCORE, SHOWN, START } from './scale.ts';
+
+const MAX_COMPONENT_METHODS = 5;
+/** Une méthode plus longue ne se contente pas de traduire un appel. */
+const THIN_METHOD_LINES = 12;
+const MIN_FOLDERS = 3;
+/** Sans le nom pour le dire, il faut coordonner au moins autant de types. */
+const MIN_UNNAMED_PARTS = 4;
+const MAX_CHAIN_DEPTH = 4;
 
 const WRAPPED_VALUE = /^(?:Some|Ok|Rc::clone|Arc::clone)\(/;
 const REFERENCE_SIGILS = /^[(&*!]+(mut\s+)?/;
@@ -278,7 +287,7 @@ class PatternDetector {
         this.emit(
           'Singleton',
           t,
-          0.95,
+          START.certain,
           [this.role('Singleton', t)],
           ['enum à constante unique INSTANCE'],
           [`Accès : \`${t.name}.${t.variants[0]}\`.`],
@@ -309,7 +318,7 @@ class PatternDetector {
     this.emit(
       'Singleton',
       t,
-      (locked ? 0.75 : 0.35) + (access ? 0.2 : 0.1),
+      (locked ? START.solid : START.unlockedSingleton) + (access ? CLUE.strong : CLUE.light),
       [this.role('Singleton', t), ...(access ? [this.role("point d'accès", t, access)] : [])],
       [
         `champ statique \`${st[0].name}\` de type ${t.name}`,
@@ -348,7 +357,7 @@ class PatternDetector {
         this.emit(
           'Singleton',
           t,
-          0.9,
+          START.sure,
           [this.role('Singleton', t), this.role('holder', holder), this.role("point d'accès", t, acc)],
           ['instance portée par une classe interne chargée à la demande'],
           [`Accès : \`${t.name}.${acc.name}()\`. Paresseux et sûr entre threads.`],
@@ -367,7 +376,7 @@ class PatternDetector {
           this.emit(
             'Singleton',
             t,
-            0.8,
+            START.strong,
             [
               this.role('Singleton', t),
               { role: "point d'accès", name: s.name, loc: { file: f.path, line: s.line } },
@@ -422,7 +431,7 @@ class PatternDetector {
     this.emit(
       'Builder',
       t,
-      0.65 + (named ? 0.25 : 0) + (product ? 0.05 : 0),
+      START.likely + (named ? CLUE.heavy : 0) + (product ? CLUE.faint : 0),
       [
         this.role('Builder', t),
         ...(product && product !== t ? [this.role('Produit', product)] : []),
@@ -430,14 +439,14 @@ class PatternDetector {
       ],
       [
         `${fluent.length} étapes fluides (${fluent
-          .slice(0, 4)
+          .slice(0, SHOWN.some)
           .map((m) => m.name)
           .join(', ')})`,
         `méthode terminale \`${this.sig(make[0])}\``,
       ],
       [
         `Enchaîner ${fluent
-          .slice(0, 3)
+          .slice(0, SHOWN.few)
           .map((m) => `\`.${m.name}(…)\``)
           .join('')} puis \`.${make[0].name}()\`.`,
         checks
@@ -459,7 +468,7 @@ class PatternDetector {
       this.emit(
         'Builder',
         t,
-        0.9,
+        START.sure,
         [this.role('Produit', t)],
         [`généré par \`${lombok.text}\``],
         [`\`${t.name}.builder()…build()\`.`],
@@ -481,7 +490,7 @@ class PatternDetector {
       this.emit(
         'Prototype',
         t,
-        0.65 + (subs.length ? 0.2 : 0),
+        START.likely + (subs.length ? CLUE.strong : 0),
         [this.role('Prototype', t), ...subs.map((s) => this.role('Prototype concret', s))],
         [`\`${this.sig(cl)}\` renvoie une copie`, ...(cloneable ? ['implémente Cloneable'] : [])],
         [`Copier avec \`.${cl.name}()\` plutôt que de reconstruire.`],
@@ -506,13 +515,13 @@ class PatternDetector {
         this.emit(
           'Iterator',
           g[0].t,
-          0.9,
+          START.sure,
           g.map((i) => this.role(i.r, i.t)),
-          [`${g.length} types parcourables`, ...g.slice(0, 3).map((i) => i.ev)],
+          [`${g.length} types parcourables`, ...g.slice(0, SHOWN.few).map((i) => i.ev)],
           [g[0].use],
           `${g.length} types`,
         );
-      else for (const i of g) this.emit('Iterator', i.t, 0.9, [this.role(i.r, i.t)], [i.ev], [i.use]);
+      else for (const i of g) this.emit('Iterator', i.t, START.sure, [this.role(i.r, i.t)], [i.ev], [i.use]);
     }
   }
 
@@ -570,7 +579,7 @@ class PatternDetector {
     this.emit(
       'Visitor',
       v,
-      0.8 + (vs.length ? 0.15 : 0),
+      START.strong + (vs.length ? CLUE.solid : 0),
       [
         this.role('Visiteur', v),
         ...vs.map((x) => this.role('Visiteur concret', x)),
@@ -579,7 +588,7 @@ class PatternDetector {
       ],
       [
         `${visits.length} méthodes visit* (${visits
-          .slice(0, 3)
+          .slice(0, SHOWN.few)
           .map((m) => m.name)
           .join(', ')})`,
         `double dispatch par accept() dans ${this.names(conc)}`,
@@ -615,7 +624,7 @@ class PatternDetector {
       this.emit(
         'Interpreter',
         t,
-        0.85,
+        START.clear,
         [
           this.role('Expression', t),
           ...non.map((s) => this.role('Expression composée', s)),
@@ -723,7 +732,7 @@ class PatternDetector {
     this.emit(
       'Composite',
       s,
-      0.85 + (leaves.length ? 0.1 : 0),
+      START.clear + (leaves.length ? CLUE.light : 0),
       [this.role('Composant', s), this.role('Composite', d), ...leaves.map((l) => this.role('Feuille', l))],
       [
         `\`${d.name}.${kidsField.f.name}\` : collection de ${s.name}`,
@@ -771,7 +780,7 @@ class PatternDetector {
     this.emit(
       'Proxy',
       s,
-      0.7 + (w.proxy.some((p) => p.why.startsWith('nom')) ? 0.2 : 0),
+      START.good + (w.proxy.some((p) => p.why.startsWith('nom')) ? CLUE.strong : 0),
       [
         this.role('Sujet', s),
         ...subjects.map((x) => this.role('Sujet réel', x)),
@@ -805,15 +814,15 @@ class PatternDetector {
     this.emit(
       'Decorator',
       s,
-      0.75 +
-        (subjects.length ? 0.1 : 0) +
-        (all.length > 1 || all.some((d) => DECORATOR_NAME.test(d.name)) ? 0.1 : 0),
+      START.solid +
+        (subjects.length ? CLUE.light : 0) +
+        (all.length > 1 || all.some((d) => DECORATOR_NAME.test(d.name)) ? CLUE.light : 0),
       [
         this.role('Composant', s),
         ...subjects.map((x) => this.role('Composant concret', x)),
         ...all.map((d) => this.role(d.isAbstract ? 'Décorateur abstrait' : 'Décorateur', d)),
       ],
-      w.ev.slice(0, 4),
+      w.ev.slice(0, SHOWN.some),
       [
         `Envelopper à la construction : \`${all.find((d) => !d.isAbstract)?.name ?? all[0].name}(${subjects[0]?.name ?? s.name})\` ; le résultat reste un \`${s.name}\`.`,
         `Nouveau décorateur : ${this.implVerb(s)} \`${s.name}\`, garder une référence et déléguer ${this.sigs(s, 2)}.`,
@@ -850,7 +859,7 @@ class PatternDetector {
     // ================================================================ Command, Observer, Memento, Mediator
 
     for (const t of this.types.filter(
-      (x) => x.isAbstract && this.own(x).length > 0 && this.own(x).length <= 5,
+      (x) => x.isAbstract && this.own(x).length > 0 && this.own(x).length <= MAX_COMPONENT_METHODS,
     )) {
       this.detectCommand(t);
     }
@@ -883,7 +892,7 @@ class PatternDetector {
     this.emit(
       'Command',
       t,
-      0.6 + (undo ? 0.2 : 0) + (named ? 0.1 : 0) + (cs.length > 1 ? 0.08 : 0),
+      START.possible + (undo ? CLUE.strong : 0) + (named ? CLUE.light : 0) + (cs.length > 1 ? CLUE.small : 0),
       [
         this.role('Commande', t),
         ...cs.map((c) => this.role('Commande concrète', c)),
@@ -955,7 +964,7 @@ class PatternDetector {
     this.emit(
       'Observer',
       s,
-      0.6 + (evt ? 0.25 : 0) + (obs.length ? 0.1 : 0),
+      START.possible + (evt ? CLUE.heavy : 0) + (obs.length ? CLUE.light : 0),
       [
         this.role('Sujet', s),
         ...(o ? [this.role('Observateur', o)] : []),
@@ -1012,9 +1021,9 @@ class PatternDetector {
       this.emit(
         'Observer',
         s,
-        0.85,
+        START.clear,
         [this.role('Sujet', s)],
-        [`étend EventEmitter et émet ${ev.slice(0, 5).join(', ')}`],
+        [`étend EventEmitter et émet ${ev.slice(0, SHOWN.handful).join(', ')}`],
         [`\`.on(${ev[0]}, callback)\` ; penser à \`.off(…)\`.`],
         'EventEmitter',
       );
@@ -1045,7 +1054,7 @@ class PatternDetector {
       this.emit(
         'Observer',
         e,
-        0.85,
+        START.clear,
         [
           this.role('Événement', e),
           ...pubs.map((p) => this.role('Émetteur', p)),
@@ -1091,7 +1100,7 @@ class PatternDetector {
         this.emit(
           'Memento',
           o,
-          0.75 + (care.length ? 0.15 : 0),
+          START.solid + (care.length ? CLUE.solid : 0),
           [this.role('Créateur', o), this.role('Memento', m), ...care.map((c) => this.role('Gardien', c))],
           [`\`${s.name}()\` crée ${m.name}, \`${r.name}()\` le relit`],
           [`Sauver avec \`${s.name}()\`, restaurer avec \`${r.name}(…)\`.`],
@@ -1137,7 +1146,7 @@ class PatternDetector {
     this.emit(
       'Mediator',
       m,
-      0.58 + (MEDIATOR_NAME.test(m.name) ? 0.25 : 0) + (itf ? 0.1 : 0),
+      START.mediator + (MEDIATOR_NAME.test(m.name) ? CLUE.heavy : 0) + (itf ? CLUE.light : 0),
       [
         ...(itf ? [this.role('Médiateur', itf)] : []),
         this.role('Médiateur concret', m),
@@ -1205,7 +1214,10 @@ class PatternDetector {
     this.emit(
       'Factory Method',
       t,
-      0.65 + (uses ? 0.2 : 0) + (slots[0].by.length > 1 ? 0.1 : 0) + (CREATOR_NAME.test(t.name) ? 0.05 : 0),
+      START.likely +
+        (uses ? CLUE.strong : 0) +
+        (slots[0].by.length > 1 ? CLUE.light : 0) +
+        (CREATOR_NAME.test(t.name) ? CLUE.faint : 0),
       [
         this.role('Créateur', t),
         ...slots[0].by.map((s) => this.role('Créateur concret', s)),
@@ -1268,7 +1280,7 @@ class PatternDetector {
     this.emit(
       'Abstract Factory',
       t,
-      0.8 + (subs.length > 1 ? 0.15 : 0),
+      START.strong + (subs.length > 1 ? CLUE.solid : 0),
       [
         this.role('Fabrique abstraite', t),
         ...subs.map((s) => this.role('Fabrique concrète', s)),
@@ -1359,7 +1371,7 @@ class PatternDetector {
     this.emit(
       'Factory Method',
       p,
-      0.8 + (FACTORY_CALL.test(c.name) ? 0.1 : 0),
+      START.strong + (FACTORY_CALL.test(c.name) ? CLUE.light : 0),
       [holder, this.role('Produit', p), ...made.map((m) => this.role('Produit concret', m))],
       [`\`${c.name}()\` choisit entre ${this.names(made)}`],
       [
@@ -1385,7 +1397,7 @@ class PatternDetector {
     this.emit(
       'Abstract Factory',
       s,
-      0.85,
+      START.clear,
       this.familyRoles(s, k, contracts),
       [
         `${k.families.length} familles (${k.families.map((f) => `\`${f.name}\``).join(', ')}) fournissent les mêmes ${contracts.length} pièces : ${this.names(contracts)}`,
@@ -1522,7 +1534,10 @@ class PatternDetector {
     this.emit(
       'Strategy',
       s,
-      0.7 + (algo ? 0.15 : 0) + (this.own(s).length <= 2 ? 0.05 : 0) + (real.length > 2 ? 0.05 : 0),
+      START.good +
+        (algo ? CLUE.solid : 0) +
+        (this.own(s).length <= 2 ? CLUE.faint : 0) +
+        (real.length > 2 ? CLUE.faint : 0),
       [
         this.role('Stratégie', s),
         ...impl.map((i) => this.role(isDouble(i) ? 'Double de test' : 'Stratégie concrète', i)),
@@ -1640,7 +1655,7 @@ class PatternDetector {
     this.emit(
       'Bridge',
       br.t,
-      0.6 + (ref.length > 1 ? 0.15 : 0) + (br.t.isAbstract ? 0.05 : 0),
+      START.possible + (ref.length > 1 ? CLUE.solid : 0) + (br.t.isAbstract ? CLUE.faint : 0),
       [
         this.role('Abstraction', br.t),
         ...ref.map((r) => this.role('Abstraction raffinée', r)),
@@ -1663,7 +1678,7 @@ class PatternDetector {
     this.emit(
       'State',
       st.t,
-      0.65 + (STATE_NAME.test(s.name) ? 0.2 : 0) + (back.length ? 0.1 : 0),
+      START.likely + (STATE_NAME.test(s.name) ? CLUE.strong : 0) + (back.length ? CLUE.light : 0),
       [this.role('Contexte', st.t), this.role('État', s), ...impl.map((i) => this.role('État concret', i))],
       [
         `\`${st.reassign!.name}()\` remplace \`${st.f!.f.name}\``,
@@ -1716,7 +1731,7 @@ class PatternDetector {
     this.emit(
       'Template Method',
       t,
-      0.7 + (tpl.h.length > 1 ? 0.15 : 0) + (subs.length > 1 ? 0.1 : 0),
+      START.good + (tpl.h.length > 1 ? CLUE.solid : 0) + (subs.length > 1 ? CLUE.light : 0),
       [
         this.role('Modèle', t),
         this.role('squelette', t, tpl.m),
@@ -1753,7 +1768,7 @@ class PatternDetector {
 
     const named = ADAPTER_NAME.test(a.name);
     const ext = cand[0] && !cand[0].f.type;
-    const thin = cand[0] && cand[0].ms.every((m) => m.endLine - m.line < 12);
+    const thin = cand[0] && cand[0].ms.every((m) => m.endLine - m.line < THIN_METHOD_LINES);
 
     if (cand.length !== 1 && !(named && cand.length)) return;
     this.emitAdapter({ target, a, cand, named, ext, thin });
@@ -1766,7 +1781,7 @@ class PatternDetector {
     this.emit(
       'Adapter',
       a,
-      0.3 + (named ? 0.4 : 0) + (ext ? 0.12 : 0) + (full && thin ? 0.12 : 0),
+      START.guess + (named ? CLUE.decisive : 0) + (ext ? CLUE.fair : 0) + (full && thin ? CLUE.fair : 0),
       [
         this.role('Cible', target),
         this.role('Adaptateur', a),
@@ -1840,16 +1855,18 @@ class PatternDetector {
       this.emit(
         'Facade',
         s,
-        0.7 + (f.folders.length > 3 ? 0.1 : 0) + (callers.length > 1 ? 0.05 : 0),
+        START.good +
+          (f.folders.length > MIN_FOLDERS ? CLUE.light : 0) +
+          (callers.length > 1 ? CLUE.faint : 0),
         [
           { role: 'Façade', typeId: s.id, name: s.name, loc: s.loc },
           ...f.folders.map((d) => ({ role: 'Sous-système', name: d.name, loc: d.loc })),
-          ...callers.slice(0, 8).map((c) => ({ role: 'Appelant', ...c })),
+          ...callers.slice(0, SHOWN.several).map((c) => ({ role: 'Appelant', ...c })),
         ],
         [
           `\`${s.name}\` coordonne ${f.folders.length} dossiers (${f.folders
             .map((d) => d.name)
-            .slice(0, 5)
+            .slice(0, SHOWN.handful)
             .join(', ')})`,
           `${callers.length} appelant${callers.length > 1 ? 's' : ''} dans d’autres ${this.ix.projects.filter((p) => p.files).length > 1 ? 'modules' : 'dossiers'}`,
         ],
@@ -1859,17 +1876,21 @@ class PatternDetector {
           ...(f.around.length
             ? {
                 missing: [
-                  `Des appelants qui s’en contentent : ils passent aussi directement par ${f.around.slice(0, 4).join(', ')}.`,
+                  `Des appelants qui s’en contentent : ils passent aussi directement par ${f.around.slice(0, SHOWN.some).join(', ')}.`,
                 ],
               }
             : {}),
-          relations: [
-            ...callers.slice(0, 8).map((c) => ({ from: c.name, to: s.name, kind: 'utilise' as const })),
-            ...f.folders.map((d) => ({ from: s.name, to: d.name, kind: 'utilise' as const })),
-          ],
+          relations: this.frontRelations(s.name, callers, f),
         },
       );
     }
+  }
+
+  private frontRelations(name: string, callers: { name: string }[], f: Front) {
+    return [
+      ...callers.slice(0, SHOWN.several).map((c) => ({ from: c.name, to: name, kind: 'utilise' as const })),
+      ...f.folders.map((d) => ({ from: name, to: d.name, kind: 'utilise' as const })),
+    ];
   }
 
   private detectFacade(t: TypeDecl): void {
@@ -1890,13 +1911,13 @@ class PatternDetector {
 
     const named = FACADE_NAME.test(t.name);
 
-    if (!orch.length || kinds.size < (named ? 2 : 4)) return;
+    if (!orch.length || kinds.size < (named ? 2 : MIN_UNNAMED_PARTS)) return;
     if (sub.some((f) => this.fieldsOf(f.type!).some((g) => g.type === t))) return;
 
     this.emit(
       'Facade',
       t,
-      0.45 + (named ? 0.4 : 0) + (kinds.size >= 4 ? 0.07 : 0),
+      START.weak + (named ? CLUE.decisive : 0) + (kinds.size >= MIN_UNNAMED_PARTS ? CLUE.minor : 0),
       [this.role('Façade', t), ...[...kinds].map((k) => this.role('Sous-système', k!))],
       [`\`${orch[0].name}()\` coordonne plusieurs des ${kinds.size} collaborateurs`],
       [
@@ -1929,7 +1950,7 @@ class PatternDetector {
       this.emit(
         'Flyweight',
         t,
-        0.7 + (FLYWEIGHT_NAME.test(t.name) ? 0.15 : 0) - (mutable ? 0.15 : 0),
+        START.good + (FLYWEIGHT_NAME.test(t.name) ? CLUE.solid : 0) - (mutable ? CLUE.solid : 0),
         [this.role('Fabrique de flyweights', t), this.role('Flyweight', cache.type!)],
         [
           `\`${m.name}()\` réutilise une instance de \`${cache.f.name}\` ou la crée`,
@@ -1978,7 +1999,7 @@ class PatternDetector {
     if (m) return { field: m[1], each: false };
     const id = LEADING_IDENTIFIER.exec(e)?.[0];
 
-    if (!id || depth > 4) return undefined;
+    if (!id || depth > MAX_CHAIN_DEPTH) return undefined;
 
     for (const l of fn.loops)
       if (l.vars.includes(id) && l.over !== id) {
@@ -2074,9 +2095,9 @@ class PatternDetector {
     variant?: string,
     more: Pick<PatternInstance, 'missing' | 'relations'> = {},
   ): void {
-    const score = more.missing?.length ? Math.min(sure, 0.6) : sure;
+    const score = more.missing?.length ? Math.min(sure, MAX_INCOMPLETE_SCORE) : sure;
 
-    if (score < 0.5) return;
+    if (score < MIN_SCORE) return;
     const seen = new Set<string>();
 
     const rs = roles.filter((r) => {
@@ -2087,7 +2108,7 @@ class PatternDetector {
 
     const sites = this.findUsageSites(rs, subject);
 
-    const s = Math.min(score, 0.98);
+    const s = Math.min(score, MAX_SCORE);
 
     this.out.push({
       key: `${pattern}|${subject.project}|${subject.name}`,
@@ -2096,13 +2117,13 @@ class PatternDetector {
       project: subject.project,
       subject: subject.name,
       score: Math.round(s * 100) / 100,
-      confidence: s >= 0.8 ? 'haute' : s >= 0.65 ? 'moyenne' : 'faible',
+      confidence: confidenceOf(s),
       roles: rs,
       evidence,
       usage,
       ...lacking(pattern, s, more.missing),
       ...(more.relations ? { relations: more.relations } : {}),
-      usageSites: sites.slice(0, 15),
+      usageSites: sites.slice(0, SHOWN.lots),
     });
   }
 
@@ -2186,7 +2207,7 @@ class PatternDetector {
     this.emit(
       'Chain of Responsibility',
       s,
-      0.8 + (hs.length > 1 ? 0.15 : 0),
+      START.strong + (hs.length > 1 ? CLUE.solid : 0),
       [
         this.role('Traitant', s),
         ...(holder !== s

@@ -24,6 +24,15 @@ import { showType, TieList } from './sheets.tsx';
 import { go, ui } from './state.ts';
 import { describe, outer, system, ties, type System, type Tie } from './ties.ts';
 
+/** Avec peu de systèmes, l'arbre s'ouvre déplié. */
+const MOST_OPEN_SYSTEMS = 6;
+const MOST_ANCESTORS = 20;
+const INDENT = { first: 8, step: 20 };
+const MOST_LINKS = { grouped: 4, plain: 8 };
+/** Combien de classes un diagramme montre avec leurs membres. */
+const MOST_DETAILED = { many: 6, few: 12 };
+const MOST_CLASSES_DRAWN = { first: 30, more: 120 };
+
 const rows = (id: string) => typesOf(id);
 const opened = new Set<string>();
 
@@ -124,14 +133,15 @@ function nodes(s: System) {
 
 /** Déplie le chemin jusqu'à ce qui est montré. Au premier affichage, un petit dépôt s'ouvre en entier. */
 function openPathTo(k: string, id: string): void {
-  if (!opened.size && V.systems.length < 7) V.systems.forEach((s) => opened.add(`s:${s.id}`));
+  if (!opened.size && V.systems.length < MOST_OPEN_SYSTEMS + 1)
+    V.systems.forEach((s) => opened.add(`s:${s.id}`));
   opened.add(`${k}:${id}`);
 
   if (k === 'm') {
     opened.add(`s:${systemOf.get(id)}`);
     for (
       let q = projects.get(projects.get(id)!.parent!), i = 0;
-      q && i < 20;
+      q && i < MOST_ANCESTORS;
       q = projects.get(q.parent!), i++
     )
       opened.add(q.files ? `m:${q.id}` : `s:${q.id}`);
@@ -177,7 +187,7 @@ function TreeRow({
     <div class="li-rang">
       <button
         class={`li ${cls}${at === here ? ' ici' : ''}`}
-        style={`padding-left:${8 + depth * 20}px`}
+        style={`padding-left:${INDENT.first + depth * INDENT.step}px`}
         title={title}
         aria-expanded={kids ? on : undefined}
         aria-current={at === here ? 'true' : undefined}
@@ -225,7 +235,9 @@ class TreeRows {
   }
 
   private push(row: Omit<TreeRowProps, 'here' | 'filtered' | 'redraw'>): void {
-    this.out.push(<TreeRow key={row.at} {...row} here={this.here} filtered={!!this.s} redraw={this.redraw} />);
+    this.out.push(
+      <TreeRow key={row.at} {...row} here={this.here} filtered={!!this.s} redraw={this.redraw} />,
+    );
   }
 
   private system(sys: System): void {
@@ -373,7 +385,7 @@ function UsedBy({ near, by, via }: { near: [string, string]; by: Tie[]; via: boo
         none={near[1]}
         act={toModule}
         via={via ? 'to' : undefined}
-        max={via ? 4 : 8}
+        max={via ? MOST_LINKS.grouped : MOST_LINKS.plain}
       />
     </section>
   );
@@ -392,7 +404,7 @@ function ReliesOn({ far, on, via }: { far: [string, string]; on: Tie[]; via: boo
         none={far[1]}
         act={toModule}
         via={via ? 'from' : undefined}
-        max={via ? 4 : 8}
+        max={via ? MOST_LINKS.grouped : MOST_LINKS.plain}
       />
     </section>
   );
@@ -657,8 +669,11 @@ function ClassPanel({ ids, pack, cls, title = 'Ses classes' }: ClassPanelProps) 
 
   const parts = partsOf(ids);
   const [part, setPart] = useState(!many && parts.some((p) => p[0] === pack) ? pack! : '');
-  const [level, setLevel] = useState<number>(whole.length > (many ? 6 : 12) ? 0 : 1);
-  const [max, setMax] = useState(30);
+
+  const detailed = many ? MOST_DETAILED.many : MOST_DETAILED.few;
+  const [level, setLevel] = useState<number>(whole.length > detailed ? 0 : 1);
+
+  const [max, setMax] = useState(MOST_CLASSES_DRAWN.first);
 
   if (!whole.length) return <NoClass title={title} />;
 
@@ -710,7 +725,7 @@ function PartChoice({ names, many, part, setPart, setMax }: PartChoiceProps) {
         value={part}
         onPick={(v) => {
           setPart(v);
-          setMax(30);
+          setMax(MOST_CLASSES_DRAWN.first);
         }}
         label={many ? 'Module' : 'Package'}
       />
@@ -737,7 +752,9 @@ function ClassesDrawing({ only, part, setOnly, d, max, setMax, many, ids, title 
       {d.hidden ? (
         <p class="soft">
           {`Les ${d.drawn.length} classes les plus reliées, sur ${d.drawn.length + d.hidden}. `}
-          {max < 120 ? <Link onClick={() => setMax(120)}>En montrer plus</Link> : null}
+          {max < MOST_CLASSES_DRAWN.more ? (
+            <Link onClick={() => setMax(MOST_CLASSES_DRAWN.more)}>En montrer plus</Link>
+          ) : null}
         </p>
       ) : null}
       {d.drawn.length ? (

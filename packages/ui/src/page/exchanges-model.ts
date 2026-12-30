@@ -1,6 +1,8 @@
 import { uniq } from '../lib/text.ts';
 import { points, R, V, type InterfaceRow, type Loc } from './data.ts';
 
+const REPLACED_BY = 'remplacée par ';
+
 const EXCHANGE_RULE = /^(INTERFACE|CANAL|CONTRAT|APPEL)/;
 
 interface Site {
@@ -134,7 +136,7 @@ class ExchangeBook {
       const calls = V.interfaces.filter((i) => i.label === x.label && i.role !== x.role);
 
       calls.forEach((c) => this.taken.add(c));
-      const after = x.details.find((d) => d.startsWith('remplacée par '))?.slice(14);
+      const after = x.details.find((d) => d.startsWith(REPLACED_BY))?.slice(REPLACED_BY.length);
 
       this.out.push({
         key: `r|${x.label}|${x.projectId}`,

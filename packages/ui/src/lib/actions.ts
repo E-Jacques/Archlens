@@ -1,6 +1,10 @@
 import { HOST } from './host.ts';
 import { typo } from './text.ts';
 
+const TOAST_MS = 1800;
+/** Le temps que le navigateur ait lu le fichier. */
+const DOWNLOAD_MS = 1000;
+
 export const store = {
   get<T>(k: string): T | null {
     try {
@@ -29,7 +33,7 @@ export function toast(text: string): void {
   box.textContent = typo(text);
   box.classList.add('on');
   clearTimeout(timer);
-  timer = setTimeout(() => box.classList.remove('on'), 1800);
+  timer = setTimeout(() => box.classList.remove('on'), TOAST_MS);
 }
 
 export function save(name: string, text: string, type = 'text/plain'): void {
@@ -41,7 +45,7 @@ export function save(name: string, text: string, type = 'text/plain'): void {
   });
 
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  setTimeout(() => URL.revokeObjectURL(a.href), DOWNLOAD_MS);
 }
 
 export async function copy(text: string, done = 'Copié'): Promise<void> {

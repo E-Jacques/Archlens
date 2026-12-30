@@ -1,6 +1,12 @@
 import type { Arg, Call, FileFacts, Fn, TypeDecl } from '../model.ts';
 import { idents, type Index } from './index.ts';
 
+/** Profondeur de recherche : au-delà, les renvois tournent sans doute en rond. */
+const MAX_TYPE_DEPTH = 6;
+const MAX_LOOKUP_DEPTH = 8;
+/** Départ déjà profond : il ne reste que deux renvois à suivre. */
+const NEAR_THE_END = 5;
+
 const TEST_DOUBLE_PATH = /(^|\/)(testing|test|mocks?|fakes?)(\/|\.)/i;
 
 const INLINE_FUNCTION =
@@ -177,7 +183,7 @@ export class Resolver {
     params: Record<string, string> = {},
     depth = 0,
   ): Val | undefined {
-    if (!text || depth > 6) return undefined;
+    if (!text || depth > MAX_TYPE_DEPTH) return undefined;
 
     const s = text.trim().replace(TYPE_MODIFIERS, '');
 
@@ -361,7 +367,7 @@ export class Resolver {
 
   /** Classe d'une variable, d'un champ ou du résultat d'une suite d'appels. */
   value(text: string, at: Target, depth = 0): Val | undefined {
-    if (depth > 8) return undefined;
+    if (depth > MAX_LOOKUP_DEPTH) return undefined;
     const { s, free } = stripWrappers(text);
 
     const as = TYPE_CAST.exec(s);
@@ -473,7 +479,7 @@ export class Resolver {
       return this.value(
         f.init,
         { file: this.#ix.byPath.get(t.file)!, fn: this.#ix.byPath.get(t.file)!.top, owner: t, self: t },
-        5,
+        NEAR_THE_END,
       );
     }
 
@@ -557,12 +563,12 @@ export class Resolver {
         ? this.#name(name, { file: f, fn: f.top }, depth + 1)
         : undefined;
 
-    const own = depth < 8 ? top(file, id) : undefined;
+    const own = depth < MAX_LOOKUP_DEPTH ? top(file, id) : undefined;
 
     if (own) return own;
     const x = this.#imported(id, file);
 
-    return x?.value && depth < 8 ? top(x.file, x.value) : undefined;
+    return x?.value && depth < MAX_LOOKUP_DEPTH ? top(x.file, x.value) : undefined;
   }
   /** Ce que rend une méthode, d'après sa signature, sinon d'après son dernier `return`. */
   result(m: Target, depth: number): Val | undefined {
@@ -572,7 +578,7 @@ export class Resolver {
         m.file.path,
         m.owner?.typeParams,
       );
-    if (m.file.lang !== 'typescript' || depth > 6) return undefined;
+    if (m.file.lang !== 'typescript' || depth > MAX_TYPE_DEPTH) return undefined;
     const r = [...m.fn.body.matchAll(RETURNED_EXPRESSION)].at(-1)?.[1];
 
     return r

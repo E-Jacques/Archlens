@@ -20,6 +20,8 @@ import {
   type N,
 } from './common.ts';
 
+const TEXT_BLOCK = '"""';
+
 const FORMAT_SPECIFIER = /%[-\d.]*[a-zA-Z]/;
 const URI_TYPE = /^(URI|URL|String)$/;
 const COLLECTION_FACTORY = /^(of|asList|singletonList|singleton)$/;
@@ -36,7 +38,9 @@ function str(n: N): Str | undefined {
     case 'string_literal': {
       const t = n.text;
 
-      return lit(t.startsWith('"""') ? t.slice(3, -3).trim() : t.slice(1, -1));
+      return lit(
+        t.startsWith('"""') ? t.slice(TEXT_BLOCK.length, -TEXT_BLOCK.length).trim() : t.slice(1, -1),
+      );
     }
     case 'identifier':
     case 'field_access':

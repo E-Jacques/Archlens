@@ -26,6 +26,11 @@ import { appPlan, EVENT, everywhere, linkId, reach, screenPlan, tellers } from '
 import { drawSequence, folds, isSplit, Next, Sequences, sides } from './sequences.tsx';
 import { go, repaint, ui } from './state.ts';
 
+const DEFAULT_ASPECT = 1.6;
+/** L'écran choisi, dans l'adresse : `app:` puis sa clé. */
+const APP_PREFIX = 'app:';
+const MOST_CASES = { review: 8, all: 60 };
+
 const METHOD_NODE = /^[hm]:(.+)\|([^|]+)$/;
 
 export const hasCases = V.screens.length + V.sequences.length > 0;
@@ -52,7 +57,7 @@ const openApp = (app: string, key?: string) => go('sequences', `app:${app}${key 
 const drawn = (el: HTMLElement) => {
   const r = el.getBoundingClientRect();
 
-  return r.width && r.height ? r.width / r.height : 1.6;
+  return r.width && r.height ? r.width / r.height : DEFAULT_ASPECT;
 };
 
 const zone = () => drawn(document.querySelector<HTMLElement>('.carte-zone') ?? document.body);
@@ -98,18 +103,18 @@ export function UseCases({ focus }: { focus?: string }) {
         </section>
       </Page>
     );
-  const [at, pick] = cut(focus?.slice(4) ?? '');
+  const [at, pick] = cut(focus?.slice(APP_PREFIX.length) ?? '');
   const screen = focus?.startsWith('scr:') ? V.screens.find((s) => s.key === at) : undefined;
 
   if (screen)
     return <OneScreen s={screen} pick={screen.nodes.some((x) => x.id === pick) ? pick : undefined} />;
 
-  if (APPS.length && (!focus || focus.startsWith('app:') || focus.startsWith('scr:'))) {
+  if (APPS.length && (!focus || focus.startsWith(APP_PREFIX) || focus.startsWith('scr:'))) {
     const app = APPS.includes(at)
       ? at
       : (APPS.find((a) => V.screens.some((s) => s.app === a && s.status)) ?? APPS[0]);
 
-    return <AllScreens app={app} pick={focus?.startsWith('app:') ? pick : undefined} />;
+    return <AllScreens app={app} pick={focus?.startsWith(APP_PREFIX) ? pick : undefined} />;
   }
 
   return <Sequences focus={focus} apps={<Apps on={API} />} />;
@@ -159,11 +164,12 @@ const Lines = ({
 const pickedScreen = () => {
   const f = decodeURIComponent(location.hash.split('/')[1] ?? '');
 
-  return f.startsWith('app:') ? cut(f.slice(4))[1] : undefined;
+  return f.startsWith(APP_PREFIX) ? cut(f.slice(APP_PREFIX.length))[1] : undefined;
 };
 
 /** Le bloc choisi, d'après l'adresse. */
-const pickedNode = () => cut(decodeURIComponent(location.hash.split('/')[1] ?? '').slice(4))[1];
+const pickedNode = () =>
+  cut(decodeURIComponent(location.hash.split('/')[1] ?? '').slice(APP_PREFIX.length))[1];
 
 function departures(cur: ScreenView | undefined, by: Map<string, ScreenView>): Way[] {
   return cur
@@ -310,7 +316,7 @@ function AppSummary({ app, screens, changed, near, rest }: AppSummaryProps) {
         <section class="touches">
           <h2>{R ? 'Sans changement' : 'Tous les écrans'}</h2>
           <div class="pan">
-            <Some of={rest} max={R ? 8 : 60}>
+            <Some of={rest} max={R ? MOST_CASES.review : MOST_CASES.all}>
               {(s) => <ScreenLine key={s.key} s={s} />}
             </Some>
           </div>

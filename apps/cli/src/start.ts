@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import type { Finding } from '@archlens/core/model.ts';
 import type { View } from '@archlens/core/report/view.ts';
 
+const MAX_FINDINGS = 5;
+
 /** Vrai s'il y a quelqu'un devant le terminal. */
 export const interactive = (): boolean => !!process.stdout.isTTY && !process.env.CI;
 
@@ -59,11 +61,12 @@ export function terminal(v: View, color: boolean): string {
       `  ${dim(v.findings.length ? n(v.findings.length, 'constat') : 'Aucun constat')}`,
     );
   lines.push('');
-  for (const f of v.findings.slice(0, 5))
+  for (const f of v.findings.slice(0, MAX_FINDINGS))
     lines.push(
       `  ${DOT[f.severity]} ${f.title}${f.locs[0] ? `\n    ${dim(`${f.locs[0].file}:${f.locs[0].line}`)}` : ''}`,
     );
-  if (v.findings.length > 5) lines.push(`  ${dim(`+ ${v.findings.length - 5} dans la page`)}`);
+  if (v.findings.length > MAX_FINDINGS)
+    lines.push(`  ${dim(`+ ${v.findings.length - MAX_FINDINGS} dans la page`)}`);
   if (v.findings.length) lines.push('');
 
   return lines.join('\n');

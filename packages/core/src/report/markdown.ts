@@ -5,6 +5,18 @@ import { CATALOG } from '../patterns/catalog.ts';
 import { isSure } from '../patterns/clues.ts';
 import { projectName } from '../review/audit.ts';
 
+/** Combien d'éléments le rapport cite avant d'écrire « et N autres ». */
+const MAX_NAMES = 8;
+const MAX_DETAILS = 3;
+const MAX_ENTRIES = 5;
+const MAX_FILES = 40;
+const MAX_METHODS = 15;
+const MAX_NEIGHBOURS = 25;
+const MAX_DIAGRAM_CLASSES = 15;
+const DIAGRAM_MEMBERS = 3;
+/** Au-delà, l'arbre des modules ne descend pas jusqu'aux classes. */
+const MAX_TYPES_IN_TREE = 150;
+
 const PIPES = /\|/g;
 const NEW_LINES = /\n/g;
 
@@ -88,7 +100,8 @@ export function patternMd(s: Snapshot, p: PatternInstance, diagram = false): str
     `${c.intent} Confiance ${p.confidence} (${Math.round(p.score * 100)} %), module ${projectName(s, p.project)}, ${loc(p.roles[0].loc)}.`,
     '',
     ...[...roles].map(
-      ([r, n]) => `- ${r} : ${n.slice(0, 8).join(', ')}${n.length > 8 ? ` (+${n.length - 8})` : ''}`,
+      ([r, n]) =>
+        `- ${r} : ${n.slice(0, MAX_NAMES).join(', ')}${n.length > MAX_NAMES ? ` (+${n.length - MAX_NAMES})` : ''}`,
     ),
     `- Indices : ${p.evidence.join(' ; ')}`,
     '',
@@ -98,7 +111,7 @@ export function patternMd(s: Snapshot, p: PatternInstance, diagram = false): str
     ...(p.usageSites.length
       ? [
           `- Utilisé dans : ${p.usageSites
-            .slice(0, 5)
+            .slice(0, MAX_ENTRIES)
             .map((u) => `${u.what} (${loc(u)})`)
             .join(' ; ')}`,
         ]
@@ -124,7 +137,7 @@ export function analyzeMd(s: Snapshot, findings: Finding[]): string {
     ...fence(modulesMap(s, { external: true })),
     '## Organisation',
     '',
-    ...moduleTree(s, s.types.length <= 150),
+    ...moduleTree(s, s.types.length <= MAX_TYPES_IN_TREE),
     '',
   ];
 
@@ -257,7 +270,9 @@ function listFacts(r: Review, name: (id: string) => string): string[] {
 
   const list = (label: string, xs: string[]) =>
     xs.length &&
-    facts.push(`- ${label} : ${xs.slice(0, 8).join(', ')}${xs.length > 8 ? ` (+${xs.length - 8})` : ''}`);
+    facts.push(
+      `- ${label} : ${xs.slice(0, MAX_NAMES).join(', ')}${xs.length > MAX_NAMES ? ` (+${xs.length - MAX_NAMES})` : ''}`,
+    );
 
   listModules(list, r, name);
 
@@ -327,7 +342,7 @@ function listPatterns(list: (label: string, xs: string[]) => number, r: Review):
   list(
     'Patterns modifiés',
     r.patterns.changed.map(
-      (p) => `${p.after.pattern} ${p.after.subject} [${p.details.slice(0, 3).join(', ')}]`,
+      (p) => `${p.after.pattern} ${p.after.subject} [${p.details.slice(0, MAX_DETAILS).join(', ')}]`,
     ),
   );
 }
@@ -340,15 +355,15 @@ function pushReading(read: FileChange[], out: string[], skim: FileChange[]): voi
       ...table(
         ['#', 'Fichier', '±', 'Pourquoi'],
         read
-          .slice(0, 40)
+          .slice(0, MAX_FILES)
           .map((f, i) => [
             String(i + 1),
             `\`${f.path}\``,
             `+${f.added} −${f.removed}`,
-            f.reasons.slice(0, 3).join(' ; ') || f.status,
+            f.reasons.slice(0, MAX_DETAILS).join(' ; ') || f.status,
           ]),
       ),
-      ...(read.length > 40 ? [`… et ${read.length - 40} autres.`, ''] : []),
+      ...(read.length > MAX_FILES ? [`… et ${read.length - MAX_FILES} autres.`, ''] : []),
     );
   if (skim.length)
     out.push(
@@ -462,7 +477,7 @@ function pushUsage({ out, t, impl, ctor, fab, sig }: PushUsageInput): void {
     out.push('- Instance gérée par le conteneur d’injection : à recevoir par constructeur.');
   const pub = t.methods.filter((m) => m.kind === 'method' && m.visibility === 'public' && !fab.includes(m));
 
-  out.push(...pub.slice(0, 15).map((m) => `- \`${sig(m)}\``), '');
+  out.push(...pub.slice(0, MAX_METHODS).map((m) => `- \`${sig(m)}\``), '');
 }
 
 interface PushNeighboursInput {
@@ -478,11 +493,11 @@ function pushNeighbours({ out, inn, K, outg, s, t }: PushNeighboursInput): void 
   out.push(
     `## Utilisé par (${inn.length})`,
     '',
-    ...inn.slice(0, 25).map((x) => `- \`${x.t.name}\` ${K[x.k]} — ${loc(x.t)}`),
+    ...inn.slice(0, MAX_NEIGHBOURS).map((x) => `- \`${x.t.name}\` ${K[x.k]} — ${loc(x.t)}`),
     '',
     `## Dépend de (${outg.length})`,
     '',
-    ...outg.slice(0, 25).map((x) => `- ${K[x.k]} \`${x.t.name}\` — ${loc(x.t)}`),
+    ...outg.slice(0, MAX_NEIGHBOURS).map((x) => `- ${K[x.k]} \`${x.t.name}\` — ${loc(x.t)}`),
     '',
   );
 
@@ -490,7 +505,9 @@ function pushNeighbours({ out, inn, K, outg, s, t }: PushNeighboursInput): void 
     '## Voisinage',
     '',
     ...fence(
-      classDiagram(s, [t, ...new Set([...inn, ...outg].map((x) => x.t))].slice(0, 15), { members: 3 }),
+      classDiagram(s, [t, ...new Set([...inn, ...outg].map((x) => x.t))].slice(0, MAX_DIAGRAM_CLASSES), {
+        members: DIAGRAM_MEMBERS,
+      }),
     ),
   );
 }

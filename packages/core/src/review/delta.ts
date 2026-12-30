@@ -4,6 +4,13 @@ import { isSource, isTest } from '../extract/index.ts';
 import { msig, type Review, type FileChange } from './diff.ts';
 import { projectName } from './audit.ts';
 
+const MAX_NAMES = 4;
+const MAX_ANNOTATION = 80;
+/** Ordre de lecture : ce dont beaucoup dépendent d'abord, puis les routes et les messages. */
+const MAX_DEPENDENTS_WEIGHT = 20;
+const CONTRACT_WEIGHT = 5;
+const PLAIN_DATA_WEIGHT = 5;
+
 const SELF_PREFIX = /^(this|self)\./;
 const SHORT_RECEIVER = /^[\w.]{1,30}$/;
 const INHERITANCE_TEXT = /^(hérite de|réalise) /;
@@ -139,7 +146,7 @@ function behaviour(a: Fn, b: Fn): string[] {
   const less = [...x].filter((c) => !y.has(c));
 
   const list = (xs: string[]) =>
-    `${xs.slice(0, 4).join(', ')}${xs.length > 4 ? ` et ${xs.length - 4} autres` : ''}`;
+    `${xs.slice(0, MAX_NAMES).join(', ')}${xs.length > MAX_NAMES ? ` et ${xs.length - MAX_NAMES} autres` : ''}`;
 
   return [
     more.length ? `appelle désormais ${list(more)}` : '',
@@ -223,7 +230,10 @@ function typeParts(a: TypeDecl, b: TypeDecl): TypeParts {
   methods.push(...functions(realMethods(a), realMethods(b)).map(fnPart));
   compareFields(a, b, fields);
   lists('valeur', a.variants, b.variants, values);
-  const ann = (t: TypeDecl) => t.annotations.map((x) => (x.text.length > 80 ? `${x.name}(…)` : x.text));
+
+  const ann = (t: TypeDecl) =>
+    t.annotations.map((x) => (x.text.length > MAX_ANNOTATION ? `${x.name}(…)` : x.text));
+
   const [x, y] = [a, b].map((t) => t.annotations.map((n) => n.text).join('\n'));
   // L'annotation qui donne son rôle à la classe est déjà dite par ce rôle : on n'en parle que si rien d'autre ne change.
   const role = roleOf(b)?.by;
@@ -835,9 +845,9 @@ class DeltaBuilder {
   private weight(t: Touch): number {
     return (
       (t.alert ? 100 : 0) +
-      Math.min(t.dependents, 20) +
-      (t.kind === 'route' || t.kind.startsWith('message') ? 5 : 0) -
-      (t.kind === 'constante' || t.kind === 'fichier' || t.kind === 'configuration' ? 5 : 0)
+      Math.min(t.dependents, MAX_DEPENDENTS_WEIGHT) +
+      (t.kind === 'route' || t.kind.startsWith('message') ? CONTRACT_WEIGHT : 0) -
+      (t.kind === 'constante' || t.kind === 'fichier' || t.kind === 'configuration' ? PLAIN_DATA_WEIGHT : 0)
     );
   }
 }

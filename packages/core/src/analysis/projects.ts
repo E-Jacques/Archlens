@@ -5,6 +5,8 @@ import type { BuildSystem, Project } from '../model.ts';
 import type { SourceTree } from '../source/tree.ts';
 import { gitignore } from '../source/ignore.ts';
 
+const MAX_DESCRIPTION = 300;
+
 const TRAILING_SLASH = /\/$/;
 const STRING_OR_COMMENT = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
 const STRING_OR_TRAILING_COMMA = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|,(?=\s*[}\]])/g;
@@ -132,7 +134,7 @@ const blocks = (xml: string, tag: string) =>
   [...xml.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => m[1]);
 
 const clean = (s: unknown) =>
-  typeof s === 'string' && s.trim() ? s.trim().replace(BLANKS, ' ').slice(0, 300) : undefined;
+  typeof s === 'string' && s.trim() ? s.trim().replace(BLANKS, ' ').slice(0, MAX_DESCRIPTION) : undefined;
 
 /** Détecte les modules de build (imbriqués ou non), leur hiérarchie et leurs références déclarées. */
 export function detectWorkspace(tree: SourceTree, files: string[], warnings: string[]): Workspace {

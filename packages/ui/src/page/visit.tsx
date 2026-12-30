@@ -25,6 +25,9 @@ import {
   type Verdict,
 } from './state.ts';
 
+const MANY_POINTS = 9;
+const MOST_MODULES = 6;
+
 const TERM: Record<string, string> = {
   'INTERFACE-SUPPRIMEE': 'route',
   'APPEL-SANS-ROUTE': 'route',
@@ -84,7 +87,7 @@ function Opinion({ f, v, at, many }: OpinionProps) {
 }
 
 function PointPanel({ f, at, known }: { f: FindingRow; at: number; known: string[] }) {
-  const many = points.length > 9;
+  const many = points.length > MANY_POINTS;
   const def = GLOSSARY[TERM[f.rule]];
   const v = verdictOf(f);
 
@@ -192,7 +195,7 @@ function PointBody({ f, def, known }: { f: FindingRow; def: [string, string]; kn
       {known.length ? (
         <div class="puces">
           <span class="soft">Voir la fiche</span>
-          {known.slice(0, 6).map((m) => (
+          {known.slice(0, MOST_MODULES).map((m) => (
             <Chip key={m} id={m} />
           ))}
         </div>

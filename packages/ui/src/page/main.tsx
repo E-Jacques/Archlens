@@ -42,6 +42,11 @@ import { TABS } from './tabs.ts';
 import { Visit } from './visit.tsx';
 import { Workshop } from './workshop.tsx';
 
+/** Sur téléphone, les premiers onglets tiennent dans la barre ; les autres vont dans « Plus ». */
+const PHONE_TABS = 4;
+const LAST_PHONE_TAB = PHONE_TABS - 1;
+const RETRY_DELAY = 1500;
+
 const TEXT_FIELD = /^(INPUT|TEXTAREA|SELECT)$/;
 const VERDICT_KEY = /^[123]$/;
 const TAB_KEY = /^[1-7]$/;
@@ -80,7 +85,7 @@ function More() {
     <>
       <h2>Plus</h2>
       <div class="liens">
-        {TABS.slice(4).map((t) => (
+        {TABS.slice(PHONE_TABS).map((t) => (
           <Line key={t.id} icon={t.icon} run={() => go(t.id)}>
             {t.label}
           </Line>
@@ -139,7 +144,7 @@ function Tabs({ here, on }: { here: number; on: (x: boolean) => { 'aria-current'
       {TABS.map((t, i) => (
         <button
           key={t.id}
-          class={`nv${i > 3 ? ' plus' : ''}${i === here ? ' ici' : ''}`}
+          class={`nv${i > LAST_PHONE_TAB ? ' plus' : ''}${i === here ? ' ici' : ''}`}
           {...on(i === here)}
           onClick={() => go(t.id)}
         >
@@ -151,8 +156,8 @@ function Tabs({ here, on }: { here: number; on: (x: boolean) => { 'aria-current'
         </button>
       ))}
       <button
-        class={`nv tel${here > 3 ? ' ici' : ''}`}
-        {...on(here > 3)}
+        class={`nv tel${here > LAST_PHONE_TAB ? ' ici' : ''}`}
+        {...on(here > LAST_PHONE_TAB)}
         onClick={() => openSheet({ body: () => <More /> })}
       >
         <span class="nv-ico">
@@ -403,7 +408,7 @@ installTypo();
 void Promise.race([
   document.fonts?.load('700 18px "Albert Sans"'),
   new Promise((r) => {
-    setTimeout(r, 1500);
+    setTimeout(r, RETRY_DELAY);
   }),
 ])
   .catch(() => {})

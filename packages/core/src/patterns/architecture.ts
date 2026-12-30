@@ -13,6 +13,18 @@ import type {
 import { head, type Index } from '../analysis/index.ts';
 import type { FileEdge } from '../analysis/snapshot.ts';
 import { lacking } from './clues.ts';
+import { CLUE, confidenceOf, MAX_SCORE, MIN_SCORE, SHOWN, START } from './scale.ts';
+
+/** Rang de la couche technique, la plus loin du métier. */
+const TECHNICAL_RANK = 3;
+/** Rang d'un fichier hors de toute couche. */
+const OUTSIDE_LAYERS = 9;
+const MIN_ATOMIC_LEVELS = 3;
+const MIN_SERVICES = 3;
+/** Au-delà, un exemple de plus ne rend pas plus sûr. */
+const MAX_SERVICES_COUNTED = 6;
+const MAX_FRONTS_COUNTED = 3;
+const MAX_CHANNELS_COUNTED = 5;
 
 const SOURCE_FOLDER = /^(src|main|java|lib)$/;
 const RUST_EXTENSION = /\.rs$/;
@@ -272,7 +284,7 @@ class ArchitectureDetector {
 
     const inversions = this.findInversions(cls);
 
-    const inner = s.files.filter((f) => (cls.get(f)?.rank ?? 9) === 0);
+    const inner = s.files.filter((f) => (cls.get(f)?.rank ?? OUTSIDE_LAYERS) === 0);
 
     const frameworkUse = this.frameworkUsesIn(s);
 
@@ -294,7 +306,7 @@ class ArchitectureDetector {
     const cc = this.classify(s.files, CLEAN);
     const cn = (r: number) => [...cc.values()].filter((l) => l.rank === r).length;
 
-    if (cn(0) && cn(1) && cn(3) && (hasUse || cn(2) || inversions.length)) {
+    if (cn(0) && cn(1) && cn(TECHNICAL_RANK) && (hasUse || cn(2) || inversions.length)) {
       this.reportClean({ s, cc, hasUse, cn, inversions, frameworkUse });
 
       s.files.forEach((f) => this.styled.add(f.project));
@@ -391,12 +403,12 @@ class ArchitectureDetector {
       s,
       lc,
       L,
-      0.7 + (Math.min(ln(0), ln(1), ln(2)) > 1 ? 0.15 : 0),
+      START.good + (Math.min(ln(0), ln(1), ln(2)) > 1 ? CLUE.solid : 0),
       [
         `${ln(2)} contrôleur(s), ${ln(1)} service(s), ${ln(0)} dépôt(s)`,
         ...(bypass.length
           ? [
-              `${bypass.length} contrôleur(s) accèdent directement aux données : ${[...new Set(bypass.map((e) => e.from.path.split('/').pop()))].slice(0, 3).join(', ')}`,
+              `${bypass.length} contrôleur(s) accèdent directement aux données : ${[...new Set(bypass.map((e) => e.from.path.split('/').pop()))].slice(0, SHOWN.few).join(', ')}`,
             ]
           : []),
       ],
@@ -415,7 +427,10 @@ class ArchitectureDetector {
       s,
       cls,
       layers,
-      0.45 + (count('Ports') ? 0.25 : 0) + (inversions.length ? 0.2 : 0) + (count('Application') ? 0.05 : 0),
+      START.weak +
+        (count('Ports') ? CLUE.heavy : 0) +
+        (inversions.length ? CLUE.strong : 0) +
+        (count('Application') ? CLUE.faint : 0),
       [
         `${layers
           .filter((l) => count(l.name))
@@ -424,7 +439,7 @@ class ArchitectureDetector {
         ...(inversions.length
           ? [
               `ports implémentés à l’extérieur : ${inversions
-                .slice(0, 4)
+                .slice(0, SHOWN.some)
                 .map((t) => `\`${t.name}\``)
                 .join(', ')}`,
             ]
@@ -450,7 +465,10 @@ class ArchitectureDetector {
       s,
       cc,
       CLEAN,
-      0.6 + (hasUse ? 0.15 : 0) + (cn(2) ? 0.1 : 0) + (inversions.length ? 0.1 : 0),
+      START.possible +
+        (hasUse ? CLUE.solid : 0) +
+        (cn(2) ? CLUE.light : 0) +
+        (inversions.length ? CLUE.light : 0),
       [
         `cercles identifiés : ${CLEAN.filter((l) => cn(l.rank))
           .map((l) => l.name.toLowerCase())
@@ -458,7 +476,7 @@ class ArchitectureDetector {
         ...(inversions.length
           ? [
               `inversion par ${inversions
-                .slice(0, 3)
+                .slice(0, SHOWN.few)
                 .map((t) => `\`${t.name}\``)
                 .join(', ')}`,
             ]
@@ -486,8 +504,8 @@ class ArchitectureDetector {
       return (
         t.isAbstract &&
         l &&
-        l.rank < 3 &&
-        this.ix.allSubs(t).some((x) => cls.get(this.ix.byPath.get(x.file)!)?.rank === 3)
+        l.rank < TECHNICAL_RANK &&
+        this.ix.allSubs(t).some((x) => cls.get(this.ix.byPath.get(x.file)!)?.rank === TECHNICAL_RANK)
       );
     });
 
@@ -510,7 +528,11 @@ class ArchitectureDetector {
     const at = this.classify(s.files, ATOMIC);
     const seen = new Set([...at.values()].map((l) => l.name));
 
-    if (seen.has('Atomes') && (seen.has('Molécules') || seen.has('Organismes')) && seen.size >= 3) {
+    if (
+      seen.has('Atomes') &&
+      (seen.has('Molécules') || seen.has('Organismes')) &&
+      seen.size >= MIN_ATOMIC_LEVELS
+    ) {
       this.reportAtomic(s, at, seen);
     }
 
@@ -551,10 +573,14 @@ class ArchitectureDetector {
       cont.some((f) => f.path.endsWith('.tsx')) &&
       this.edges.some((e) => e.to && cont.includes(e.from) && pres.includes(e.to))
     )
-      this.emit('Conteneur / Présentation', s.id, this.pname(s.id), 0.8, {
+      this.emit('Conteneur / Présentation', s.id, this.pname(s.id), START.strong, {
         roles: [
-          ...cont.slice(0, 6).map((f) => ({ role: 'Conteneur', name: base(f), loc: this.fileLoc(f) })),
-          ...pres.slice(0, 8).map((f) => ({ role: 'Présentation', name: base(f), loc: this.fileLoc(f) })),
+          ...cont
+            .slice(0, SHOWN.half)
+            .map((f) => ({ role: 'Conteneur', name: base(f), loc: this.fileLoc(f) })),
+          ...pres
+            .slice(0, SHOWN.several)
+            .map((f) => ({ role: 'Présentation', name: base(f), loc: this.fileLoc(f) })),
         ],
         evidence: [`${cont.length} conteneur(s) utilisent des composants de présentation`],
         usage: ['Accès aux données → conteneur ; affichage → composant recevant des props.'],
@@ -569,8 +595,8 @@ class ArchitectureDetector {
     );
 
     if (slices.length)
-      this.emit('Store unidirectionnel (Flux/Redux)', s.id, this.pname(s.id), 0.85, {
-        roles: slices.slice(0, 12).map(({ f, c }) => ({
+      this.emit('Store unidirectionnel (Flux/Redux)', s.id, this.pname(s.id), START.clear, {
+        roles: slices.slice(0, SHOWN.dozen).map(({ f, c }) => ({
           role: REDUX_FACTORY.test(c.name) && c.name !== 'combineReducers' ? 'Tranche d’état' : 'Store',
           name: `${base(f)} (${c.name})`,
           loc: this.fileLoc(f, c.line),
@@ -588,7 +614,7 @@ class ArchitectureDetector {
     );
 
     if (mf)
-      this.emit('Micro-frontends', s.id, this.pname(s.id), 0.85, {
+      this.emit('Micro-frontends', s.id, this.pname(s.id), START.clear, {
         roles: [{ role: 'Composition', name: base(mf), loc: this.fileLoc(mf) }],
         evidence: ['fédération de modules ou single-spa configurée'],
         usage: ['Exposer un module par la configuration de fédération, jamais par import direct.'],
@@ -611,7 +637,7 @@ class ArchitectureDetector {
       s,
       fs,
       FSD,
-      0.7 + fseen.size * 0.04,
+      START.good + fseen.size * CLUE.perItem,
       [
         `couches présentes : ${FSD.filter((l) => fseen.has(l.name))
           .map((l) => l.name)
@@ -645,7 +671,7 @@ class ArchitectureDetector {
       s,
       at,
       ATOMIC,
-      0.75 + seen.size * 0.04,
+      START.solid + seen.size * CLUE.perItem,
       [
         `niveaux présents : ${ATOMIC.filter((l) => seen.has(l.name))
           .map((l) => l.name.toLowerCase())
@@ -726,10 +752,10 @@ class ArchitectureDetector {
     );
 
     if (ch.length && qh.length)
-      this.emit('CQRS', p.id, name, 0.85 + (ch.length > 1 && qh.length > 1 ? 0.1 : 0), {
+      this.emit('CQRS', p.id, name, START.clear + (ch.length > 1 && qh.length > 1 ? CLUE.light : 0), {
         roles: [
-          ...ch.slice(0, 10).map((t) => this.role('Écriture', t)),
-          ...qh.slice(0, 10).map((t) => this.role('Lecture', t)),
+          ...ch.slice(0, SHOWN.many).map((t) => this.role('Écriture', t)),
+          ...qh.slice(0, SHOWN.many).map((t) => this.role('Lecture', t)),
         ],
         evidence: [`${ch.length} gestionnaire(s) de commande, ${qh.length} de requête`],
         usage: [
@@ -773,23 +799,23 @@ class ArchitectureDetector {
         }),
     );
 
-    this.emit('Repository', p.id, name, 0.75 + (impl.length || data.length ? 0.15 : 0), {
+    this.emit('Repository', p.id, name, START.solid + (impl.length || data.length ? CLUE.solid : 0), {
       roles: [
-        ...repos.slice(0, 15).map((t) => this.role('Dépôt', t)),
-        ...impl.slice(0, 10).map((t) => this.role('Implémentation', t)),
+        ...repos.slice(0, SHOWN.lots).map((t) => this.role('Dépôt', t)),
+        ...impl.slice(0, SHOWN.many).map((t) => this.role('Implémentation', t)),
       ],
       evidence: [
         `${repos.length} dépôt(s)${data.length ? `, dont ${data.length} généré(s) par Spring Data` : ''}`,
       ],
       usage: [
         `Injecter le dépôt par son interface (${repos
-          .slice(0, 3)
+          .slice(0, SHOWN.few)
           .map((r) => `\`${r.name}\``)
           .join(', ')}).`,
         'Nouvelle requête : une méthode au vocabulaire métier, pas une requête exposée.',
       ],
       usageSites: holders
-        .slice(0, 12)
+        .slice(0, SHOWN.dozen)
         .map((t) => ({ file: t.file, line: t.line, what: `${t.name} détient un dépôt` })),
     });
   }
@@ -811,15 +837,21 @@ class ArchitectureDetector {
     const de = all.filter((t) => t.extends.concat(t.implements).some((e) => DOMAIN_EVENT_BASE.test(head(e))));
 
     if (agg.length && (vo.length || de.length || agg.length > 1))
-      this.emit('DDD tactique', p.id, name, 0.7 + (vo.length ? 0.1 : 0) + (de.length ? 0.1 : 0), {
-        roles: [
-          ...agg.slice(0, 8).map((t) => this.role('Agrégat', t)),
-          ...vo.slice(0, 8).map((t) => this.role('Objet-valeur', t)),
-          ...de.slice(0, 8).map((t) => this.role('Événement de domaine', t)),
-        ],
-        evidence: [`${agg.length} agrégat(s), ${vo.length} objet(s)-valeur, ${de.length} événement(s)`],
-        usage: ['Modifier l’état uniquement par une méthode de l’agrégat, qui vérifie ses invariants.'],
-      });
+      this.emit(
+        'DDD tactique',
+        p.id,
+        name,
+        START.good + (vo.length ? CLUE.light : 0) + (de.length ? CLUE.light : 0),
+        {
+          roles: [
+            ...agg.slice(0, SHOWN.several).map((t) => this.role('Agrégat', t)),
+            ...vo.slice(0, SHOWN.several).map((t) => this.role('Objet-valeur', t)),
+            ...de.slice(0, SHOWN.several).map((t) => this.role('Événement de domaine', t)),
+          ],
+          evidence: [`${agg.length} agrégat(s), ${vo.length} objet(s)-valeur, ${de.length} événement(s)`],
+          usage: ['Modifier l’état uniquement par une méthode de l’agrégat, qui vérifie ses invariants.'],
+        },
+      );
   }
 
   private detectResilience(all: TypeDecl[], p: Project, name: string): void {
@@ -834,15 +866,17 @@ class ArchitectureDetector {
     );
 
     if (res.length || lib.length)
-      this.emit('Tolérance aux pannes', p.id, name, 0.85, {
+      this.emit('Tolérance aux pannes', p.id, name, START.clear, {
         roles: [
-          ...res.slice(0, 12).map((r) => ({
+          ...res.slice(0, SHOWN.dozen).map((r) => ({
             role: r.a,
             name: `${r.t.name}.${r.m.name}`,
             typeId: r.t.id,
             loc: { file: r.t.file, line: r.m.line },
           })),
-          ...lib.slice(0, 8).map((f) => ({ role: 'Politique', name: base(f), loc: this.fileLoc(f) })),
+          ...lib
+            .slice(0, SHOWN.several)
+            .map((f) => ({ role: 'Politique', name: base(f), loc: this.fileLoc(f) })),
         ],
         evidence: [`${res.length + lib.length} appel(s) protégé(s)`],
         usage: ['Protéger tout nouvel appel distant de la même façon, avec un délai maximal.'],
@@ -862,7 +896,7 @@ class ArchitectureDetector {
     );
 
     if (acl.length)
-      this.emit('Couche anti-corruption', p.id, name, 0.72, {
+      this.emit('Couche anti-corruption', p.id, name, START.antiCorruption, {
         roles: acl.flatMap((t) => [
           this.role('Traducteur', t),
           ...this.ix
@@ -871,7 +905,7 @@ class ArchitectureDetector {
             .map((s) => this.role('Interface interne', s)),
         ]),
         evidence: acl
-          .slice(0, 3)
+          .slice(0, SHOWN.few)
           .map((t) => `\`${t.name}\` appelle ${outer.get(t.name)!.label} derrière une interface interne`),
         usage: ['Le reste du code dépend de l’interface interne, jamais des types du système appelé.'],
       });
@@ -885,9 +919,10 @@ class ArchitectureDetector {
         'Saga',
         p.id,
         saga[0].name,
-        0.75 + (saga.some((t) => t.methods.some((m) => COMPENSATION_METHOD.test(m.name))) ? 0.15 : 0),
+        START.solid +
+          (saga.some((t) => t.methods.some((m) => COMPENSATION_METHOD.test(m.name))) ? CLUE.solid : 0),
         {
-          roles: saga.slice(0, 8).map((t) => this.role('Coordinateur', t)),
+          roles: saga.slice(0, SHOWN.several).map((t) => this.role('Coordinateur', t)),
           evidence: saga.some((t) => t.methods.some((m) => COMPENSATION_METHOD.test(m.name)))
             ? ['étapes de compensation présentes']
             : ['aucune étape de compensation repérée par son nom'],
@@ -901,12 +936,12 @@ class ArchitectureDetector {
     const specRoot = spec.find((t) => t.isAbstract);
 
     if (specRoot)
-      this.emit('Specification', p.id, specRoot.name, 0.92, {
+      this.emit('Specification', p.id, specRoot.name, START.explicit, {
         roles: [
           this.role('Spécification', specRoot),
           ...spec
             .filter((t) => t !== specRoot)
-            .slice(0, 12)
+            .slice(0, SHOWN.dozen)
             .map((t) => this.role('Critère', t)),
         ],
         evidence: ['méthode `isSatisfiedBy`'],
@@ -923,8 +958,8 @@ class ArchitectureDetector {
     );
 
     if (uow.length)
-      this.emit('Unit of Work', p.id, uow[0].name, 0.85, {
-        roles: uow.slice(0, 8).map((t) => this.role('Unité de travail', t)),
+      this.emit('Unit of Work', p.id, uow[0].name, START.clear, {
+        roles: uow.slice(0, SHOWN.several).map((t) => this.role('Unité de travail', t)),
         evidence: ['regroupe les écritures avant validation'],
         usage: ['Ouvrir, modifier, puis valider une seule fois en fin de cas d’usage.'],
       });
@@ -934,11 +969,11 @@ class ArchitectureDetector {
     const box = all.filter((t) => OUTBOX_NAME.test(t.name));
 
     if (box.length)
-      this.emit('Transactional Outbox', p.id, name, 0.7 + (box.length > 1 ? 0.15 : 0), {
-        roles: box.slice(0, 8).map((t) => this.role('Boîte d’envoi', t)),
+      this.emit('Transactional Outbox', p.id, name, START.good + (box.length > 1 ? CLUE.solid : 0), {
+        roles: box.slice(0, SHOWN.several).map((t) => this.role('Boîte d’envoi', t)),
         evidence: [
           box
-            .slice(0, 4)
+            .slice(0, SHOWN.some)
             .map((t) => `\`${t.name}\``)
             .join(', '),
         ],
@@ -950,14 +985,14 @@ class ArchitectureDetector {
 
   private reportEventSourcing(eh: TypeDecl[], p: Project, name: string): void {
     if (eh.length)
-      this.emit('Event Sourcing', p.id, name, 0.8, {
+      this.emit('Event Sourcing', p.id, name, START.strong, {
         roles: eh
-          .slice(0, 10)
+          .slice(0, SHOWN.many)
           .map((t) => this.role(STORE_WORD.test(t.name) ? 'Journal d’événements' : 'Agrégat rejouable', t)),
         evidence: [
           `${eh
             .map((t) => `\`${t.name}\``)
-            .slice(0, 4)
+            .slice(0, SHOWN.some)
             .join(', ')}`,
         ],
         usage: ['Ajouter un événement et son rejeu ; ne jamais modifier un événement déjà stocké.'],
@@ -968,8 +1003,8 @@ class ArchitectureDetector {
     const vm = all.filter((t) => VIEW_MODEL_NAME.test(t.name) && t.kind === 'class');
 
     if (vm.length)
-      this.emit('MVVM', p.id, name, 0.7 + (vm.length > 1 ? 0.1 : 0), {
-        roles: vm.slice(0, 12).map((t) => this.role('ViewModel', t)),
+      this.emit('MVVM', p.id, name, START.good + (vm.length > 1 ? CLUE.light : 0), {
+        roles: vm.slice(0, SHOWN.dozen).map((t) => this.role('ViewModel', t)),
         evidence: [`${vm.length} ViewModel`],
         usage: ['Logique d’écran → ViewModel ; la vue ne fait que s’y lier.'],
       });
@@ -984,16 +1019,22 @@ class ArchitectureDetector {
 
     const root = '.';
 
-    if (talking.length >= 3)
-      this.emit('Microservices', root, this.pname(root), 0.7 + Math.min(talking.length, 6) * 0.04, {
-        roles: talking.map((d) => this.prole('Service', d)),
-        evidence: [
-          `${talking.length} modules exposent une interface et échangent par le réseau (${net.length} lien(s))`,
-        ],
-        usage: [
-          'Nouveau besoin entre services : passer par un contrat (route, canal, RPC), jamais par le code interne d’un autre service.',
-        ],
-      });
+    if (talking.length >= MIN_SERVICES)
+      this.emit(
+        'Microservices',
+        root,
+        this.pname(root),
+        START.good + Math.min(talking.length, MAX_SERVICES_COUNTED) * CLUE.perItem,
+        {
+          roles: talking.map((d) => this.prole('Service', d)),
+          evidence: [
+            `${talking.length} modules exposent une interface et échangent par le réseau (${net.length} lien(s))`,
+          ],
+          usage: [
+            'Nouveau besoin entre services : passer par un contrat (route, canal, RPC), jamais par le code interne d’un autre service.',
+          ],
+        },
+      );
     else {
       this.reportModularMonolith(deploy, net, root);
     }
@@ -1021,7 +1062,7 @@ class ArchitectureDetector {
         'Backend for Frontend',
         d,
         p.name,
-        0.45 + (named ? 0.35 : 0) + Math.min(back.length, 3) * 0.1,
+        START.weak + (named ? CLUE.name : 0) + Math.min(back.length, MAX_FRONTS_COUNTED) * CLUE.light,
         {
           roles: [this.prole('BFF', d), ...back.map((b) => this.prole('Service agrégé', b))],
           evidence: [
@@ -1043,7 +1084,7 @@ class ArchitectureDetector {
         'Architecture événementielle',
         root,
         this.pname(root),
-        0.7 + Math.min(new Set(msg.map((l) => l.channel)).size, 5) * 0.05,
+        START.good + Math.min(new Set(msg.map((l) => l.channel)).size, MAX_CHANNELS_COUNTED) * CLUE.faint,
         {
           roles: [...new Set(msg.flatMap((l) => [l.from, l.to]))].map((id) =>
             this.prole(
@@ -1059,7 +1100,7 @@ class ArchitectureDetector {
             ...new Set(
               msg.map((l) => `${this.pname(l.from)} → \`${l.label}\` → ${this.pname(l.to)} (${l.tech})`),
             ),
-          ].slice(0, 6),
+          ].slice(0, SHOWN.half),
           usage: [
             'Nouveau consommateur : s’abonner au canal existant, sans modifier l’émetteur.',
             'Changer un message : ajouter des champs facultatifs, ne pas en retirer.',
@@ -1072,18 +1113,24 @@ class ArchitectureDetector {
     const code = this.ix.projects.filter((p) => p.files);
     const libs = this.links.filter((l) => l.kind === 'library' && USAGE_LABEL.test(l.label));
 
-    if (code.length >= 3 && libs.length >= 2 && deploy.length <= 1 && !net.length)
-      this.emit('Monolithe modulaire', root, this.pname(root), 0.6 + (deploy.length === 1 ? 0.15 : 0), {
-        roles: code
-          .slice(0, 20)
-          .map((p) => this.prole(p.id === deploy[0] ? 'Point de déploiement' : 'Module', p.id)),
-        evidence: [
-          `${code.length} modules reliés par ${libs.length} dépendance(s) de code, ${deploy.length ? 'une seule entrée réseau' : 'aucune entrée réseau'}`,
-        ],
-        usage: [
-          'Nouveau besoin entre modules : passer par l’API publique du module, déclarée dans son manifeste.',
-        ],
-      });
+    if (code.length >= MIN_SERVICES && libs.length >= 2 && deploy.length <= 1 && !net.length)
+      this.emit(
+        'Monolithe modulaire',
+        root,
+        this.pname(root),
+        START.possible + (deploy.length === 1 ? CLUE.solid : 0),
+        {
+          roles: code
+            .slice(0, SHOWN.most)
+            .map((p) => this.prole(p.id === deploy[0] ? 'Point de déploiement' : 'Module', p.id)),
+          evidence: [
+            `${code.length} modules reliés par ${libs.length} dépendance(s) de code, ${deploy.length ? 'une seule entrée réseau' : 'aucune entrée réseau'}`,
+          ],
+          usage: [
+            'Nouveau besoin entre modules : passer par l’API publique du module, déclarée dans son manifeste.',
+          ],
+        },
+      );
   }
 
   private pname(id: string): string {
@@ -1091,7 +1138,7 @@ class ArchitectureDetector {
   }
 
   private conf(s: number): Confidence {
-    return (s >= 0.8 ? 'haute' : s >= 0.65 ? 'moyenne' : 'faible') as PatternInstance['confidence'];
+    return confidenceOf(s);
   }
 
   private fileLoc(f: FileFacts, line = 1): Loc {
@@ -1114,9 +1161,9 @@ class ArchitectureDetector {
     score: number,
     x: Partial<PatternInstance> & Pick<PatternInstance, 'roles' | 'evidence' | 'usage'>,
   ): void {
-    const s = Math.round(Math.min(score, 0.98) * 100) / 100;
+    const s = Math.round(Math.min(score, MAX_SCORE) * 100) / 100;
 
-    if (s >= 0.5 && x.roles.length)
+    if (s >= MIN_SCORE && x.roles.length)
       this.out.push({
         key: `${pattern}|${project}|${subject}`,
         pattern,
@@ -1269,7 +1316,7 @@ class ArchitectureDetector {
         })
         .get(`${fl}>${tl}`)!;
 
-    if (v.locs.length < 3) v.locs.push(this.fileLoc(e.from, this.importLine(e)));
+    if (v.locs.length < SHOWN.few) v.locs.push(this.fileLoc(e.from, this.importLine(e)));
   }
 
   private importLine(e: FileEdge): number {

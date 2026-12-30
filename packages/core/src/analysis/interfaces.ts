@@ -17,6 +17,15 @@ import type { SourceTree } from '../source/tree.ts';
 import { head, type Index, type Resolved } from './index.ts';
 import { projectOf } from './projects.ts';
 
+/** Un segment d'adresse écrit en dur compte plus qu'un paramètre. */
+const LITERAL_SEGMENT_SCORE = 3;
+/** Note à partir de laquelle deux adresses sont sûrement la même. */
+const SURE_MATCH = 4;
+const MAX_PATH_DEPTH = 5;
+const MAX_PROPAGATION_TURNS = 3;
+/** `rabbitTemplate.convertAndSend(exchange, routingKey, message)`. */
+const EXCHANGE_KEY_AND_MESSAGE = 3;
+
 const FINAL_NAME = /([#\w]+)(\(\))?$/;
 const QUERY_OR_FRAGMENT = /[?#].*$/;
 const BRACED_PARAMETER = /\{[^{}]*\}/g;
@@ -213,7 +222,7 @@ export function matchPath(route: string, call: string): number {
   for (let i = 0; i < r.length; i++) {
     if (r[i] === '*') return score;
     if (c[i] === undefined) return 0;
-    if (r[i] === c[i]) score += r[i] === '{}' ? 1 : 3;
+    if (r[i] === c[i]) score += r[i] === '{}' ? 1 : LITERAL_SEGMENT_SCORE;
     else if (r[i] === '{}') score += 1;
     else return 0;
   }
@@ -285,7 +294,7 @@ interface Mount extends Scope {
 }
 
 function prefixes(mounts: Mount[], s: Scope, depth = 0): string[] {
-  if (depth > 5) return [''];
+  if (depth > MAX_PATH_DEPTH) return [''];
 
   const hit = mounts.filter((m) => {
     const t = m.target;
@@ -1385,7 +1394,7 @@ class InterfaceFinder {
     if (stream && c.name === 'to' && a0?.str) this.msg(s, c.line, 'publish', 'kafka', this.str(a0, s));
 
     if (TEMPLATE_SEND_METHOD.test(c.name) && RABBIT_TYPE.test(rt || recv) && a0?.str) {
-      if (c.args.length >= 3)
+      if (c.args.length >= EXCHANGE_KEY_AND_MESSAGE)
         this.msg(s, c.line, 'publish', 'rabbitmq', this.str(a1, s), { exchange: this.str(a0, s).value });
       else this.msg(s, c.line, 'publish', 'rabbitmq', this.str(a0, s));
     }
@@ -1692,7 +1701,7 @@ class InterfaceFinder {
 
     const seen = new Set<Fn>();
 
-    for (let turn = 0; turn < 3; turn++) {
+    for (let turn = 0; turn < MAX_PROPAGATION_TURNS; turn++) {
       const wraps = new Map<Fn, { index: number; tech: string; method: string; open: boolean }>();
 
       this.findWrappers(seen, wraps);
@@ -2091,7 +2100,7 @@ function matchWithoutHint(
   // Hôte littéral inconnu : API externe, on ne devine pas.
   if (call.host && !target) return [];
   // Il faut au moins un segment littéral en commun, sinon `/{}` correspondrait à tout.
-  const good = c.filter((x) => x.score >= 4).sort((a, b) => b.score - a.score);
+  const good = c.filter((x) => x.score >= SURE_MATCH).sort((a, b) => b.score - a.score);
   let top = good.filter((x) => x.score === good[0].score);
 
   if (top.length > 1) {
@@ -2113,7 +2122,7 @@ function matchWithoutHint(
                 p.kind === 'http' &&
                 p.role === 'server' &&
                 p.project === x.server.project &&
-                matchPath(p.path!, o.path!) >= 4,
+                matchPath(p.path!, o.path!) >= SURE_MATCH,
             ),
           ),
         );

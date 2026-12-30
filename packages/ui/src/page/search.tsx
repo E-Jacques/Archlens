@@ -11,6 +11,12 @@ import { showProject, showSystem, showType } from './sheets.tsx';
 import { go, openVisit, repaint, reviewComment, toggleTheme, ui } from './state.ts';
 import { TABS } from './tabs.ts';
 
+const MOST_RESULTS = 40;
+/** Sans recherche : les écrans, et les constats s'il y en a. */
+const SCREENS_SHOWN = { withFindings: 7, plain: 6 };
+/** Rang d'un résultat selon ce qui correspond : le nom entier, son début, un mot, le reste. */
+const RANK = { inside: 3, elsewhere: 4 };
+
 const NON_CAPITALS = /[^A-Z]/g;
 const BLANKS = /\s+/;
 
@@ -143,7 +149,7 @@ const index = (): Hit[] =>
 function find(text: string): Hit[] {
   const s = plain(text.trim());
 
-  if (!s) return index().slice(0, points.length ? 7 : 6);
+  if (!s) return index().slice(0, points.length ? SCREENS_SHOWN.withFindings : SCREENS_SHOWN.plain);
   const words = s.split(BLANKS);
 
   const rank = (x: Hit) =>
@@ -154,14 +160,14 @@ function find(text: string): Hit[] {
         : s.length > 1 && x.caps.startsWith(s)
           ? 2
           : x.name.includes(s)
-            ? 3
-            : 4;
+            ? RANK.inside
+            : RANK.elsewhere;
 
   return index()
     .filter((x) => words.every((w) => x.hay.includes(w)) || (s.length > 1 && x.caps.startsWith(s)))
     .map((x, i) => ({ r: rank(x), i, x }))
     .sort((a, b) => a.r - b.r || a.i - b.i)
-    .slice(0, 40)
+    .slice(0, MOST_RESULTS)
     .map((h) => h.x);
 }
 

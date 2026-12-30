@@ -12,6 +12,9 @@ import { showProject, showType } from './sheets.tsx';
 import { go, openSheet, repaint, toClasses, ui } from './state.ts';
 import { classOf } from './uml.ts';
 
+const MOST_UNFILTERED = 8;
+const MOST_OPEN = 16;
+
 let split = false;
 
 /** Vers le diagramme de classes, centré sur ce participant. */
@@ -142,7 +145,7 @@ function List({ cur }: { cur: SequenceRow }) {
 
   return (
     <>
-      {V.sequences.length > 8 ? (
+      {V.sequences.length > MOST_UNFILTERED ? (
         <input
           type="search"
           placeholder="Une route, une commande, un message, une classe"
@@ -183,7 +186,7 @@ function OtherSequences({ rest, s, cur }: { rest: SequenceView[]; s: string; cur
         const xs = rest.filter((q) => q.project === p);
 
         return (
-          <details key={p} open={!!s || xs.includes(cur) || (!R && rest.length < 16) || undefined}>
+          <details key={p} open={!!s || xs.includes(cur) || (!R && rest.length < MOST_OPEN) || undefined}>
             <summary>
               {pname(p)}
               <span class="soft">{` ${xs.length}`}</span>

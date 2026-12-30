@@ -21,6 +21,79 @@ import {
 } from './delta.ts';
 import { n } from '../lib/text.ts';
 
+import { ALARM, BASELINE, DASHES, FULL_CIRCLE, MODULE_NAME, ROW, WEIGHT } from './ink.ts';
+
+/** En-tête d'une classe, selon qu'elle porte un stéréotype. */
+const HEAD_HEIGHT = { stereotype: 58, plain: 42 };
+
+const CARD = {
+  least: 150,
+  most: 380,
+  name: 17,
+  leastName: 10.5,
+  nameMargins: 60,
+  row: 14,
+  rowMargins: 48,
+  radius: 7,
+  border: 2.4,
+  plainBorder: 1.4,
+  tint: 0.24,
+};
+
+const NAME_ROW = { margins: 14, alarm: 26, y: 27, belowStereotypeY: 42, alone: 40 };
+const STEREOTYPE = { size: 13, y: 21 };
+const PLAIN_DASHES = [5, 4];
+
+const MEMBER = {
+  text: 14,
+  softText: 13,
+  left: 26,
+  softLeft: 12,
+  margins: 34,
+  softMargins: 20,
+  baseline: 15,
+  signLeft: 10,
+  tint: 0.15,
+  strikeY: 10.5,
+  strike: 1.2,
+};
+
+/** Au-delà, chaque module se dessine seul. */
+const MOST_TOGETHER = 40;
+const GROUPS_GAP = 70;
+const MODULES_GAP = 80;
+const WORLD_MARGIN = 30;
+/** Écart gardé entre deux cadres quand un nom trop long élargit le premier. */
+const NAMES_GAP = 14;
+const LINK_LABEL = { size: 13, margins: 18, h: 24 };
+/** Au-delà, les relations entre modules s'effacent. */
+const CROWD = 14;
+/** Seuils de zoom : les cadres seuls, les étiquettes, leur texte entier, les alertes. */
+const ZOOM = { tiny: 0.17, labelSpots: 0.32, alarm: 0.4 };
+
+const ALPHA = {
+  unlitBox: 0.2,
+  boxTint: 0.45,
+  filtered: 0.1,
+  farLink: 0.35,
+  plainLink: 0.75,
+  unlitLink: 0.18,
+  unlitCard: 0.22,
+  clickable: 0.15,
+  unlitName: 0.3,
+};
+
+const BOX = { radius: 16, leastRadius: 3, chosen: 3, border: 1.5 };
+const TITLE = { size: 20, least: 11, left: 20, y: 26, margins: 40 };
+const LINK = { changed: 2.6, plain: 1.5 };
+/** Pointe d'une relation : sa taille, l'angle et la longueur de ses ailes. */
+const ARROW = { size: 15, least: 7, angle: 0.48, wing: 1.1 };
+const LEAST_TARGET = { w: 30, h: 12 };
+const LEAST_READABLE = 7.5;
+const RING = { gap: 4, radius: 3 };
+const MOST_NAME = 24;
+const LABEL_SPOTS = [0.4, 0.6, 0.25];
+
 declare const dagre: Dagre;
 /** Une ligne de classe. `soft` : un compte, pas un membre. */
 interface Line {
@@ -124,11 +197,15 @@ export function umlCard(c: ClassNode, wide: Wide): UmlCard {
     ].filter(Boolean);
 
   if (rest?.length) sections.push([{ text: `${rest.join(' et ')} sans changement`, soft: true }]);
-  const head = STEREO(c) ? 58 : 42;
+  const head = STEREO(c) ? HEAD_HEIGHT.stereotype : HEAD_HEIGHT.plain;
 
   const w = Math.min(
-    380,
-    Math.max(150, wide(c.name, 700) * 17 + 60, ...sections.flat().map((r) => wide(r.text, 400) * 14 + 48)),
+    CARD.most,
+    Math.max(
+      CARD.least,
+      wide(c.name, WEIGHT.bold) * CARD.name + CARD.nameMargins,
+      ...sections.flat().map((r) => wide(r.text, WEIGHT.regular) * CARD.row + CARD.rowMargins),
+    ),
   );
 
   return {
@@ -137,7 +214,7 @@ export function umlCard(c: ClassNode, wide: Wide): UmlCard {
     sections,
     head,
     w,
-    h: head + sections.reduce((t, rows) => t + rows.length * 20 + 14, 0),
+    h: head + sections.reduce((t, rows) => t + rows.length * ROW.height + ROW.sectionPad, 0),
   } as UmlCard;
 }
 
@@ -186,10 +263,10 @@ class UmlPlanner {
       const ids = new Set(list.map((c) => c.id));
       const rels = this.relations.filter((r) => ids.has(r.from));
 
-      return (list.length <= 40 && this.best(list, rels)) || this.spread(list, rels);
+      return (list.length <= MOST_TOGETHER && this.best(list, rels)) || this.spread(list, rels);
     });
 
-    arrange(parts, this.aspect, 70);
+    arrange(parts, this.aspect, GROUPS_GAP);
 
     const boxes: UmlBox[] = [];
 
@@ -204,13 +281,15 @@ class UmlPlanner {
     }
 
     const [x0, y0] = [
-      Math.min(...boxes.map((b) => b.x), ...links.flatMap((q) => q.pts.map((p) => p[0]))) - 30,
-      Math.min(...boxes.map((b) => b.y), ...links.flatMap((q) => q.pts.map((p) => p[1]))) - 30,
+      Math.min(...boxes.map((b) => b.x), ...links.flatMap((q) => q.pts.map((p) => p[0]))) - WORLD_MARGIN,
+      Math.min(...boxes.map((b) => b.y), ...links.flatMap((q) => q.pts.map((p) => p[1]))) - WORLD_MARGIN,
     ];
 
     const [x1, y1] = [
-      Math.max(...boxes.map((b) => b.x + b.w), ...links.flatMap((q) => q.pts.map((p) => p[0]))) + 30,
-      Math.max(...boxes.map((b) => b.y + b.h), ...links.flatMap((q) => q.pts.map((p) => p[1]))) + 30,
+      Math.max(...boxes.map((b) => b.x + b.w), ...links.flatMap((q) => q.pts.map((p) => p[0]))) +
+        WORLD_MARGIN,
+      Math.max(...boxes.map((b) => b.y + b.h), ...links.flatMap((q) => q.pts.map((p) => p[1]))) +
+        WORLD_MARGIN,
     ];
 
     return {
@@ -268,7 +347,7 @@ class UmlPlanner {
       g.setNode(`m:${m}`, {});
       const free = cs.filter((c) => !tied.has(c.id)).sort((a, b) => b.h - a.h);
       // Le nom du module réserve sa place : sa plus large classe compte pour lui.
-      const need = this.wide(mname(m), 800) * 22 + 60 - 2 * PAD;
+      const need = this.wide(mname(m), WEIGHT.heavy) * MODULE_NAME.size + MODULE_NAME.margins - 2 * PAD;
       const big = cs.filter((c) => tied.has(c.id)).sort((a, b) => b.w - a.w)[0];
 
       for (const c of cs)
@@ -288,7 +367,7 @@ class UmlPlanner {
       let x0 = Math.min(...cs.map((c) => place.get(c.id)![0])) - PAD;
       const y0 = Math.min(...cs.map((c) => place.get(c.id)![1])) - HEAD;
       const w = Math.max(...cs.map((c) => place.get(c.id)![0] + c.w)) + PAD - x0;
-      const more = this.wide(mname(m), 800) * 22 + 60 - w;
+      const more = this.wide(mname(m), WEIGHT.heavy) * MODULE_NAME.size + MODULE_NAME.margins - w;
       const tight = x0;
 
       if (more > 0) x0 -= more / 2;
@@ -299,7 +378,7 @@ class UmlPlanner {
         x: x0,
         y: y0,
         least: w + tight - x0,
-        w: Math.max(w, this.wide(mname(m), 800) * 22 + 60),
+        w: Math.max(w, this.wide(mname(m), WEIGHT.heavy) * MODULE_NAME.size + MODULE_NAME.margins),
         h: Math.max(...cs.map((c) => place.get(c.id)![1] + c.h)) + PAD - y0,
       } as UmlBox;
     });
@@ -308,7 +387,7 @@ class UmlPlanner {
     for (const b of boxes)
       for (const o of boxes)
         if (o !== b && o.x > b.x && o.y < b.y + b.h && b.y < o.y + o.h)
-          b.w = Math.max(b.least, Math.min(b.w, o.x - b.x - 14));
+          b.w = Math.max(b.least, Math.min(b.w, o.x - b.x - NAMES_GAP));
 
     return boxes;
   }
@@ -364,11 +443,11 @@ class UmlPlanner {
 
   private addRelations(mine: Relation[], g: DGraph): void {
     for (const r of mine) {
-      const w = r.status ? this.wide(relationText(r), 700) * 13 + 18 : 0;
+      const w = r.status ? this.wide(relationText(r), WEIGHT.bold) * LINK_LABEL.size + LINK_LABEL.margins : 0;
 
       g.setEdge(...((this.up(r) ? [r.to, r.from] : [r.from, r.to]) as [string, string]), {
         width: w,
-        height: w ? 24 : 0,
+        height: w ? LINK_LABEL.h : 0,
         labelpos: 'c',
       });
     }
@@ -416,7 +495,7 @@ class UmlPlanner {
     arrange(
       subs,
       this.aspect,
-      80,
+      MODULES_GAP,
       far.map((r) => [home(r.from), home(r.to)]),
       (b) => b.m,
     );
@@ -466,7 +545,7 @@ class UmlPlanner {
         l: r,
         pts: [p, q],
         at: r.status ? [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2] : undefined,
-        far: far.length > 14,
+        far: far.length > CROWD,
       } as UmlLink);
     }
   }
@@ -689,7 +768,7 @@ class UmlPainter {
     this.chosen = o.chosen;
     this.hits = o.hits;
     this.f = o.f;
-    this.tiny = this.k < 0.17;
+    this.tiny = this.k < ZOOM.tiny;
   }
 
   run(): void {
@@ -710,16 +789,16 @@ class UmlPainter {
       if (this.off(sx, sy, sw, sh)) continue;
       const st = b.m.status;
 
-      this.ctx.globalAlpha = b.on ? 1 : 0.2;
-      this.rect(sx, sy, sw, sh, Math.min(16, 16 * this.k + 3));
+      this.ctx.globalAlpha = b.on ? 1 : ALPHA.unlitBox;
+      this.rect(sx, sy, sw, sh, Math.min(BOX.radius, BOX.radius * this.k + BOX.leastRadius));
       this.ctx.fillStyle = this.C.bg;
       this.ctx.fill();
-      this.ctx.globalAlpha *= 0.45;
+      this.ctx.globalAlpha *= ALPHA.boxTint;
       this.ctx.fillStyle = this.C.panel;
       this.ctx.fill();
-      this.ctx.globalAlpha = b.on ? 1 : 0.2;
+      this.ctx.globalAlpha = b.on ? 1 : ALPHA.unlitBox;
       this.ctx.strokeStyle = b.m.id === this.chosen ? this.C.ink : this.C.road;
-      this.ctx.lineWidth = b.m.id === this.chosen ? 3 : 1.5;
+      this.ctx.lineWidth = b.m.id === this.chosen ? BOX.chosen : BOX.border;
       this.ctx.stroke();
 
       if (!this.tiny) {
@@ -729,20 +808,27 @@ class UmlPainter {
   }
 
   private boxTitle({ st, sx, sy, b, sw }: BoxTitleInput): void {
-    const size = Math.max(20 * this.k, 11);
+    const size = Math.max(TITLE.size * this.k, TITLE.least);
     const pre = st && st !== 'modifié' ? `${SIGN[st]} ` : '';
-    const pw = this.wide(pre, 800) * size;
+    const pw = this.wide(pre, WEIGHT.heavy) * size;
 
-    this.text(pre, sx + 20 * this.k, sy + 26 * this.k + size * 0.36, size, 800, this.tone(st));
+    this.text(
+      pre,
+      sx + TITLE.left * this.k,
+      sy + TITLE.y * this.k + size * BASELINE,
+      size,
+      WEIGHT.heavy,
+      this.tone(st),
+    );
 
     this.text(
       b.m.name,
-      sx + 20 * this.k + pw,
-      sy + 26 * this.k + size * 0.36,
+      sx + TITLE.left * this.k + pw,
+      sy + TITLE.y * this.k + size * BASELINE,
       size,
-      700,
+      WEIGHT.bold,
       this.C.soft,
-      sw - 40 * this.k - pw,
+      sw - TITLE.margins * this.k - pw,
     );
   }
 
@@ -756,14 +842,14 @@ class UmlPainter {
       const lit = !this.f || !this.f.ids.size || (this.f.ids.has(r.from) && this.f.ids.has(r.to));
 
       q.alpha = !this.seen(r.status)
-        ? 0.1
+        ? ALPHA.filtered
         : mine && lit
           ? q.far && !one && !this.f
-            ? 0.35
+            ? ALPHA.farLink
             : r.status
               ? 1
-              : 0.75
-          : 0.18;
+              : ALPHA.plainLink
+          : ALPHA.unlitLink;
 
       this.ctx.globalAlpha = q.alpha;
       const p = q.pts.map((v) => this.S(...v));
@@ -779,13 +865,13 @@ class UmlPainter {
         continue;
       const [z, y] = [p.at(-1)!, p.at(-2)!];
       const an = Math.atan2(z[1] - y[1], z[0] - y[0]);
-      const tip = Math.max(7, 15 * Math.min(1, this.k));
+      const tip = Math.max(ARROW.least, ARROW.size * Math.min(1, this.k));
       const up = r.kind === 'extends' || r.kind === 'implements';
       const back: Point = up ? [z[0] - Math.cos(an) * tip, z[1] - Math.sin(an) * tip] : z;
 
       this.ctx.strokeStyle = r.status ? this.tone(r.status) : this.C.soft;
-      this.ctx.lineWidth = (r.status ? 2.6 : 1.5) + (r === this.chosen ? 2 : 0);
-      this.ctx.setLineDash(r.kind === 'extends' || r.kind === 'holds' ? [] : [6, 5]);
+      this.ctx.lineWidth = (r.status ? LINK.changed : LINK.plain) + (r === this.chosen ? 2 : 0);
+      this.ctx.setLineDash(r.kind === 'extends' || r.kind === 'holds' ? [] : DASHES);
       this.trace(p, back);
       this.ctx.setLineDash([]);
 
@@ -795,8 +881,8 @@ class UmlPainter {
 
   private arrowHead(z: Point, an: number, tip: number, up: boolean): void {
     const wing = (s: number): Point => [
-      z[0] - Math.cos(an + s * 0.48) * tip * 1.1,
-      z[1] - Math.sin(an + s * 0.48) * tip * 1.1,
+      z[0] - Math.cos(an + s * ARROW.angle) * tip * ARROW.wing,
+      z[1] - Math.sin(an + s * ARROW.angle) * tip * ARROW.wing,
     ];
 
     this.ctx.beginPath();
@@ -838,13 +924,13 @@ class UmlPainter {
         const color = st ? this.tone(st) : this.C.soft;
 
         this.ctx.globalAlpha = !this.seen(st)
-          ? 0.1
+          ? ALPHA.filtered
           : !this.f || this.f.ids.has(c.id) || (this.f.all && b.on)
             ? 1
-            : 0.22;
+            : ALPHA.unlitCard;
 
         const alpha = this.ctx.globalAlpha;
-        const r = Math.min(7, 7 * this.k + 1);
+        const r = Math.min(CARD.radius, CARD.radius * this.k + 1);
 
         this.rect(cx, cy, cw, ch, r);
         this.ctx.fillStyle = this.tiny && st ? color : this.C.panel;
@@ -858,11 +944,16 @@ class UmlPainter {
           this.ring({ cx, cy, cw, ch, r });
         }
 
-        if (alarmed.has(c.id) && this.k > 0.4) {
+        if (alarmed.has(c.id) && this.k > ZOOM.alarm) {
           this.alarm(cx, cw, cy);
         }
 
-        if (alpha > 0.15) this.hits.push({ box: [cx, cy, cw, ch], t: c.t, small: cw < 30 || ch < 12 });
+        if (alpha > ALPHA.clickable)
+          this.hits.push({
+            box: [cx, cy, cw, ch],
+            t: c.t,
+            small: cw < LEAST_TARGET.w || ch < LEAST_TARGET.h,
+          });
       }
   }
 
@@ -873,31 +964,34 @@ class UmlPainter {
 
     this.rect(cx, cy, cw, ch, r);
     this.ctx.strokeStyle = color;
-    this.ctx.lineWidth = st ? 2.4 : 1.4;
-    if (!st) this.ctx.setLineDash([5, 4]);
+    this.ctx.lineWidth = st ? CARD.border : CARD.plainBorder;
+    if (!st) this.ctx.setLineDash(PLAIN_DASHES);
     this.ctx.stroke();
     this.ctx.setLineDash([]);
-    const fine = 14 * this.k >= 7.5;
-    const size = Math.max(17 * this.k, 10.5);
+    const fine = MEMBER.text * this.k >= LEAST_READABLE;
+    const size = Math.max(CARD.name * this.k, CARD.leastName);
     const st2 = STEREO(c.c);
     const s = st ? `${SIGN[st]} ` : '';
-    const pw = this.wide(s, 800) * size;
-    const room = cw - 14 * this.k - (alarmed.has(c.id) && fine ? 26 * this.k : 0);
-    const nw = Math.min(room, pw + this.wide(c.c.name, 700) * size);
+    const pw = this.wide(s, WEIGHT.heavy) * size;
+    const room = cw - NAME_ROW.margins * this.k - (alarmed.has(c.id) && fine ? NAME_ROW.alarm * this.k : 0);
+    const nw = Math.min(room, pw + this.wide(c.c.name, WEIGHT.bold) * size);
     const x = cx + (cw - nw) / 2;
-    const base = fine ? cy + (st2 ? 42 : 27) * this.k : cy + Math.min(ch / 2, 40 * this.k) + size * 0.36;
+
+    const base = fine
+      ? cy + (st2 ? NAME_ROW.belowStereotypeY : NAME_ROW.y) * this.k
+      : cy + Math.min(ch / 2, NAME_ROW.alone * this.k) + size * BASELINE;
 
     if (fine && st2)
       this.text(
         st2,
-        cx + (cw - this.wide(st2, 400) * 13 * this.k) / 2,
-        cy + 21 * this.k,
-        13 * this.k,
-        400,
+        cx + (cw - this.wide(st2, WEIGHT.regular) * STEREOTYPE.size * this.k) / 2,
+        cy + STEREOTYPE.y * this.k,
+        STEREOTYPE.size * this.k,
+        WEIGHT.regular,
         this.C.soft,
       );
-    this.text(s, x, base, size, 800, color);
-    this.text(c.c.name, x + pw, base, size, 700, st ? this.C.ink : this.C.soft, nw - pw + 1);
+    this.text(s, x, base, size, WEIGHT.heavy, color);
+    this.text(c.c.name, x + pw, base, size, WEIGHT.bold, st ? this.C.ink : this.C.soft, nw - pw + 1);
 
     if (fine) {
       this.sections({ cy, c, cx, cw, alpha });
@@ -919,68 +1013,68 @@ class UmlPainter {
         this.memberRow({ y, i, row, alpha, cx, cw });
       });
 
-      y += (rows.length * 20 + 14) * this.k;
+      y += (rows.length * ROW.height + ROW.sectionPad) * this.k;
     }
   }
 
   private memberRow({ y, i, row, alpha, cx, cw }: MemberRowInput): void {
-    const by = y + (7 + i * 20) * this.k;
+    const by = y + (ROW.top + i * ROW.height) * this.k;
 
     if (row.status) {
-      this.ctx.globalAlpha = alpha * 0.15;
+      this.ctx.globalAlpha = alpha * MEMBER.tint;
       this.ctx.fillStyle = this.tone(row.status);
-      this.ctx.fillRect(cx + 2, by, cw - 4, 20 * this.k);
+      this.ctx.fillRect(cx + ROW.inset, by, cw - 2 * ROW.inset, ROW.height * this.k);
       this.ctx.globalAlpha = alpha;
 
       this.text(
         SIGN[row.status],
-        cx + 10 * this.k,
-        by + 15 * this.k,
-        15 * this.k,
-        800,
+        cx + MEMBER.signLeft * this.k,
+        by + MEMBER.baseline * this.k,
+        MEMBER.baseline * this.k,
+        WEIGHT.heavy,
         this.tone(row.status),
       );
     }
 
     this.text(
       row.text,
-      cx + (row.soft ? 12 : 26) * this.k,
-      by + 15 * this.k,
-      (row.soft ? 13 : 14) * this.k,
-      400,
+      cx + (row.soft ? MEMBER.softLeft : MEMBER.left) * this.k,
+      by + MEMBER.baseline * this.k,
+      (row.soft ? MEMBER.softText : MEMBER.text) * this.k,
+      WEIGHT.regular,
       row.soft ? this.C.soft : this.C.ink,
-      cw - (row.soft ? 20 : 34) * this.k,
+      cw - (row.soft ? MEMBER.softMargins : MEMBER.margins) * this.k,
     );
 
     if (row.status === 'retiré') {
       this.ctx.fillStyle = this.tone('retiré');
 
       this.ctx.fillRect(
-        cx + 26 * this.k,
-        by + 10.5 * this.k,
-        Math.min(cw - 34 * this.k, this.wide(row.text, 400) * 14 * this.k),
-        Math.max(1, 1.2 * this.k),
+        cx + MEMBER.left * this.k,
+        by + MEMBER.strikeY * this.k,
+        Math.min(cw - MEMBER.margins * this.k, this.wide(row.text, WEIGHT.regular) * MEMBER.text * this.k),
+        Math.max(1, MEMBER.strike * this.k),
       );
     }
   }
 
   private alarm(cx: number, cw: number, cy: number): void {
-    const q = Math.max(7, 10 * this.k);
-    const [ox, oy] = [cx + cw - q - 4 * this.k, cy + q + 4 * this.k];
+    const q = Math.max(ALARM.leastRadius, ALARM.radius * this.k);
+    const [ox, oy] = [cx + cw - q - ALARM.gap * this.k, cy + q + ALARM.gap * this.k];
 
     this.ctx.beginPath();
-    this.ctx.arc(ox, oy, q, 0, 7);
+    this.ctx.arc(ox, oy, q, 0, FULL_CIRCLE);
     this.ctx.fillStyle = this.C.ink;
     this.ctx.fill();
     this.ctx.textAlign = 'center';
-    this.text('!', ox, oy + q * 0.55, q * 1.5, 800, this.C.bg);
+    this.text('!', ox, oy + q * ALARM.markY, q * ALARM.markSize, WEIGHT.heavy, this.C.bg);
     this.ctx.textAlign = 'left';
   }
 
   private headband({ alpha, color, cx, cy, cw, c }: HeadbandInput): void {
     this.ctx.save();
     this.ctx.clip();
-    this.ctx.globalAlpha = alpha * 0.24;
+    this.ctx.globalAlpha = alpha * CARD.tint;
     this.ctx.fillStyle = color;
     this.ctx.fillRect(cx, cy, cw, c.head * this.k);
     this.ctx.restore();
@@ -988,7 +1082,7 @@ class UmlPainter {
   }
 
   private ring({ cx, cy, cw, ch, r }: RingInput): void {
-    this.rect(cx - 4, cy - 4, cw + 8, ch + 8, r + 3);
+    this.rect(cx - RING.gap, cy - RING.gap, cw + 2 * RING.gap, ch + 2 * RING.gap, r + RING.radius);
     this.ctx.strokeStyle = this.C.ink;
     this.ctx.lineWidth = 3;
     this.ctx.stroke();
@@ -1003,11 +1097,11 @@ class UmlPainter {
           )) {
         const [sx, sy, sw, sh] = b.s!;
 
-        this.ctx.globalAlpha = b.on ? 1 : 0.3;
+        this.ctx.globalAlpha = b.on ? 1 : ALPHA.unlitName;
         const cx = sx + sw / 2;
 
         this.pill(
-          b.m.name.length > 24 ? `${b.m.name.slice(0, 23)}…` : b.m.name,
+          b.m.name.length > MOST_NAME ? `${b.m.name.slice(0, MOST_NAME - 1)}…` : b.m.name,
           [
             [cx, sy + sh / 2],
             [cx, sy],
@@ -1027,7 +1121,7 @@ class UmlPainter {
 
         const box = this.pill(
           this.k > 0.5 ? relationText(q.l) : SIGN[q.l.status!],
-          this.k < 0.32 ? [] : [p, ...[0.4, 0.6, 0.25].map((t) => this.S(...q.on(t)))],
+          this.k < ZOOM.labelSpots ? [] : [p, ...LABEL_SPOTS.map((t) => this.S(...q.on(t)))],
           this.tone(q.l.status),
           this.C.bg,
         );

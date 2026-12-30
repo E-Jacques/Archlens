@@ -22,6 +22,8 @@ import { sequencer } from './sequences.ts';
 import { Resolver } from './resolver.ts';
 import { front } from '../front/screens.ts';
 
+const MAX_BROKEN_FILES = 5;
+
 const DASHES = /-/g;
 const BUILD_ONLY_SCOPE = /^(parent|bom|references|implicitDependencies)$/;
 
@@ -573,9 +575,9 @@ function warnSyntaxErrors(files: FileFacts[], warnings: string[]): void {
   if (broken.length)
     warnings.push(
       `${broken.length} fichier(s) avec erreurs de syntaxe, analysés partiellement : ${broken
-        .slice(0, 5)
+        .slice(0, MAX_BROKEN_FILES)
         .map((f) => f.path)
-        .join(', ')}${broken.length > 5 ? '…' : ''}`,
+        .join(', ')}${broken.length > MAX_BROKEN_FILES ? '…' : ''}`,
     );
 }
 

@@ -11,6 +11,8 @@ import { sourceOf } from './modules.tsx';
 import { Diagram, Page, type DiagramResult, type Kids } from './parts.tsx';
 import { ui } from './state.ts';
 
+const TYPING_DELAY = 400;
+
 const MERMAID_FENCE = /^[ \t]*```\s*mermaid[^\n]*\n([\s\S]*?)^[ \t]*```/m;
 const ERROR_LINE = /line (\d+)/i;
 
@@ -60,7 +62,7 @@ function useSource() {
   const type = (s: string) => {
     setText(s);
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => show(s), 400);
+    timer.current = setTimeout(() => show(s), TYPING_DELAY);
   };
 
   const put = (s: string) => {

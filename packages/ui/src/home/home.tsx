@@ -7,6 +7,10 @@ import { Ico } from '../lib/icons.tsx';
 import { ago, installTypo, plain } from '../lib/text.ts';
 import type { Folder, FolderBranch, Message, Request } from '../protocol.ts';
 
+const MOST_ROWS = 60;
+const MOST_RECENTS = 5;
+const MEGABYTE = 1e6;
+
 const REF_PREFIX = /^refs\/(heads|remotes)\//;
 const WORD_SEPARATOR = /[\s/_-]+/;
 const ORIGIN_PREFIX = /^origin\//;
@@ -358,7 +362,7 @@ interface BranchChoicesProps {
 function BranchChoices({ open, id, rows, value, choose }: BranchChoicesProps) {
   return open ? (
     <div class="liens liste-branches" id={`${id}-liste`}>
-      {rows.slice(0, 60).map(([v, name, sub]) => (
+      {rows.slice(0, MOST_ROWS).map(([v, name, sub]) => (
         <button key={v} class={`lien${v === value ? ' ici' : ''}`} onClick={() => choose(v)}>
           <b>{name}</b>
           <span class="soft">{sub}</span>
@@ -704,7 +708,7 @@ function RecentReviews({ recents }: { recents: Recent[] }) {
   return recents.length ? (
     <section class="liens">
       <h2>Revues récentes</h2>
-      {recents.slice(0, 5).map((x) => (
+      {recents.slice(0, MOST_RECENTS).map((x) => (
         <Row
           key={`${x.repo}#${x.number}`}
           title={x.title}
@@ -871,7 +875,7 @@ function Run({ q, title, lead, back }: RunProps) {
   const { at, name, failed, attempt, setAttempt } = useOpening(q, title);
 
   const detail = at.bytes
-    ? `${(at.bytes / 1e6).toFixed(1).replace('.', ',')} Mo`
+    ? `${(at.bytes / MEGABYTE).toFixed(1).replace('.', ',')} Mo`
     : at.detail?.split(' : ').pop();
 
   const here = far ? at.step : 0;

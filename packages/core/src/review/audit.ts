@@ -4,6 +4,11 @@ import { DEFAULTS, type Config } from '../config.ts';
 import { conform } from '../mermaid/conform.ts';
 import type { Diagram } from '../mermaid/parse.ts';
 
+const MAX_LINKS = 6;
+const MAX_PLACES = 5;
+const MAX_CYCLE_NAMES = 5;
+const MAX_IMPORTS = 3;
+
 const REGEX_SPECIAL = /[.+^${}()|[\]\\?]/g;
 const STARS = /\*+/g;
 
@@ -71,8 +76,8 @@ class Auditor {
         rule: 'CYCLE-MODULES',
         severity: 'haute',
         title: `Cycle entre modules : ${c.map(this.name).join(' ↔ ')}`,
-        detail: `Ces modules dépendent les uns des autres (${[...new Set(ls.map((l) => `${this.name(l.from)} → ${this.name(l.to)} [${l.kind}]`))].slice(0, 6).join(', ')}). Aucun ne peut être compris, livré ou testé seul.`,
-        locs: ls.flatMap((l) => l.evidence.slice(0, 1)).slice(0, 5),
+        detail: `Ces modules dépendent les uns des autres (${[...new Set(ls.map((l) => `${this.name(l.from)} → ${this.name(l.to)} [${l.kind}]`))].slice(0, MAX_LINKS).join(', ')}). Aucun ne peut être compris, livré ou testé seul.`,
+        locs: ls.flatMap((l) => l.evidence.slice(0, 1)).slice(0, MAX_PLACES),
         recommendation:
           'Extraire la partie partagée dans un module tiers, ou inverser une dépendance par une interface ou un événement.',
         decision: {
@@ -111,7 +116,7 @@ class Auditor {
       this.add(c.join(), {
         rule: 'CYCLE-PACKAGES',
         severity: 'moyenne',
-        title: `Cycle de packages dans ${this.name(p)} : ${short.slice(0, 5).join(' ↔ ')}${short.length > 5 ? ` (+${short.length - 5})` : ''}`,
+        title: `Cycle de packages dans ${this.name(p)} : ${short.slice(0, MAX_CYCLE_NAMES).join(' ↔ ')}${short.length > MAX_CYCLE_NAMES ? ` (+${short.length - MAX_CYCLE_NAMES})` : ''}`,
         detail: `Lien le plus faible, donc le plus simple à couper : ${edges[0] ? `${edges[0].from.slice(edges[0].from.indexOf('::') + 2)} → ${edges[0].to.slice(edges[0].to.indexOf('::') + 2)} (${edges[0].weight} fichier(s))` : 'inconnu'}.`,
         locs: edges[0] ? crossing(this.s, edges[0].from, edges[0].to) : [],
         recommendation: 'Déplacer le type partagé, ou inverser le lien le plus faible.',
@@ -336,7 +341,7 @@ export function crossing(s: Snapshot, from: string, to: string): Loc[] {
     (t) => mod(t) === to,
   );
 
-  return (ls.length ? ls : importsLoc(s, (f) => mod(f) === from, to)).slice(0, 3);
+  return (ls.length ? ls : importsLoc(s, (f) => mod(f) === from, to)).slice(0, MAX_IMPORTS);
 }
 
 export function crossingProjects(s: Snapshot, from: string, to: string): Loc[] {
@@ -346,7 +351,7 @@ export function crossingProjects(s: Snapshot, from: string, to: string): Loc[] {
     (t) => t.project === to,
   );
 
-  if (l.length) return l.slice(0, 3);
+  if (l.length) return l.slice(0, MAX_IMPORTS);
   const e = s.moduleEdges.find((x) => x.from.startsWith(`${from}::`) && x.to.startsWith(`${to}::`));
 
   return e

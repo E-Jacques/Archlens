@@ -23,6 +23,12 @@ import {
   type N,
 } from './common.ts';
 
+const MAX_CALLEE = 60;
+/** `async` se lit au début de la fonction. */
+const SIGNATURE_START = 160;
+const MAX_INIT_TEXT = 6000;
+const MAX_CONSTANT_TEXT = 40_000;
+
 const OPTIONAL_CHAINING = /\?\./g;
 const CONFIG_READER = /^(get|getOrThrow|env|getenv|requireEnv|getEnv)$/;
 const STRING_CONVERSION = /^(toString|trim)$/;
@@ -243,7 +249,7 @@ function visitCall(n: N, fn: Fn): void {
   fn.calls.push(
     mkCall(
       n,
-      name || compact(callee, 60),
+      name || compact(callee, MAX_CALLEE),
       recv,
       args.map((a, i) => arg(i || !url ? a : url)),
     ),
@@ -352,7 +358,7 @@ function fill(fn: Fn, n: N): Fn {
 
   fn.params = params(fld(n, 'parameters') ?? fld(n, 'parameter'));
   fn.ret = typeText(fld(n, 'return_type')) || undefined;
-  if (ASYNC_FUNCTION.test(n.text.slice(0, 160))) fn.isAsync = true;
+  if (ASYNC_FUNCTION.test(n.text.slice(0, SIGNATURE_START))) fn.isAsync = true;
   fn.body = body?.text ?? '';
   const gives = given(n);
 
@@ -466,7 +472,7 @@ function readField({ m, name, t, annos, abstractMembers, init }: ReadMemberInput
       readonly: has(m, 'readonly'),
       annotations: annos,
       value: v ? str(v) : undefined,
-      init: v ? compact(v, 6000) : undefined,
+      init: v ? compact(v, MAX_INIT_TEXT) : undefined,
     }),
   );
 
@@ -778,7 +784,7 @@ class TypeScriptFile {
     const said = typeText(fld(d, 'type')) || (v?.type === 'satisfies_expression' ? compact(kids(v)[1]) : '');
 
     // Au-delà, ce sont des données, pas du code.
-    if (o && OBJECT_OR_ARRAY.test(o.type) && o.text.length < 40_000)
+    if (o && OBJECT_OR_ARRAY.test(o.type) && o.text.length < MAX_CONSTANT_TEXT)
       (this.f.objects ??= dict())[name] = { type: said, value: arg(o), line: line(d) };
     if (o?.type === 'object') addProps(arg(o), name);
     if (o?.type === 'call_expression' && fld(o, 'function')?.text === 'Object.freeze')

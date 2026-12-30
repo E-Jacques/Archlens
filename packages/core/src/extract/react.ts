@@ -16,6 +16,15 @@ import {
 } from './common.ts';
 import type { Tools } from './angular.ts';
 
+const MAX_WRAPPERS = 4;
+const MAX_NESTED_CALLS = 6;
+/** Longueurs gardées du code et des libellés. */
+const MAX_EXPRESSION = 2000;
+const MAX_BODY = 4000;
+const MAX_INIT = 6000;
+const MAX_TEXT = 46;
+const MAX_LABEL = 70;
+
 const FUNCTION_NODE =
   /^(arrow_function|function_expression|function|function_declaration|method_definition)$/;
 
@@ -99,7 +108,7 @@ const up = (s: string) => s[0].toUpperCase() + s.slice(1);
 function core(v: N | null): N | null {
   let x = bare(v);
 
-  for (let i = 0; i < 4 && x?.type === 'call_expression' && COMPONENT_WRAPPER.test(callee(x)); i++)
+  for (let i = 0; i < MAX_WRAPPERS && x?.type === 'call_expression' && COMPONENT_WRAPPER.test(callee(x)); i++)
     x = bare(argsOf(x)[0]);
 
   return isFn(x) ? x : null;
@@ -373,7 +382,7 @@ class ComponentReader {
       for (const p of this.patterns(to)) {
         if (val.text === this.whole && this.whole) this.prop(p.key.split('.')[0], p.local, p.node);
         else {
-          this.add(p.local, '', d, `(${compact(val, 2000)}).${p.key}`);
+          this.add(p.local, '', d, `(${compact(val, MAX_EXPRESSION)}).${p.key}`);
           this.names.set(p.local, this.member(p.local));
         }
       }
@@ -455,7 +464,7 @@ class ComponentReader {
       this.t.fields.push(
         mkField(n, type, node, {
           visibility: note === 'Input' ? 'public' : 'private',
-          ...(init ? { init: typeof init === 'string' ? init : compact(init, 6000) } : {}),
+          ...(init ? { init: typeof init === 'string' ? init : compact(init, MAX_INIT) } : {}),
           ...(note ? { annotations: [annotation(note, '')] } : {}),
         }),
       );
@@ -608,7 +617,7 @@ class MarkupReader {
   }
 
   private short(s: string): string {
-    return s.length > 46 ? `${s.slice(0, 45).trimEnd()}…` : s;
+    return s.length > MAX_TEXT ? `${s.slice(0, MAX_TEXT - 1).trimEnd()}…` : s;
   }
 
   private attr(n: N, ...ks: string[]): string {
@@ -628,7 +637,7 @@ class MarkupReader {
 
     return this.short(
       this.attr(n, 'aria-label') ||
-        (LETTER_OR_DIGIT.test(own) && own.length < 70 ? own : '') ||
+        (LETTER_OR_DIGIT.test(own) && own.length < MAX_LABEL ? own : '') ||
         this.attr(n, 'label', 'title', 'placeholder', 'alt', 'text', 'name'),
     );
   }
@@ -685,7 +694,7 @@ class MarkupReader {
     for (const p of kids(fld(x, 'parameters') ?? fld(x, 'parameter')))
       for (const i of identsIn(p)) own.delete(i);
     const b = fld(x, 'body')!;
-    const code = rewrite(compact(b, 4000), own).replace(BRACED_BODY, '$1');
+    const code = rewrite(compact(b, MAX_BODY), own).replace(BRACED_BODY, '$1');
     const calls = this.all.calls.filter((c) => c.start >= b.startIndex && c.end <= b.endIndex);
 
     return { code, does: { ...emptyFn('', 'method', x), body: code, calls } };
@@ -693,7 +702,7 @@ class MarkupReader {
 
   private walk(n: N, sc: Scope, near?: string): void {
     if (TYPE_LIKE_NODE.test(n.type)) return;
-    const code = (e: N, s = sc) => rewrite(compact(e, 2000), s);
+    const code = (e: N, s = sc) => rewrite(compact(e, MAX_EXPRESSION), s);
 
     if (isJsx(n)) {
       this.readElement(n, near, code, sc);
@@ -850,7 +859,7 @@ export function zustand(name: string, v: N | null, file: string, at: N, tools: T
   let x = bare(v);
 
   if (!STORE_FACTORY.test(callee(x).replace(SPACES, ''))) return undefined;
-  for (let i = 0; i < 6 && x?.type === 'call_expression'; i++) x = bare(argsOf(x)[0]);
+  for (let i = 0; i < MAX_NESTED_CALLS && x?.type === 'call_expression'; i++) x = bare(argsOf(x)[0]);
   if (!isFn(x)) return undefined;
   const t = emptyType(name, 'class', 'typescript', file, at);
 
@@ -928,7 +937,7 @@ function readStoreProperty({ p, tools, own, t, name, read }: ReadStorePropertyIn
   if (!t.fields.some((q) => q.name === key))
     t.fields.push(
       mkField(key, part ? name : '', p, {
-        init: part ? undefined : compact(val, 2000),
+        init: part ? undefined : compact(val, MAX_EXPRESSION),
         annotations: [annotation('état', '')],
       }),
     );

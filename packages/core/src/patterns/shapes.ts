@@ -3,6 +3,9 @@ import type { Arg, Call, FileFacts, Fn, Loc, TypeDecl } from '../model.ts';
 import type { Index } from '../analysis/index.ts';
 import { Resolver, type Target } from '../analysis/resolver.ts';
 
+const MAX_WALK_DEPTH = 3;
+const MIN_FOLDERS = 3;
+
 const OBJECT_TABLE_TYPE = /\[\]|\b(Array|Record|Partial|ReadonlyArray)</;
 const NEW_TYPE = /^new ([\w$]+)/;
 const IDENTIFIER = /^[\w$]+$/;
@@ -219,7 +222,7 @@ export class Shapes {
         });
       }
 
-      if (depth < 3)
+      if (depth < MAX_WALK_DEPTH)
         for (const x of [...(a.items ?? []), ...Object.values(a.props ?? {})]) visit(x, depth + 1);
     };
 
@@ -349,7 +352,7 @@ function recordFront({ u, to, callers, single, byFile, out }: RecordFrontInput):
     if (!first.has(d)) first.set(d, { file: x.file.path, line: x.fn.line });
   }
 
-  if (dirs.size < 3) return;
+  if (dirs.size < MIN_FOLDERS) return;
 
   const from = (callers.get(u.fn) ?? []).filter((c) =>
     single ? dirOf(c.file.path) !== home && !dirs.has(dirOf(c.file.path)) : c.file.project !== u.file.project,

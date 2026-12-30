@@ -23,6 +23,36 @@ import type { Diagram } from '../mermaid/parse.ts';
 import type { RawChange } from '../source/tree.ts';
 import { audit, projectName, type KeyedFinding } from './audit.ts';
 
+/** Part de structure commune à partir de laquelle un doublon devient sérieux. */
+const CLOSE_COPY = 0.4;
+const MIN_COPIED_FIELDS = 4;
+/** Part des éléments d'une famille qui doivent vivre au même endroit pour en faire une habitude. */
+const HABIT_SHARE = 0.75;
+const MIN_FAMILY = 3;
+/** Ce que pèse chaque changement dans l'ordre de lecture des fichiers. */
+const WEIGHT = { severity: 5, breaking: 10, contract: 5, maxDependents: 10 };
+/** Combien d'éléments un constat cite. */
+const MAX_DETAILS = 6;
+const MAX_PLACES = 5;
+
+/** Les deux façons de faire évoluer une interface que d'autres appellent. */
+const MIGRATION_OPTIONS = [
+  {
+    name: 'Faire coexister les deux versions',
+    pros: ['Déploiements indépendants', 'Retour arrière simple'],
+    cons: ['Double maintenance jusqu’au retrait'],
+  },
+  {
+    name: 'Migrer tout d’un coup',
+    pros: ['Pas de code transitoire'],
+    cons: ['Déploiement coordonné', 'Indisponibilité si l’ordre est mauvais'],
+  },
+];
+
+const MAX_ROUTES = 8;
+const MAX_ROUTE_PLACES = 6;
+const MAX_EXAMPLES = 3;
+
 const OPTIONAL_TYPE = /\?$|Option|Optional/;
 const LAST_WORD = /[A-Z][a-z]+$/;
 
@@ -398,8 +428,8 @@ class Reviewer {
         rule: 'CONTRAT-MODIFIE',
         severity: cs.length ? 'haute' : 'moyenne',
         title: `Contrat modifié : ${n.label} (${this.name(n.project)})`,
-        detail: `${details.slice(0, 6).join(' · ')}.${cs.length ? ` Consommé par ${this.names(cs).join(', ')}.` : ''}`,
-        locs: [n.loc, ...cs.map((c) => c.loc)].slice(0, 5),
+        detail: `${details.slice(0, MAX_DETAILS).join(' · ')}.${cs.length ? ` Consommé par ${this.names(cs).join(', ')}.` : ''}`,
+        locs: [n.loc, ...cs.map((c) => c.loc)].slice(0, MAX_PLACES),
         recommendation:
           'Vérifier que chaque consommateur tolère ce changement ; préférer un ajout optionnel à un retrait.',
       });
@@ -472,29 +502,21 @@ class Reviewer {
       severity: still.length ? 'critique' : kind === 'message' ? 'moyenne' : 'haute',
       title: `${this.name(project)} ${renamed ? 'déplace' : 'retire'} ${g.length} ${plural}${still.length ? ` encore utilisée${broken.length > 1 ? 's' : ''} par ${this.names(still).join(', ')}`.replace('utilisée', kind === 'http' ? 'utilisée' : 'utilisé') : ''}`,
       detail: `${g
-        .slice(0, 8)
+        .slice(0, MAX_ROUTES)
         .map((x) => `${x.p.label}${x.twin ? ` → ${x.twin.label}` : ''}`)
         .join(
           ' ; ',
-        )}${g.length > 8 ? ` (+${g.length - 8})` : ''}.${lost.length ? ` Champs également retirés : ${lost.join(', ')}.` : ''} ${still.length ? `Appels restants : ${[...new Set(still.map((c) => `\`${c.handler}\``))].slice(0, 5).join(', ')}.` : 'Aucun consommateur restant dans ce dépôt ; des clients externes restent possibles.'}`,
-      locs: uniqLocs([...still.map((c) => c.loc), ...g.map((x) => x.twin?.loc ?? x.p.loc)]).slice(0, 6),
+        )}${g.length > MAX_ROUTES ? ` (+${g.length - MAX_ROUTES})` : ''}.${lost.length ? ` Champs également retirés : ${lost.join(', ')}.` : ''} ${still.length ? `Appels restants : ${[...new Set(still.map((c) => `\`${c.handler}\``))].slice(0, MAX_PLACES).join(', ')}.` : 'Aucun consommateur restant dans ce dépôt ; des clients externes restent possibles.'}`,
+      locs: uniqLocs([...still.map((c) => c.loc), ...g.map((x) => x.twin?.loc ?? x.p.loc)]).slice(
+        0,
+        MAX_ROUTE_PLACES,
+      ),
       recommendation: still.length
         ? 'Migrer les consommateurs dans la même livraison, ou garder les deux versions le temps de la transition.'
         : 'Vérifier les journaux d’accès avant de retirer.',
       decision: {
         question: `Comment faire évoluer l’interface de ${this.name(project)} sans casser ses clients ?`,
-        options: [
-          {
-            name: 'Faire coexister les deux versions',
-            pros: ['Déploiements indépendants', 'Retour arrière simple'],
-            cons: ['Double maintenance jusqu’au retrait'],
-          },
-          {
-            name: 'Migrer tout d’un coup',
-            pros: ['Pas de code transitoire'],
-            cons: ['Déploiement coordonné', 'Indisponibilité si l’ordre est mauvais'],
-          },
-        ],
+        options: MIGRATION_OPTIONS,
       },
     });
   }
@@ -577,10 +599,10 @@ class Reviewer {
       severity: 'moyenne',
       title: `Nouveau moyen de communication : ${t}`,
       detail: `Introduit par ${this.names(at).join(', ')} (${at
-        .slice(0, 3)
+        .slice(0, MAX_EXAMPLES)
         .map((i) => i.label)
         .join(', ')}).`,
-      locs: at.slice(0, 3).map((i) => i.loc),
+      locs: at.slice(0, MAX_EXAMPLES).map((i) => i.loc),
       recommendation:
         'Confirmer que les moyens déjà en place ne suffisent pas : une techno de plus à exploiter et surveiller.',
       decision: {
@@ -631,7 +653,7 @@ class Reviewer {
     if (same)
       this.findings.push({
         rule: 'DOUBLON',
-        severity: same.s >= 0.4 ? 'moyenne' : 'faible',
+        severity: same.s >= CLOSE_COPY ? 'moyenne' : 'faible',
         title: `${t.name} existe déjà dans ${this.name(same.o.project)}`,
         detail: `Même nom, structure commune à ${Math.round(same.s * 100)} % : ${this.name(t.project)} › ${t.module} et ${this.name(same.o.project)} › ${same.o.module}.`,
         locs: [
@@ -704,7 +726,7 @@ class Reviewer {
         .join();
 
     const copy =
-      t.fields.length >= 4 &&
+      t.fields.length >= MIN_COPIED_FIELDS &&
       this.head.types.find(
         (o) => o !== t && o.lang === t.lang && !this.added.includes(o) && shape(o) === shape(t),
       );
@@ -837,10 +859,10 @@ class Reviewer {
       g.forEach((o) => c.set(o.module, (c.get(o.module) ?? 0) + 1));
       const [m, n] = [...c].sort((a, b) => b[1] - a[1])[0] ?? [];
 
-      return m && n! >= min && n! / g.length >= 0.75 && m !== t.module ? m : undefined;
+      return m && n! >= min && n! / g.length >= HABIT_SHARE && m !== t.module ? m : undefined;
     };
 
-    const target = home(sib, 1) ?? home(fam, 3);
+    const target = home(sib, 1) ?? home(fam, MIN_FAMILY);
 
     if (target)
       this.findings.push({
@@ -848,7 +870,7 @@ class Reviewer {
         severity: 'faible',
         title: `${t.name} semble mal rangé`,
         detail: `Placé dans \`${t.module}\`, alors que ses semblables (${(home(sib, 1) ? sib : fam)
-          .slice(0, 3)
+          .slice(0, MIN_FAMILY)
           .map((o) => o.name)
           .join(', ')}) sont dans \`${target}\`.`,
         locs: [{ file: t.file, line: t.line }],
@@ -893,7 +915,7 @@ class Reviewer {
 
     for (const x of this.findings)
       if (x.severity !== 'info' && x.locs.some((l) => l.file === c.path))
-        f.weight += 5 - SEVERITIES.indexOf(x.severity);
+        f.weight += WEIGHT.severity - SEVERITIES.indexOf(x.severity);
     f.impact = f.reasons.length || c.status !== 'modifié' ? 'structure' : 'interne';
 
     return f;
@@ -927,16 +949,16 @@ class Reviewer {
     for (const i of this.interfaces)
       if (at(i.point.loc.file)) {
         f.reasons.push(`interface ${i.status} : ${i.point.label}`);
-        f.weight += i.breaking ? 10 : 5;
+        f.weight += i.breaking ? WEIGHT.breaking : WEIGHT.contract;
       }
 
     for (const t of this.types)
       if (at(t.type.file)) {
         f.reasons.push(
-          `${t.type.kind} ${t.type.name} ${t.status}${t.details.length ? ` (${t.details.slice(0, 3).join(', ')}${t.details.length > 3 ? '…' : ''})` : ''}`,
+          `${t.type.kind} ${t.type.name} ${t.status}${t.details.length ? ` (${t.details.slice(0, MAX_EXAMPLES).join(', ')}${t.details.length > MAX_EXAMPLES ? '…' : ''})` : ''}`,
         );
 
-        f.weight += 2 + Math.min(t.dependents, 10) / 2;
+        f.weight += 2 + Math.min(t.dependents, WEIGHT.maxDependents) / 2;
       }
   }
 
@@ -948,7 +970,10 @@ class Reviewer {
     const nd = c.status === 'ajouté' ? [] : [...db].filter((x) => !da.has(x));
 
     if (nd.length) {
-      f.reasons.push(`nouveaux imports : ${nd.slice(0, 3).join(', ')}${nd.length > 3 ? '…' : ''}`);
+      f.reasons.push(
+        `nouveaux imports : ${nd.slice(0, MAX_EXAMPLES).join(', ')}${nd.length > MAX_EXAMPLES ? '…' : ''}`,
+      );
+
       f.weight += 1;
     }
   }

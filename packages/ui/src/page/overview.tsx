@@ -70,11 +70,17 @@ import {
 } from './state.ts';
 import { classOf, umlClasses } from './uml.ts';
 
+const FIRST_MINOR_SEVERITY = 3;
+const MOST_OPEN_MODULES = 4;
+/** Combien d'éléments chaque liste montre avant « et N autres ». */
+const MOST = { changed: 40, toRead: 12, names: 10, places: 4, cards: 5, systems: 12, quiet: 80 };
+const LEGEND_LINE = { withArrow: 38, plain: 48 };
+
 const FINAL_PERIOD = /\.$/;
 
 const VERDICT_ICON: Record<string, IconName> = { bloquant: 'critique', 'à discuter': 'haute', fluide: 'ok' };
 const seen = SEEN;
-const minor = V.findings.filter((f) => SEV.indexOf(f.severity) >= 3);
+const minor = V.findings.filter((f) => SEV.indexOf(f.severity) >= FIRST_MINOR_SEVERITY);
 
 export const drawDelta = deltaMap;
 const drawRepo = repoMap;
@@ -241,7 +247,7 @@ function OthersNote({ others }: { others: number }) {
 
 function ModuleTouches({ mods, m, xs }: { mods: TouchedModule[]; m: TouchedModule; xs: Touch[] }) {
   return (
-    <details open={mods.length < 5 || undefined}>
+    <details open={mods.length < MOST_OPEN_MODULES + 1 || undefined}>
       <summary>
         <span class={`signe ${TONES[m.status!]}`}>{SIGNS[m.status!]}</span>
         {` ${m.name} `}
@@ -249,10 +255,12 @@ function ModuleTouches({ mods, m, xs }: { mods: TouchedModule[]; m: TouchedModul
       </summary>
       <div>
         <Link onClick={() => showChanges(m.id, true)}>Voir le module</Link>
-        {xs.slice(0, 40).map((t) => (
+        {xs.slice(0, MOST.changed).map((t) => (
           <TouchRow key={t.id} t={t} />
         ))}
-        {xs.length > 40 ? <p class="soft">{`et ${xs.length - 40} autres sur la carte`}</p> : null}
+        {xs.length > MOST.changed ? (
+          <p class="soft">{`et ${xs.length - MOST.changed} autres sur la carte`}</p>
+        ) : null}
       </div>
     </details>
   );
@@ -267,7 +275,7 @@ function ReadingList() {
     <div class="a-lire">
       <p class="soft">{`${n(R!.files.length, 'fichier modifié', 'fichiers modifiés')} en tout.`}</p>
       <ol class="lecture">
-        {(all ? toRead : toRead.slice(0, 12)).map((f, i) => (
+        {(all ? toRead : toRead.slice(0, MOST.toRead)).map((f, i) => (
           <li key={f.path}>
             <button
               class={`fichier${saved.read[f.path] ? ' lu' : ''}`}
@@ -283,9 +291,9 @@ function ReadingList() {
             </button>
           </li>
         ))}
-        {!all && toRead.length > 12 ? (
+        {!all && toRead.length > MOST.toRead ? (
           <li>
-            <Link onClick={() => setAll(true)}>{`Voir les ${toRead.length - 12} autres`}</Link>
+            <Link onClick={() => setAll(true)}>{`Voir les ${toRead.length - MOST.toRead} autres`}</Link>
           </li>
         ) : null}
       </ol>
@@ -325,10 +333,10 @@ function Facts() {
           <>
             <dt>{l}</dt>
             <dd>
-              {xs.slice(0, 10).map((x) => (
+              {xs.slice(0, MOST.names).map((x) => (
                 <Tag>{x}</Tag>
               ))}
-              {xs.length > 10 ? <span class="soft">{`+${xs.length - 10}`}</span> : null}
+              {xs.length > MOST.names ? <span class="soft">{`+${xs.length - MOST.names}`}</span> : null}
             </dd>
           </>
         ))}
@@ -353,7 +361,7 @@ const Minor = ({ f }: { f: FindingRow }) => (
     <p class="soft">
       <Rich>{f.recommendation}</Rich>
     </p>
-    {f.locs.length ? <Locs of={f.locs.slice(0, 4)} /> : null}
+    {f.locs.length ? <Locs of={f.locs.slice(0, MOST.places)} /> : null}
   </div>
 );
 
@@ -413,8 +421,8 @@ function pointCards(branch: boolean): Kids[] {
     );
   });
 
-  if (cards.length > 5) {
-    const more = cards.splice(4);
+  if (cards.length > MOST.cards) {
+    const more = cards.splice(MOST.cards - 1);
 
     cards.push(
       <details class="suite">
@@ -430,7 +438,7 @@ function pointCards(branch: boolean): Kids[] {
 /** Ce qu'il y a à découvrir dans le dépôt : ses systèmes, ses échanges et ses patterns. */
 function depotCards(): Kids[] {
   const cards: Kids[] = [
-    ...V.systems.slice(0, 12).map((s) => (
+    ...V.systems.slice(0, MOST.systems).map((s) => (
       <Card key={s.id} target={{ system: s.id }} onClick={() => showSystem(s.id)}>
         <b>{s.name}</b>
         <span class="soft">{`${n(s.modules.length, 'module')}, ${n(s.modules.flatMap(typesOf).length, 'classe')} en ${stackOf(s.modules)}`}</span>
@@ -495,7 +503,10 @@ const UmlKey = () => (
             stroke-width="2"
             aria-hidden="true"
           >
-            <path d={`M2 9h${tri ? 38 : 48}`} stroke-dasharray={dash ? '5 4' : undefined} />
+            <path
+              d={`M2 9h${tri ? LEGEND_LINE.withArrow : LEGEND_LINE.plain}`}
+              stroke-dasharray={dash ? '5 4' : undefined}
+            />
             <path d={tri ? 'M40 3l12 6-12 6z' : 'M43 3l8 6-8 6'} />
           </svg>
           {text}
@@ -700,13 +711,13 @@ function QuietFiles({ quiet }: { quiet: { path: string; why: string }[] }) {
   return quiet.length ? (
     <Fold title={`Sans effet sur le fonctionnement (${quiet.length})`}>
       <ul class="calmes">
-        {quiet.slice(0, 80).map((q) => (
+        {quiet.slice(0, MOST.quiet).map((q) => (
           <li key={q.path} title={q.path}>
             <b>{lastOf(q.path)}</b>
             <span class="soft">{q.why}</span>
           </li>
         ))}
-        {quiet.length > 80 ? <li class="soft">{`et ${quiet.length - 80} autres`}</li> : null}
+        {quiet.length > MOST.quiet ? <li class="soft">{`et ${quiet.length - MOST.quiet} autres`}</li> : null}
       </ul>
     </Fold>
   ) : null;

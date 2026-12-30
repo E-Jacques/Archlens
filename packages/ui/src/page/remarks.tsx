@@ -11,6 +11,13 @@ import { byId, D, projects, types, V, type TypeRow } from './data.ts';
 import { Modal } from './parts.tsx';
 import { persist, repaint, saved, ui } from './state.ts';
 
+/** Un point : une zone trop petite pour contenir quoi que ce soit. */
+const POINT_SIZE = 0.1;
+/** Sous ce geste, en pixels, c'est un clic et non une zone. */
+const LEAST_DRAG = 6;
+const JUST_SHUT_MS = 150;
+const BASE_36 = 36;
+
 const MEMBER_NAME = /^(?:new |valeur )*([^(:]+)/;
 const NOT_A_MEMBER = /^(hérite de|réalise|annotation|réglages|déclaration|devient|n’est) /;
 const METHOD_SIGNATURE = /^[^:]*\(/;
@@ -114,7 +121,7 @@ const rectOf = (e: Element): Box => {
 const zoneAt = (x: number, y: number): Element =>
   ['.fiche:not([hidden])', '.volet', '.panneau', '.toile-carte', '.diagram']
     .flatMap((s) => [...document.querySelectorAll(s)])
-    .find((e) => meets([x, y, 0.1, 0.1], rectOf(e))) ?? document.getElementById('main')!;
+    .find((e) => meets([x, y, POINT_SIZE, POINT_SIZE], rectOf(e))) ?? document.getElementById('main')!;
 
 function spotsIn(zone: Element): Spot[] {
   const edge = rectOf(zone);
@@ -154,7 +161,7 @@ let writing: { targets: Target[]; id?: string } | undefined;
 let shut = 0;
 
 /** Échap ferme d'abord la boîte ouverte ; un second appui quitte le mode. */
-export const justShut = (): boolean => !!writing || list || performance.now() - shut < 150;
+export const justShut = (): boolean => !!writing || list || performance.now() - shut < JUST_SHUT_MS;
 export const isPicking = (): boolean => picking;
 
 export function comment(on = !picking): void {
@@ -208,7 +215,7 @@ const boxTo = (f: Origin, e: PointerEvent): Box => [
 ];
 
 /** Un clic qui a un peu bougé, pas un cadre. */
-const small = (b: Box) => b[2] < 6 && b[3] < 6;
+const small = (b: Box) => b[2] < LEAST_DRAG && b[3] < LEAST_DRAG;
 
 // La molette continue de déplacer ou d'agrandir ce qui est dessous.
 function wheelBelow(me: HTMLElement, e: WheelEvent): void {
@@ -268,7 +275,7 @@ function useAim(at: RefObject<HTMLDivElement>) {
 
   const move = (e: PointerEvent) => {
     if (!from.current) {
-      setLit(caught(zoneAt(e.clientX, e.clientY), [e.clientX, e.clientY, 0.1, 0.1], true));
+      setLit(caught(zoneAt(e.clientX, e.clientY), [e.clientX, e.clientY, POINT_SIZE, POINT_SIZE], true));
 
       return;
     }
@@ -288,7 +295,7 @@ function useAim(at: RefObject<HTMLDivElement>) {
 
     from.current = undefined;
     setBox(undefined);
-    const got = caught(f.zone, small(b) ? [f.x, f.y, 0.1, 0.1] : b, small(b));
+    const got = caught(f.zone, small(b) ? [f.x, f.y, POINT_SIZE, POINT_SIZE] : b, small(b));
 
     if (writeAbout(got)) setLit(got);
     else if (!small(b)) toast('Rien à commenter dans ce cadre');
@@ -371,7 +378,7 @@ function write(texte: string, targets: Target[], old: Remark | undefined): void 
   if (old) old.texte = texte;
   else
     remarks().push({
-      id: `r${Date.now().toString(36)}`,
+      id: `r${Date.now().toString(BASE_36)}`,
       texte,
       elements: targets,
       le: new Date().toISOString(),

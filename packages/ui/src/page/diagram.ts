@@ -4,6 +4,12 @@ import { copy, isDark, save } from '../lib/actions.ts';
 import { h } from '../lib/dom.ts';
 import { camera, type Camera } from '../lib/nav.ts';
 
+const HEIGHT = { least: 170, most: 560, margins: 32 };
+const ZOOM = { most: 1.25, step: 1.25, smallScreen: 0.62 };
+/** Largeur sous laquelle un diagramme entier ne se lirait plus. */
+const NARROW = 600;
+const LEAST_TOP = 8;
+
 const STATUS_CLASS = /classDef (ajoute|retire|canal|externe) fill:#\w+,stroke:#\w+,color:#\w+/g;
 const ADDED_STROKE = /stroke:#1a7f37/g;
 const REMOVED_STROKE = /stroke:#cf222e/g;
@@ -160,7 +166,7 @@ class DiagramView {
     this.targets = this.o.targets;
     this.onpick = this.o.onpick;
     this.around = this.o.around;
-    this.max = this.o.max ?? 560;
+    this.max = this.o.max ?? HEIGHT.most;
     this.legend = this.o.legend;
     this.zoomLit = this.o.zoomLit;
     this.decorate = this.o.decorate;
@@ -238,14 +244,14 @@ class DiagramView {
     const f = this.cam.v.k;
     const m = 70;
 
-    this.place((l - o.left) / f - m, (t - o.top) / f - m, w / f + 2 * m, q / f + 2 * m, 1.25);
+    this.place((l - o.left) / f - m, (t - o.top) / f - m, w / f + 2 * m, q / f + 2 * m, ZOOM.most);
   };
 
   private readonly fit = (): void => {
     if (!this.svg) return;
     const b = this.svg.viewBox.baseVal;
 
-    this.place(0, 0, b.width, b.height, 1.25);
+    this.place(0, 0, b.width, b.height, ZOOM.most);
   };
 
   private catchWheel(): void {
@@ -271,8 +277,8 @@ class DiagramView {
         this.legend,
         this.hint,
         h('span.grow'),
-        h('button.btn', { onclick: () => this.cam.zoom(0.8), ariaLabel: 'Réduire' }, '−'),
-        h('button.btn', { onclick: () => this.cam.zoom(1.25), ariaLabel: 'Agrandir' }, '+'),
+        h('button.btn', { onclick: () => this.cam.zoom(1 / ZOOM.step), ariaLabel: 'Réduire' }, '−'),
+        h('button.btn', { onclick: () => this.cam.zoom(ZOOM.step), ariaLabel: 'Agrandir' }, '+'),
         h('button.btn', { onclick: () => this.fit() }, 'Ajuster'),
         this.full,
         this.more,
@@ -314,8 +320,8 @@ class DiagramView {
   }
 
   /** Sur un petit écran, tout montrer rendrait le texte illisible : on ouvre à une taille lisible, à parcourir du doigt. */
-  private small(): 0 | 0.62 {
-    return !this.whole() && this.view.clientWidth < 600 ? 0.62 : 0;
+  private small(): number {
+    return !this.whole() && this.view.clientWidth < NARROW ? ZOOM.smallScreen : 0;
   }
 
   private begin(): void {
@@ -327,7 +333,7 @@ class DiagramView {
       this.cam.set({
         k,
         x: 8,
-        y: Math.max(8, (this.view.clientHeight - this.svg.viewBox.baseVal.height * k) / 2),
+        y: Math.max(LEAST_TOP, (this.view.clientHeight - this.svg.viewBox.baseVal.height * k) / 2),
       });
     }
   }
@@ -493,7 +499,7 @@ class DiagramView {
     // Certains diagrammes ont une origine négative : on ramène le cadre à (0,0) côté affichage.
     this.svg.setAttribute('width', String(b.width));
     this.svg.setAttribute('height', String(b.height));
-    this.view.style.height = `${Math.min(this.max, Math.max(170, b.height * Math.max(this.small(), Math.min(1.25, this.view.clientWidth / b.width)) + 32))}px`;
+    this.view.style.height = `${Math.min(this.max, Math.max(HEIGHT.least, b.height * Math.max(this.small(), Math.min(ZOOM.most, this.view.clientWidth / b.width)) + HEIGHT.margins))}px`;
     this.wire();
     this.rest();
     this.fitLit();

@@ -5,6 +5,150 @@ import { n, uniq } from '../lib/text.ts';
 import { byId, nice, projects, R, SEV, V } from './data.ts';
 import { router } from './router.ts';
 
+import { BASELINE, EPSILON } from './ink.ts';
+
+/** Au-delà, les liens ne se tracent qu'à la demande. */
+const MOST_MODULES = 14;
+const MOST_FLOW_TEXT = 30;
+/** Plan au sol : un plateau de trois modules tient sur une ligne ; au-delà, il est un peu plus large que haut. */
+const ONE_ROW = 3;
+const SQUARE = 4;
+const TRAY_STRETCH = 1.3;
+/** On essaie tous les ordres de plateaux jusqu'à cinq : cela fait déjà 120 plans. */
+const MOST_ORDERED_TRAYS = 5;
+const MOST_SWAP_ROUNDS = 12;
+/** Un lien deux fois plus long coûte plus du double. */
+const LENGTH_POWER = 1.3;
+/** Ce que coûte un plan : son étendue, une forme trop haute, des liens longs, des tours devant. */
+const PRICE = { extent: 3, shape: 1.5, idealShape: 1.25, ties: 0.35, depth: 4 };
+/** Étiquettes : chaque place de repli coûte un peu, et on garde de l'air autour. */
+const FALLBACK_COST = 40;
+const LABEL_AIR = 5;
+/** Angle de la vue en relief : 30°. */
+const RELIEF_ANGLE = Math.PI / 6;
+/** Le nom d'un bloc vu du dessus : ses tailles, et la marge gardée sur une ou deux lignes. */
+const BLOCK_NAME = { size: 21, least: 13, leastTwoLines: 11, margins: 16, twoLinesMargins: 12 };
+const DEFAULT_CUT = 20;
+/** Mesures de chaque vue : pas de la grille, blocs, plateaux, rues, marge du dessin. */
+const RELIEF = { stepX: 190, stepY: 190, block: 87, inset: 6, street: 9.5, margin: 24, trayName: 0.88 };
+
+const ABOVE = {
+  stepX: 252,
+  stepY: 168,
+  blockW: 180,
+  blockH: 78,
+  drop: 14,
+  inset: 10,
+  street: 10,
+  margin: 16,
+  trayName: 19,
+  label: 18,
+};
+
+/** Taille des textes : la largeur de la carte divisée par un nombre de signes, dans des bornes. */
+const TEXT_SIZE = { least: 21, most: 44, perPhone: 46, perScreen: 58 };
+const GROUND = { side: 70, top: 60 };
+const LEAST_ZOOM = 0.7;
+/** Étiquette posée à côté d'un bloc vu du dessus. */
+const BESIDE = { under: 22, over: 14, shift: 50, margins: 27, askGap: 28 };
+const FLAT_ASK = { x: 50, foot: 20, head: 4, center: 36, radius: 15, textY: 43 };
+/** Point d'interrogation planté sur un toit : sa tige, son disque, la place qu'il prend. */
+const ROOF_ASK = { stem: 34, center: 50, radius: 17, textY: 43, half: 18, top: 68, w: 40, h: 60, air: 70 };
+const RING = { left: 34, right: 22, down: 5, up: 13 };
+/** Étiquette d'un signe : sa taille en part du texte, ses marges, sa hauteur. */
+const LABEL = { size: 0.84, margins: 1.5, signMargins: 1.3, height: 1.85, baseline: 0.35 };
+const ASK_LABEL = { side: 24, above: 90 };
+
+const SIGN_SPOTS: Point[] = [
+  [0, -46],
+  [40, -40],
+  [-40, -40],
+  [0, -70],
+  [90, -10],
+  [-90, -10],
+];
+
+const NAME_SPOTS: { near: Point[]; far: Point[] } = {
+  near: [
+    [0, 0],
+    [-34, -6],
+    [34, -6],
+    [0, 10],
+  ],
+  far: [
+    [-60, -16],
+    [60, -16],
+  ],
+};
+
+const NAME_GAP = 8;
+/** Hauteur d'un nom, avec ou sans l'état du module en dessous, en part de la taille du texte. */
+const NAME = { height: 1.2, withStatus: 1.95, statusY: 1.88, statusSize: 0.78 };
+/** Où poser l'étiquette d'une passerelle ou d'une rue : le long du trait, puis au-dessus, dessus, dessous. */
+const BRIDGE_STEPS = [0.5, 0.38, 0.62, 0.28, 0.72, 0.2, 0.8];
+const STREET_STEPS = [0.5, 0.35, 0.65];
+
+const BRIDGE_SPOTS: Point[] = [
+  [0, -22],
+  [0, 4],
+  [0, 26],
+];
+
+const STREET_LABEL_GAP = 46;
+/** Ce que coûte le fait de cacher un nom, un bloc, une passerelle, une étiquette. */
+const HIDING = { name: 5, tower: 2.2, block: 6, bridge: 3, ask: 9, label: 7 };
+const TRAY = { thickness: 16, shadow: 8, radius: 14 };
+
+/** Nom d'un plateau : autour de lui en relief, dans son coin vu du dessus. */
+const TRAY_NAME = {
+  height: 1.3,
+  under: 44,
+  sideGap: 12,
+  side: 40,
+  farUnder: 74,
+  nearCorner: 0.15,
+  cornerY: 34,
+  left: 20,
+  top: 14,
+  padX: 10,
+  padY: 6,
+};
+
+/** Avec ce facteur, `t × (1 − t)` vaut 1 au milieu de la passerelle. */
+const ARCH = 4;
+/** Passerelle : sa hauteur grandit avec sa longueur ; les suivantes du même couple passent plus haut. */
+const BRIDGE = { rise: 34, perLength: 0.17, next: 42, broken: 1.35, faulty: 0.8, steps: 24 };
+const BRIDGE_CLEAR = { from: 0.12, to: 0.88, half: 8 };
+
+/** Une passerelle rompue : ce qu'il en reste, et où tombent ses débris. */
+const BROKEN_ENDS = [
+  [0, 0.4],
+  [0.62, 1],
+];
+
+const DEBRIS = { at: 0.51, fall: 52 };
+const FRAME = { side: 70, top: 60, bottom: 90, least: 520 };
+const TOWER = { shadow: 0.42, mostShadow: 38, slant: 0.1, airX: 14, airY: 10 };
+
+const FLAT_BLOCK = {
+  shadow: 4,
+  changedShadow: 9,
+  nameY: 46,
+  nameAboveStatusY: 35,
+  twoLinesUp: 9,
+  secondY: 55,
+  secondAboveStatusY: 42,
+  statusY: 58,
+  statusUnderTwoY: 64,
+  statusSize: 16,
+};
+
+const ARROW = { tip: 4, length: 1.5, gap: 6, street: 9, bridge: 10 };
+const HALF_TURN = 180;
+/** Temps donné au tracé des liens à chaque image, en millisecondes. */
+const DRAW_BUDGET = 9;
+const HOVER_DELAY = 90;
+
 const NAME_SEPARATOR = /::|[./]/;
 const QUOTED_NAME = /« ([^»]+) »/;
 const WORD_BREAK = /[-/. ]/g;
@@ -17,7 +161,7 @@ export const pname = (id: string): string => projects.get(id)?.name ?? id;
 export const touched = new Set(R ? R.delta.modules.filter((m) => m.status).map((m) => m.id) : []);
 export const statusOf = (id: string): string | undefined =>
   R ? (projects.get(id)?.status ?? (touched.has(id) ? 'modifié' : undefined)) : undefined;
-export const LARGE = code.length > 14;
+export const LARGE = code.length > MOST_MODULES;
 export const last = (s: string): string => s.split(NAME_SEPARATOR).filter(Boolean).pop() ?? s;
 
 export const stackOf = (ids: string[]): string => {
@@ -168,7 +312,11 @@ function groupFlows() {
   return [...m.values()].map((x) => {
     const text = flowText(x.kind, [...x.labels]);
 
-    return { ...x, to: [...x.to], text: text.length > 30 ? `${text.slice(0, 29)}…` : text };
+    return {
+      ...x,
+      to: [...x.to],
+      text: text.length > MOST_FLOW_TEXT ? `${text.slice(0, MOST_FLOW_TEXT - 1)}…` : text,
+    };
   });
 }
 
@@ -225,7 +373,7 @@ const spotsBeside = (done: Placed[]): Point[] => [
 
 /** Un petit plateau peut se poser dans les deux sens. */
 const shapesOf = (o: Tray): Point[] =>
-  o.c > 1 && o.c < 4
+  o.c > 1 && o.c < SQUARE
     ? [
         [o.w, o.h],
         [o.h, o.w],
@@ -233,10 +381,10 @@ const shapesOf = (o: Tray): Point[] =>
     : [[o.w, o.h]];
 
 const overlaps = (b: Placed, d: Placed): boolean =>
-  b.u < d.u + d.w + GAP - 1e-6 &&
-  d.u < b.u + b.w + GAP - 1e-6 &&
-  b.v < d.v + d.h + GAP - 1e-6 &&
-  d.v < b.v + b.h + GAP - 1e-6;
+  b.u < d.u + d.w + GAP - EPSILON &&
+  d.u < b.u + b.w + GAP - EPSILON &&
+  b.v < d.v + d.h + GAP - EPSILON &&
+  d.v < b.v + b.h + GAP - EPSILON;
 
 function groundPlan(): GroundPlan {
   return new GroundPlanner().run();
@@ -249,7 +397,7 @@ class GroundPlanner {
   private readonly at = new Map<string, { u: number; v: number }>();
   private readonly boxes = V.systems.map((s): Tray => {
     const c = s.modules.length;
-    const w = c <= 3 ? c : c === 4 ? 2 : Math.ceil(Math.sqrt(c * 1.3));
+    const w = c <= ONE_ROW ? c : c === SQUARE ? 2 : Math.ceil(Math.sqrt(c * TRAY_STRETCH));
 
     return {
       id: s.id,
@@ -272,7 +420,7 @@ class GroundPlanner {
     this.tallestBehind();
 
     const orders =
-      this.boxes.length <= 5
+      this.boxes.length <= MOST_ORDERED_TRAYS
         ? this.perms(this.boxes)
         : [[...this.boxes].sort((a, b) => b.c - a.c), [...this.boxes].sort((a, b) => b.top - a.top)];
 
@@ -282,7 +430,7 @@ class GroundPlanner {
     for (const o of orders) {
       const r = this.lay(o);
 
-      if (!best || r.cost < best.cost - 1e-6) best = r;
+      if (!best || r.cost < best.cost - EPSILON) best = r;
     }
 
     this.at.clear();
@@ -363,20 +511,22 @@ class GroundPlanner {
     return ts.reduce((s, [a, b, w]) => {
       const [p, q] = [this.at.get(a), this.at.get(b)];
 
-      return p && q ? s + w * Math.hypot(p.u - q.u, p.v - q.v) ** 1.3 : s;
+      return p && q ? s + w * Math.hypot(p.u - q.u, p.v - q.v) ** LENGTH_POWER : s;
     }, 0);
   }
 
   /** Échange les modules posés à la même profondeur : la taille décide du reste. */
   private swap(ids: string[]): void {
-    for (let round = 0, moved = true; moved && round < 12; round++) {
+    for (let round = 0, moved = true; moved && round < MOST_SWAP_ROUNDS; round++) {
       moved = false;
 
       for (let i = 0; i < ids.length; i++)
         for (let j = i + 1; j < ids.length; j++) {
           const [a, b] = [ids[i], ids[j]];
 
-          if (Math.abs(this.at.get(a)!.u + this.at.get(a)!.v - this.at.get(b)!.u - this.at.get(b)!.v) > 1e-6)
+          if (
+            Math.abs(this.at.get(a)!.u + this.at.get(a)!.v - this.at.get(b)!.u - this.at.get(b)!.v) > EPSILON
+          )
             continue;
           const ts = [...(this.of.get(a) ?? []), ...(this.of.get(b) ?? [])];
           const [p, q, before] = [this.at.get(a)!, this.at.get(b)!, this.len(ts)];
@@ -384,7 +534,7 @@ class GroundPlanner {
           this.at.set(a, q);
           this.at.set(b, p);
 
-          if (this.len(ts) < before - 1e-6) moved = true;
+          if (this.len(ts) < before - EPSILON) moved = true;
           else {
             this.at.set(a, p);
             this.at.set(b, q);
@@ -412,7 +562,12 @@ class GroundPlanner {
     const W = Math.max(b.u + b.w, ...done.map((d) => d.u + d.w));
     const H = Math.max(b.v + b.h, ...done.map((d) => d.v + d.h));
 
-    return (W + H) * 3 + Math.abs(W - H * 1.25) * 1.5 + this.len(this.ties) * 0.35 + this.depth() * 4;
+    return (
+      (W + H) * PRICE.extent +
+      Math.abs(W - H * PRICE.idealShape) * PRICE.shape +
+      this.len(this.ties) * PRICE.ties +
+      this.depth() * PRICE.depth
+    );
   }
 
   private cheapest(o: Tray, done: Placed[]): Priced {
@@ -426,7 +581,7 @@ class GroundPlanner {
         this.seat(b);
         const cost = this.priceOf(b, done);
 
-        if (!best || cost < best.cost - 1e-6) best = { ...b, cost };
+        if (!best || cost < best.cost - EPSILON) best = { ...b, cost };
       }
 
     return best!;
@@ -458,6 +613,26 @@ export const textWidth = (t: string, size: number): number => {
   return ruler.measureText(t).width;
 };
 
+/** Les places autour d'un point, une par décalage. */
+const around = (x: number, y: number, shifts: Point[]): Point[] => shifts.map(([dx, dy]) => [x + dx, y + dy]);
+
+const between = (a: Point, b: Point, t = 0.5): Point => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+
+/** Où poser le nom d'un plateau en relief : devant son coin bas, puis le long de ses côtés. */
+function spotsAround({ L, R, B }: Plate, w: number): Point[] {
+  const left = between(L, B);
+  const right = between(R, B);
+  const corner = between(L, B, TRAY_NAME.nearCorner);
+
+  return [
+    [B[0], B[1] + TRAY_NAME.under],
+    [left[0] - w / 2 - TRAY_NAME.sideGap, left[1] + TRAY_NAME.side],
+    [right[0] + w / 2 + TRAY_NAME.sideGap, right[1] + TRAY_NAME.side],
+    [B[0], B[1] + TRAY_NAME.farUnder],
+    [corner[0] - w / 2, corner[1] + TRAY_NAME.cornerY],
+  ];
+}
+
 /** Choisit pour chaque étiquette la place où elle cache le moins de choses. */
 export function placer() {
   const taken: (Rect & { k: number })[] = [];
@@ -479,19 +654,25 @@ export function placer() {
 
       spots.forEach(([cx, cy], i) => {
         const b = { x: cx - w / 2, y: cy - h / 2, w, h, cx, cy };
-        const c = hit(b) + i * 40;
+        const c = hit(b) + i * FALLBACK_COST;
 
         if (!best || c < best.c) best = { ...b, c };
       });
 
-      taken.push({ x: best.x - 5, y: best.y - 5, w: w + 10, h: h + 10, k });
+      taken.push({
+        x: best.x - LABEL_AIR,
+        y: best.y - LABEL_AIR,
+        w: w + 2 * LABEL_AIR,
+        h: h + 2 * LABEL_AIR,
+        k,
+      });
 
       return best;
     },
   };
 }
 
-export const COS = Math.cos(Math.PI / 6);
+export const COS = Math.cos(RELIEF_ANGLE);
 export const poly = (pts: Point[], attrs: Record<string, unknown>) =>
   g('polygon', { points: pts.map((p) => p.map((x) => x.toFixed(1)).join()).join(' '), ...attrs });
 export const press = (fn: (el: Element) => void) => ({
@@ -581,17 +762,22 @@ function shows(i: Item, t?: MapTarget, near?: Set<string>): boolean {
 
 /** Le nom d'un bloc et sa taille ; trop long, il se coupe en deux lignes, à un tiret ou une barre. */
 function nameLines(name: string, room: number): { one: string; two?: string; size: number } {
-  let size = 21;
+  let size = BLOCK_NAME.size;
 
-  while (size > 13 && textWidth(name, size) > room - 16) size--;
-  if (textWidth(name, size) <= room - 16) return { one: name, size };
+  while (size > BLOCK_NAME.least && textWidth(name, size) > room - BLOCK_NAME.margins) size--;
+  if (textWidth(name, size) <= room - BLOCK_NAME.margins) return { one: name, size };
 
   const middle = name.length / 2;
   const breaks = [...name.matchAll(WORD_BREAK)].map((q) => q.index + 1);
-  const at = breaks.sort((x, y) => Math.abs(x - middle) - Math.abs(y - middle))[0] ?? 20;
+  const at = breaks.sort((x, y) => Math.abs(x - middle) - Math.abs(y - middle))[0] ?? DEFAULT_CUT;
   const [one, two] = [name.slice(0, at), name.slice(at)];
 
-  while (two && size > 11 && Math.max(textWidth(one, size), textWidth(two, size)) > room - 12) size--;
+  while (
+    two &&
+    size > BLOCK_NAME.leastTwoLines &&
+    Math.max(textWidth(one, size), textWidth(two, size)) > room - BLOCK_NAME.twoLinesMargins
+  )
+    size--;
 
   return { one, two, size };
 }
@@ -656,8 +842,8 @@ class RepoMapView {
     this.onsystem = this.o.onsystem;
     this.onflow = this.o.onflow;
     this.onfinding = this.o.onfinding;
-    this.SX = this.relief ? 190 : 252;
-    this.SY = this.relief ? 190 : 168;
+    this.SX = this.relief ? RELIEF.stepX : ABOVE.stepX;
+    this.SY = this.relief ? RELIEF.stepY : ABOVE.stepY;
   }
 
   run(): RepoMap {
@@ -676,12 +862,12 @@ class RepoMapView {
 
     this.keepBridgesClear();
     this.nameModules();
-    this.FL = this.relief ? this.FS * 0.88 : 19;
+    this.FL = this.relief ? this.FS * RELIEF.trayName : ABOVE.trayName;
 
     this.nameSystems();
 
     // Liens de code : des rues au sol. Sur une grande carte, seulement à la demande.
-    this.route = router(this.rects, this.ground(), this.relief ? 9.5 : 10);
+    this.route = router(this.rects, this.ground(), this.relief ? RELIEF.street : ABOVE.street);
     this.plainRoads = roads.filter((r) => !refMarks.has(`${r.from}>${r.to}`));
 
     this.drawTies();
@@ -699,9 +885,9 @@ class RepoMapView {
 
   /** Où chaque bloc se pose, au sol. */
   private placeRects(): void {
-    const BW = this.relief ? 87 : 180;
-    const BH = this.relief ? 87 : 78;
-    const drop = this.relief ? 0 : 14;
+    const BW = this.relief ? RELIEF.block : ABOVE.blockW;
+    const BH = this.relief ? RELIEF.block : ABOVE.blockH;
+    const drop = this.relief ? 0 : ABOVE.drop;
 
     for (const [id, p] of plan.at)
       this.rects.set(id, { x: p.u * this.SX - BW / 2, y: p.v * this.SY - BH / 2 + drop, w: BW, h: BH });
@@ -714,24 +900,27 @@ class RepoMapView {
         Math.max(...plan.plates.map((p) => p.v + p.h), 1) * this.SY * COS
       : Math.max(...plan.plates.map((p) => p.u + p.w), 1) * this.SX;
 
-    return Math.min(44, Math.max(21, wide / (PHONE.matches ? 46 : 58)));
+    return Math.min(
+      TEXT_SIZE.most,
+      Math.max(TEXT_SIZE.least, wide / (PHONE.matches ? TEXT_SIZE.perPhone : TEXT_SIZE.perScreen)),
+    );
   }
 
   /** Le terrain des rues : tous les blocs, et de quoi en faire le tour. */
   private ground(): Rect {
     const all = {
-      x: Math.min(...[...this.rects.values()].map((r) => r.x)) - 70,
-      y: Math.min(...[...this.rects.values()].map((r) => r.y)) - 60,
+      x: Math.min(...[...this.rects.values()].map((r) => r.x)) - GROUND.side,
+      y: Math.min(...[...this.rects.values()].map((r) => r.y)) - GROUND.top,
     } as Rect;
 
-    all.w = Math.max(...[...this.rects.values()].map((r) => r.x + r.w)) + 70 - all.x;
-    all.h = Math.max(...[...this.rects.values()].map((r) => r.y + r.h)) + 70 - all.y;
+    all.w = Math.max(...[...this.rects.values()].map((r) => r.x + r.w)) + GROUND.side - all.x;
+    all.h = Math.max(...[...this.rects.values()].map((r) => r.y + r.h)) + GROUND.side - all.y;
 
     return all;
   }
 
   private aimCamera(): void {
-    const margin = this.relief ? 24 : 16;
+    const margin = this.relief ? RELIEF.margin : ABOVE.margin;
 
     this.whole = [
       this.box.x0 - margin,
@@ -750,7 +939,7 @@ class RepoMapView {
         ),
       world: () => this.whole,
       max: 3,
-      min: () => this.cam.view(this.whole).k * 0.7,
+      min: () => this.cam.view(this.whole).k * LEAST_ZOOM,
       pad: this.o.pad,
       onempty: (p) => {
         const r = this.svg.getBoundingClientRect();
@@ -774,7 +963,7 @@ class RepoMapView {
     const r = this.rects.get(m.at!)!;
     const x = r.x + r.w / 2;
     const base = r.y + r.h;
-    const w = textWidth(m.text, 18) + 27;
+    const w = textWidth(m.text, ABOVE.label) + BESIDE.margins;
 
     if (m.kind === 'ask')
       this.add(
@@ -782,9 +971,9 @@ class RepoMapView {
         g(
           'g.ask',
           {},
-          g('path', { d: `M${x + 50} ${base + 20}V${base + 4}` }),
-          g('circle', { cx: x + 50, cy: base + 36, r: 15 }),
-          g('text', { x: x + 50, y: base + 43, 'font-size': 20 }, '?'),
+          g('path', { d: `M${x + FLAT_ASK.x} ${base + FLAT_ASK.foot}V${base + FLAT_ASK.head}` }),
+          g('circle', { cx: x + FLAT_ASK.x, cy: base + FLAT_ASK.center, r: FLAT_ASK.radius }),
+          g('text', { x: x + FLAT_ASK.x, y: base + FLAT_ASK.textY, 'font-size': 20 }, '?'),
         ),
         'pill',
         info,
@@ -793,12 +982,12 @@ class RepoMapView {
     this.label(
       m.text,
       m.kind === 'ask'
-        ? [[x + 28 - w / 2, base + 36]]
+        ? [[x + BESIDE.askGap - w / 2, base + FLAT_ASK.center]]
         : [
-            [x, base + 22],
-            [x, r.y - 14],
-            [x + 50, base + 22],
-            [x - 50, base + 22],
+            [x, base + BESIDE.under],
+            [x, r.y - BESIDE.over],
+            [x + BESIDE.shift, base + BESIDE.under],
+            [x - BESIDE.shift, base + BESIDE.under],
           ],
       'bad',
       info,
@@ -812,7 +1001,9 @@ class RepoMapView {
     if (m.kind === 'ring')
       this.add(
         'pills',
-        g('path.ring', { d: `M${x - 34} ${y + 5}A36 19 0 1 0 ${x - 22} ${y - 13}` }),
+        g('path.ring', {
+          d: `M${x - RING.left} ${y + RING.down}A36 19 0 1 0 ${x - RING.right} ${y - RING.up}`,
+        }),
         'pill',
         info,
       );
@@ -821,25 +1012,18 @@ class RepoMapView {
       this.askAbove(x, y, info);
     }
 
-    const w = textWidth(m.text, this.FS * 0.84) + this.FS * 1.3;
-    const side = m.kind === 'ask' ? 24 : 0;
+    const w = textWidth(m.text, this.FS * LABEL.size) + this.FS * LABEL.signMargins;
+    const side = m.kind === 'ask' ? ASK_LABEL.side : 0;
 
     this.label(
       m.text,
       m.kind === 'ask'
         ? [
-            [x - side - w / 2, y - 50],
-            [x + side + w / 2, y - 50],
-            [x, y - 90],
+            [x - side - w / 2, y - ROOF_ASK.center],
+            [x + side + w / 2, y - ROOF_ASK.center],
+            [x, y - ASK_LABEL.above],
           ]
-        : [
-            [x, y - 46],
-            [x + 40, y - 40],
-            [x - 40, y - 40],
-            [x, y - 70],
-            [x + 90, y - 10],
-            [x - 90, y - 10],
-          ],
+        : around(x, y, SIGN_SPOTS),
       'bad',
       info,
       open,
@@ -864,7 +1048,14 @@ class RepoMapView {
         'edge',
         info,
       );
-    if (m.text) this.label(m.text, [[c[0], c[1] - 46], [c[0], c[1] + 46], c, second ?? c], 'bad', info, open);
+    if (m.text)
+      this.label(
+        m.text,
+        [[c[0], c[1] - STREET_LABEL_GAP], [c[0], c[1] + STREET_LABEL_GAP], c, second ?? c],
+        'bad',
+        info,
+        open,
+      );
   };
 
   private readonly signBridge = (m: Mark, info: Info, open?: () => void): void => {
@@ -888,7 +1079,7 @@ class RepoMapView {
         if (!this.relief) {
           const pts = this.street(x.from, to, cls, info);
 
-          return pts ? this.longest(pts).flatMap((s) => [0.5, 0.35, 0.65].map((t) => this.mid(s, t))) : [];
+          return pts ? this.longest(pts).flatMap((s) => STREET_STEPS.map((t) => this.mid(s, t))) : [];
         }
 
         const fn = this.arc(x.from, to);
@@ -921,7 +1112,7 @@ class RepoMapView {
 
   private drawPlate(p: Placed): void {
     const s = systems.get(p.id)!;
-    const inset = this.relief ? 6 : 10;
+    const inset = this.relief ? RELIEF.inset : ABOVE.inset;
 
     const [a, b, c, d] = [
       p.u * this.SX + inset,
@@ -934,7 +1125,7 @@ class RepoMapView {
 
     if (this.relief) {
       const [T, Rr, B, L] = [this.iso(a, b), this.iso(c, b), this.iso(c, d), this.iso(a, d)];
-      const low = ([x, y]: Point): Point => [x, y + 16];
+      const low = ([x, y]: Point): Point => [x, y + TRAY.thickness];
 
       el.append(
         poly([L, B, low(B), low(L)], { class: 'edge' }),
@@ -946,12 +1137,12 @@ class RepoMapView {
       this.plates.push({ s, B, L, R: Rr } as Plate);
     } else {
       el.append(
-        g('rect.edge', { x: a, y: b + 8, width: c - a, height: d - b, rx: 14 }),
-        g('rect.floor', { x: a, y: b, width: c - a, height: d - b, rx: 14 }),
+        g('rect.edge', { x: a, y: b + TRAY.shadow, width: c - a, height: d - b, rx: TRAY.radius }),
+        g('rect.floor', { x: a, y: b, width: c - a, height: d - b, rx: TRAY.radius }),
       );
 
       this.grow(a, b);
-      this.grow(c, d + 8);
+      this.grow(c, d + TRAY.shadow);
       this.plates.push({ s, x: a, y: b, w: c - a } as Plate);
     }
 
@@ -990,14 +1181,23 @@ class RepoMapView {
         if (m.kind === 'ask') {
           const [x, y] = this.tops.get(m.at)!;
 
-          this.free.block(x - 20, y - 70, 40, 60, 9);
+          this.free.block(x - ROOF_ASK.w / 2, y - ROOF_ASK.air, ROOF_ASK.w, ROOF_ASK.h, HIDING.ask);
         }
 
         if (m.from && m.kind !== 'net') {
-          const fn = this.arc(m.from, m.to, m.kind === 'broken' ? 1.35 : 0.8);
+          const fn = this.arc(m.from, m.to, m.kind === 'broken' ? BRIDGE.broken : BRIDGE.faulty);
 
           this.cuts.set(m, fn);
-          this.trace(fn, 0.12, 0.88).forEach(([x, y]) => this.free.block(x - 8, y - 8, 16, 16, 3));
+
+          this.trace(fn, BRIDGE_CLEAR.from, BRIDGE_CLEAR.to).forEach(([x, y]) =>
+            this.free.block(
+              x - BRIDGE_CLEAR.half,
+              y - BRIDGE_CLEAR.half,
+              2 * BRIDGE_CLEAR.half,
+              2 * BRIDGE_CLEAR.half,
+              HIDING.bridge,
+            ),
+          );
         }
       }
   }
@@ -1010,6 +1210,10 @@ class RepoMapView {
       }
   }
 
+  private written(tag: string, text: string, x: number, y: number, size: number): SVGElement {
+    return g(tag, { x, y, 'font-size': size }, text);
+  }
+
   private nameModule(id: string): void {
     const p = projects.get(id)!;
     const s = this.st(id);
@@ -1018,22 +1222,18 @@ class RepoMapView {
     const front = this.iso(r.x + r.w, r.y + r.h);
     const back = this.iso(r.x, r.y, heightOf(id));
     const w = textWidth(p.name, this.FS);
-    const hh = this.FS * (s ? 1.95 : 1.2);
-    const y = front[1] + 8 + hh / 2;
+    const hh = this.FS * (s ? NAME.withStatus : NAME.height);
+    const y = front[1] + NAME_GAP + hh / 2;
 
     const at = this.free.put(
       [
-        [front[0], y],
-        [front[0] - 34, y - 6],
-        [front[0] + 34, y - 6],
-        [front[0], y + 10],
-        [back[0], back[1] - 8 - hh / 2],
-        [front[0] - 60, y - 16],
-        [front[0] + 60, y - 16],
+        ...around(front[0], y, NAME_SPOTS.near),
+        [back[0], back[1] - NAME_GAP - hh / 2],
+        ...around(front[0], y, NAME_SPOTS.far),
       ],
       w,
       hh,
-      loud ? 5 : 0,
+      loud ? HIDING.name : 0,
     );
 
     this.add(
@@ -1042,7 +1242,9 @@ class RepoMapView {
         `g.name${loud ? '' : '.whisper'}`,
         {},
         g('text', { x: at.cx, y: at.y + this.FS, 'font-size': this.FS }, p.name),
-        s ? g('text.st', { x: at.cx, y: at.y + this.FS * 1.88, 'font-size': this.FS * 0.78 }, s) : null,
+        s
+          ? this.written('text.st', s, at.cx, at.y + this.FS * NAME.statusY, this.FS * NAME.statusSize)
+          : null,
       ),
       'mod',
       { mods: [id] },
@@ -1063,29 +1265,13 @@ class RepoMapView {
   private nameSystem(p: Plate): void {
     const extra = ` ${stackOf(p.s.modules)}`;
     const w = textWidth(p.s.name + extra, this.FL);
-    const h = this.FL * 1.3;
-
-    const between = (a: Point, b: Point, t = 0.5): Point => [
-      a[0] + (b[0] - a[0]) * t,
-      a[1] + (b[1] - a[1]) * t,
-    ];
+    const h = this.FL * TRAY_NAME.height;
 
     const at = this.relief
-      ? this.free.put(
-          [
-            [p.B[0], p.B[1] + 44],
-            [between(p.L, p.B)[0] - w / 2 - 12, between(p.L, p.B)[1] + 40],
-            [between(p.R, p.B)[0] + w / 2 + 12, between(p.R, p.B)[1] + 40],
-            [p.B[0], p.B[1] + 74],
-            [between(p.L, p.B, 0.15)[0] - w / 2, between(p.L, p.B, 0.15)[1] + 34],
-          ],
-          w,
-          h,
-          5,
-        )
-      : { cx: p.x + 20 + w / 2, x: p.x + 20, y: p.y + 14, w, h };
+      ? this.free.put(spotsAround(p, w), w, h, HIDING.name)
+      : { cx: p.x + TRAY_NAME.left + w / 2, x: p.x + TRAY_NAME.left, y: p.y + TRAY_NAME.top, w, h };
 
-    if (!this.relief) this.free.block(at.x, at.y, w, h, 5);
+    if (!this.relief) this.free.block(at.x, at.y, w, h, HIDING.name);
 
     const el = g(
       'g.sysname',
@@ -1093,13 +1279,19 @@ class RepoMapView {
         'aria-label': `Système ${p.s.name}, ${n(p.s.modules.length, 'module')}, ouvrir la fiche`,
         ...press(() => this.onsystem?.(p.s.id)),
       },
-      g('rect.zone', { x: at.x - 10, y: at.y - 6, width: w + 20, height: h + 12, rx: 6 }),
+      g('rect.zone', {
+        x: at.x - TRAY_NAME.padX,
+        y: at.y - TRAY_NAME.padY,
+        width: w + 2 * TRAY_NAME.padX,
+        height: h + 2 * TRAY_NAME.padY,
+        rx: 6,
+      }),
       g('text', { x: at.x, y: at.y + this.FL, 'font-size': this.FL }, p.s.name, g('tspan', {}, extra)),
     );
 
     this.add('names', el, 'slab', { mods: p.s.modules });
-    this.grow(at.x - 10, at.y);
-    this.grow(at.x + w + 10, at.y + h);
+    this.grow(at.x - TRAY_NAME.padX, at.y);
+    this.grow(at.x + w + TRAY_NAME.padX, at.y + h);
   }
 
   private drawTies(): void {
@@ -1148,13 +1340,13 @@ class RepoMapView {
 
       if (bs.length) {
         const [x0, y0, x1, y1] = [
-          Math.min(...bs.map((b) => b[0])) - 70,
-          Math.min(...bs.map((b) => b[1])) - 60,
-          Math.max(...bs.map((b) => b[2])) + 70,
-          Math.max(...bs.map((b) => b[3])) + 90,
+          Math.min(...bs.map((b) => b[0])) - FRAME.side,
+          Math.min(...bs.map((b) => b[1])) - FRAME.top,
+          Math.max(...bs.map((b) => b[2])) + FRAME.side,
+          Math.max(...bs.map((b) => b[3])) + FRAME.bottom,
         ];
 
-        const w = Math.max(Math.min(this.whole[2], 520), x1 - x0);
+        const w = Math.max(Math.min(this.whole[2], FRAME.least), x1 - x0);
 
         to = [x0 - (w - (x1 - x0)) / 2, y0, w, y1 - y0];
       }
@@ -1231,27 +1423,42 @@ class RepoMapView {
     ];
 
     const down = ([x, y]: Point): Point => [x, y + z];
-    const sh = Math.min(38, z * 0.42);
+    const sh = Math.min(TOWER.mostShadow, z * TOWER.shadow);
 
     el.append(
       g('title', {}, `${p.name}, ${n(p.lines, 'ligne')}`),
-      poly([down(Rr), this.iso(x1 + sh, y0 + sh * 0.1), this.iso(x1 + sh, y1 + sh * 0.1), down(B)], {
-        class: 'shade',
-      }),
+      poly(
+        [
+          down(Rr),
+          this.iso(x1 + sh, y0 + sh * TOWER.slant),
+          this.iso(x1 + sh, y1 + sh * TOWER.slant),
+          down(B),
+        ],
+        {
+          class: 'shade',
+        },
+      ),
       poly([L, B, down(B), down(L)], { class: 'l' }),
       poly([Rr, B, down(B), down(Rr)], { class: 'r' }),
       poly([T, Rr, B, L], { class: 't' }),
     );
 
     this.tops.set(p.id, this.iso(r.x + r.w / 2, r.y + r.h / 2, z));
-    this.free.block(L[0] + 14, T[1] + 10, Rr[0] - L[0] - 28, B[1] + z - T[1] - 20, 2.2);
+
+    this.free.block(
+      L[0] + TOWER.airX,
+      T[1] + TOWER.airY,
+      Rr[0] - L[0] - 2 * TOWER.airX,
+      B[1] + z - T[1] - 2 * TOWER.airY,
+      HIDING.tower,
+    );
 
     return [L[0], T[1], Rr[0], B[1] + z];
   }
 
   /** Un bloc vu du dessus, son nom écrit dessus ; rend la place qu'il prend. */
   private flatBlock(el: SVGElement, p: ProjectView, r: Rect, s?: string): Box {
-    const o = s ? 9 : 4;
+    const o = s ? FLAT_BLOCK.changedShadow : FLAT_BLOCK.shadow;
 
     el.append(
       g('rect.shade', { x: r.x + o, y: r.y + o, width: r.w, height: r.h, rx: 8 }),
@@ -1259,15 +1466,19 @@ class RepoMapView {
     );
 
     const { one, two, size } = nameLines(p.name, r.w);
+    const x = r.x + r.w / 2;
+    const nameY = r.y + (s ? FLAT_BLOCK.nameAboveStatusY : FLAT_BLOCK.nameY);
+    const secondY = r.y + (s ? FLAT_BLOCK.secondAboveStatusY : FLAT_BLOCK.secondY);
+    const statusY = r.y + (two ? FLAT_BLOCK.statusUnderTwoY : FLAT_BLOCK.statusY);
 
     el.append(
       g('title', {}, `${p.name}, ${n(p.lines, 'ligne')}`),
-      g('text', { x: r.x + r.w / 2, y: r.y + (s ? 35 : 46) - (two ? 9 : 0), 'font-size': size }, one),
-      ...(two ? [g('text', { x: r.x + r.w / 2, y: r.y + (s ? 42 : 55), 'font-size': size }, two)] : []),
-      ...(s ? [g('text.st', { x: r.x + r.w / 2, y: r.y + (two ? 64 : 58), 'font-size': 16 }, s)] : []),
+      this.written('text', one, x, nameY - (two ? FLAT_BLOCK.twoLinesUp : 0), size),
+      ...(two ? [this.written('text', two, x, secondY, size)] : []),
+      ...(s ? [this.written('text.st', s, x, statusY, FLAT_BLOCK.statusSize)] : []),
     );
 
-    this.free.block(r.x, r.y, r.w, r.h, 6);
+    this.free.block(r.x, r.y, r.w, r.h, HIDING.block);
 
     return [r.x, r.y, r.x + r.w, r.y + r.h];
   }
@@ -1278,13 +1489,15 @@ class RepoMapView {
     const nth = this.bridges.get(k) ?? 0;
 
     this.bridges.set(k, nth + 1);
-    const lift = (34 + 0.17 * Math.hypot(b[0] - a[0], b[1] - a[1]) + nth * 42) * (up ?? 1);
 
-    return (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t - 4 * lift * t * (1 - t)];
+    const lift =
+      (BRIDGE.rise + BRIDGE.perLength * Math.hypot(b[0] - a[0], b[1] - a[1]) + nth * BRIDGE.next) * (up ?? 1);
+
+    return (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t - ARCH * lift * t * (1 - t)];
   }
 
   private trace(fn: Curve, t0 = 0, t1 = 1): Point[] {
-    return Array.from({ length: 25 }, (_, i) => fn(t0 + ((t1 - t0) * i) / 24));
+    return Array.from({ length: BRIDGE.steps + 1 }, (_, i) => fn(t0 + ((t1 - t0) * i) / BRIDGE.steps));
   }
 
   private line(pts: Point[]): string {
@@ -1295,8 +1508,8 @@ class RepoMapView {
     const [b, a] = [pts.at(-1)!, pts.at(-2)!];
 
     return g('path.head', {
-      d: `M4 0L${-size * 1.5} ${-size}V${size}Z`,
-      transform: `translate(${b[0].toFixed(1)} ${b[1].toFixed(1)}) rotate(${((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI).toFixed(1)})`,
+      d: `M${ARROW.tip} 0L${-size * ARROW.length} ${-size}V${size}Z`,
+      transform: `translate(${b[0].toFixed(1)} ${b[1].toFixed(1)}) rotate(${((Math.atan2(b[1] - a[1], b[0] - a[0]) * HALF_TURN) / Math.PI).toFixed(1)})`,
     });
   }
 
@@ -1311,14 +1524,19 @@ class RepoMapView {
       : [
           ...q.slice(0, -1),
           [
-            q.at(-1)![0] - 6 * Math.sign(q.at(-1)![0] - q.at(-2)![0]),
-            q.at(-1)![1] - 6 * Math.sign(q.at(-1)![1] - q.at(-2)![1]),
+            q.at(-1)![0] - ARROW.gap * Math.sign(q.at(-1)![0] - q.at(-2)![0]),
+            q.at(-1)![1] - ARROW.gap * Math.sign(q.at(-1)![1] - q.at(-2)![1]),
           ],
         ];
 
     this.add(
       'roads',
-      g(`g.link.${cls}`, {}, g('path.ln', { d: this.line(tip) }), this.relief ? null : this.head(tip, 9)),
+      g(
+        `g.link.${cls}`,
+        {},
+        g('path.ln', { d: this.line(tip) }),
+        this.relief ? null : this.head(tip, ARROW.street),
+      ),
       'edge',
       info,
     );
@@ -1344,15 +1562,15 @@ class RepoMapView {
       {},
       g('path.halo', { d: this.line(pts) }),
       g('path.ln', { d: this.line(pts) }),
-      arrow ? this.head(pts, 10) : null,
+      arrow ? this.head(pts, ARROW.bridge) : null,
     );
   }
 
   private label(text: string, spots: Point[], cls: string, info: Info, fn?: () => void): SVGElement {
-    const F = this.relief ? this.FS * 0.84 : 18;
-    const w = textWidth(text, F) + F * 1.5;
-    const h = F * 1.85;
-    const at = this.free.put(spots, w, h, 7);
+    const F = this.relief ? this.FS * LABEL.size : ABOVE.label;
+    const w = textWidth(text, F) + F * LABEL.margins;
+    const h = F * LABEL.height;
+    const at = this.free.put(spots, w, h, HIDING.label);
 
     this.grow(at.x, at.y);
     this.grow(at.x + w, at.y + h);
@@ -1370,7 +1588,7 @@ class RepoMapView {
             }
           : {},
         g('rect', { x: at.x, y: at.y, width: w, height: h, rx: 6 }),
-        g('text', { x: at.cx, y: at.cy + F * 0.35, 'font-size': F }, text),
+        g('text', { x: at.cx, y: at.cy + F * LABEL.baseline, 'font-size': F }, text),
       ),
       'pill',
       info,
@@ -1379,37 +1597,30 @@ class RepoMapView {
   }
 
   private along(fn: Curve): Point[] {
-    return [0.5, 0.38, 0.62, 0.28, 0.72, 0.2, 0.8].flatMap((t): Point[] => {
+    return BRIDGE_STEPS.flatMap((t): Point[] => {
       const [x, y] = fn(t);
 
-      return [
-        [x, y - 22],
-        [x, y + 4],
-        [x, y + 26],
-      ];
+      return around(x, y, BRIDGE_SPOTS);
     });
   }
 
   /** Une passerelle rompue : deux bouts, et des débris au milieu. */
   private brokenBridge(fn: Curve, info: Info): void {
-    const [x, y] = fn(0.51);
+    const [x, y] = fn(DEBRIS.at);
 
     this.add(
       'arcs',
       g(
         'g.link.cut',
         {},
-        [
-          [0, 0.4],
-          [0.62, 1],
-        ].map(([a, b]) => {
+        BROKEN_ENDS.map(([a, b]) => {
           const pts = this.trace(fn, a, b);
 
           return [g('path.halo', { d: this.line(pts) }), g('path.ln', { d: this.line(pts) })];
         }),
         g(
           'g.debris',
-          { transform: `translate(${x.toFixed(1)} ${(y + 52).toFixed(1)})` },
+          { transform: `translate(${x.toFixed(1)} ${(y + DEBRIS.fall).toFixed(1)})` },
           g('rect', { x: -26, y: -8, width: 34, height: 11, transform: 'rotate(38)' }),
           g('rect', { x: 12, y: 24, width: 24, height: 11, transform: 'rotate(-24)' }),
         ),
@@ -1426,16 +1637,16 @@ class RepoMapView {
       g(
         'g.ask',
         {},
-        g('path', { d: `M${x} ${y}V${y - 34}` }),
-        g('circle', { cx: x, cy: y - 50, r: 17 }),
-        g('text', { x, y: y - 43, 'font-size': 21 }, '?'),
+        g('path', { d: `M${x} ${y}V${y - ROOF_ASK.stem}` }),
+        g('circle', { cx: x, cy: y - ROOF_ASK.center, r: ROOF_ASK.radius }),
+        g('text', { x, y: y - ROOF_ASK.textY, 'font-size': 21 }, '?'),
       ),
       'pill',
       info,
-      [x - 18, y - 68, x + 18, y],
+      [x - ROOF_ASK.half, y - ROOF_ASK.top, x + ROOF_ASK.half, y],
     );
 
-    this.grow(x, y - 70);
+    this.grow(x, y - ROOF_ASK.air);
   }
 
   /** Trace les liens demandés par petits bouts, pour que la page réponde toujours. */
@@ -1443,7 +1654,7 @@ class RepoMapView {
     cancelAnimationFrame(this.ask!);
 
     const step = () => {
-      const end = performance.now() + 9;
+      const end = performance.now() + DRAW_BUDGET;
 
       while (wanted.length && performance.now() < end) {
         const l = wanted.shift()!;
@@ -1500,7 +1711,7 @@ class RepoMapView {
       () => {
         if (!this.svg.classList.contains('drag')) this.paint(id === undefined ? this.held : { module: id });
       },
-      LARGE ? 90 : 0,
+      LARGE ? HOVER_DELAY : 0,
     );
   }
 }

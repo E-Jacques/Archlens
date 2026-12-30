@@ -30,6 +30,47 @@ import {
   type UmlPlan,
 } from './uml.ts';
 
+import { ALARM, MODULE_NAME, ROW, WEIGHT } from './ink.ts';
+
+/** Ce que coûte une place : un dessin étalé dans un sens, son étendue, l'éloignement de ses voisins. */
+const PRICE = { spread: 0.3, distance: 0.35 };
+const WORLD_MARGIN = 30;
+
+const CARD = {
+  most: 440,
+  name: 17,
+  margins: 56,
+  alarmMargins: 78,
+  head: 58,
+  linesPad: 8,
+  mostLines: 6,
+};
+
+/** Un module sans élément : son cadre ne porte que son nom. */
+const EMPTY_BOX = { most: 460, h: 74 };
+const MOST_COLUMNS = 14;
+/** Forme visée pour un module, largeur sur hauteur. */
+const COLUMN_ASPECT = { least: 0.6, most: 1.4 };
+const NAMED_BOX = { most: 620, margins: 34 };
+/** Écart entre deux liens d'un même couple. */
+const LINK_SPREAD = 60;
+const MOST_LINK_TEXT = 34;
+const PILL = { size: 13, h: 25, margins: 16, left: 8, textY: 17, radius: 7, edge: 6 };
+const DRAW_ZOOM = { least: 0.05, outside: 0.6 };
+/** Le temps que la fiche s'ouvre, avant de cadrer à côté d'elle. */
+const SHEET_DELAY = 60;
+/** Taille à l'écran à partir de laquelle un membre se lit. */
+const MEMBER_TEXT = 14;
+const LEAST_READABLE = 7.5;
+const MOST_PIXEL_RATIO = 3;
+const SHAPE = { least: 0.4, most: 2.6, leastHeight: 120 };
+/** Marge de clic autour d'une étiquette, d'un module, d'un lien. */
+const REACH = { label: 8, box: 6, link: 16 };
+const LINK_STEP = 0.04;
+const FRAME_MARGIN = 24;
+/** Zoom auquel un élément se lit, celui où l'on s'en approche, et le plus fort que l'on garde. */
+const ZOOM = { read: 0.6, near: 0.9, most: 1.4, wholeDiagram: 0.4 };
+
 type Part = Touch['parts'][number];
 type Module = NonNullable<typeof D>['modules'][number];
 
@@ -126,7 +167,7 @@ function costOf(spot: Rect, done: Rect[], tied: Rect[], aspect: number): number 
     return s + Math.hypot(c[0] - q[0], c[1] - q[1]);
   }, 0);
 
-  return Math.max(W / aspect, H) * 2 + (W / aspect + H) * 0.3 + pulled * 0.35;
+  return Math.max(W / aspect, H) * 2 + (W / aspect + H) * PRICE.spread + pulled * PRICE.distance;
 }
 
 /** Pose des rectangles sans qu'ils se touchent, en épousant la forme de l'écran ; `pull` : couples à rapprocher. */
@@ -251,13 +292,13 @@ class DeltaPlanner {
 
     const ys = boxes.flatMap((b) => [b.y, b.y + b.h]);
 
-    const [x0, y0] = [Math.min(...xs) - 30, Math.min(...ys) - 30];
+    const [x0, y0] = [Math.min(...xs) - WORLD_MARGIN, Math.min(...ys) - WORLD_MARGIN];
 
     return {
       boxes,
       links,
       at,
-      world: [x0, y0, Math.max(...xs) + 30 - x0, Math.max(...ys) + 30 - y0],
+      world: [x0, y0, Math.max(...xs) + WORLD_MARGIN - x0, Math.max(...ys) + WORLD_MARGIN - y0],
       cards: byId(boxes.flatMap((b) => b.cards.map((c) => Object.assign(c, { id: c.t.id })))),
     };
   }
@@ -269,28 +310,39 @@ interface ModuleBoxInput {
   aspect: number;
 }
 
+/** Largeur commune des cartes d'un module : celle du plus long nom. */
+function cardWidth(all: ReturnType<typeof touchesOf>, wide: Wide): number {
+  const names = all.map(
+    (t) => wide(t.name, WEIGHT.bold) * CARD.name + (alarmed.has(t.id) ? CARD.alarmMargins : CARD.margins),
+  );
+
+  return Math.round(Math.min(CARD.most, Math.max(LEAST, ...names)));
+}
+
 function moduleBox({ m, wide, aspect }: ModuleBoxInput): DeltaBox {
   const all = touchesOf(m.id);
 
-  let CW = Math.round(
-    Math.min(440, Math.max(LEAST, ...all.map((t) => wide(t.name, 700) * 17 + (alarmed.has(t.id) ? 78 : 56)))),
-  );
-
-  const cards = all.map((t) => {
-    return cardOf(t, CW);
-  });
+  let CW = cardWidth(all, wide);
+  const cards = all.map((t) => cardOf(t, CW));
+  const title = wide(m.name, WEIGHT.heavy) * MODULE_NAME.size;
 
   if (!cards.length)
-    return { m, cards, w: Math.max(LEAST, Math.min(460, wide(m.name, 800) * 22 + 60)), h: 74 } as DeltaBox;
+    return {
+      m,
+      cards,
+      w: Math.max(LEAST, Math.min(EMPTY_BOX.most, title + MODULE_NAME.margins)),
+      h: EMPTY_BOX.h,
+    } as DeltaBox;
   const tall = cards.reduce((s, c) => s + c.h + GAP, 0);
 
-  const cols = Math.max(
-    1,
-    Math.min(14, cards.length, Math.round(Math.sqrt((tall * Math.min(1.4, Math.max(0.6, aspect))) / CW))),
-  );
+  const shape = Math.min(COLUMN_ASPECT.most, Math.max(COLUMN_ASPECT.least, aspect));
+  const cols = Math.max(1, Math.min(MOST_COLUMNS, cards.length, Math.round(Math.sqrt((tall * shape) / CW))));
 
   // Le nom du module tient en entier, quitte à élargir ses cartes.
-  CW = Math.max(CW, Math.ceil((Math.min(620, wide(m.name, 800) * 22 + 34) + GAP) / cols) - GAP);
+  const named = Math.min(NAMED_BOX.most, title + NAMED_BOX.margins);
+
+  CW = Math.max(CW, Math.ceil((named + GAP) / cols) - GAP);
+
   for (const c of cards) c.w = CW;
   const ys: number[] = Array(cols).fill(0);
 
@@ -318,7 +370,7 @@ function linkOf(
   const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
   const len = Math.hypot(dx, dy) || 1;
   // Le même côté pour tout le couple, quel que soit le sens du lien.
-  const s = (l.from < l.to ? 1 : -1) * (nth % 2 ? -1 : 1) * Math.ceil((nth + 1) / 2) * 60;
+  const s = (l.from < l.to ? 1 : -1) * (nth % 2 ? -1 : 1) * Math.ceil((nth + 1) / 2) * LINK_SPREAD;
   const c: Point = [(p[0] + q[0]) / 2 - (dy / len) * s, (p[1] + q[1]) / 2 + (dx / len) * s];
 
   const edge = (o: Rect, m: Point, to: Point): Point => {
@@ -340,14 +392,14 @@ function linkOf(
 
 function cardOf(t: Touch, CW: number): DeltaCard {
   const ls = linesOf(t);
-  const shown = ls.slice(0, ls.length > 6 ? 5 : 6);
+  const shown = ls.slice(0, ls.length > CARD.mostLines ? CARD.mostLines - 1 : CARD.mostLines);
 
   return {
     t,
     lines: shown,
     more: ls.length - shown.length,
     w: CW,
-    h: 58 + (ls.length ? 8 + Math.min(6, ls.length) * 20 : 0),
+    h: CARD.head + (ls.length ? CARD.linesPad + Math.min(CARD.mostLines, ls.length) * ROW.height : 0),
   } as DeltaCard;
 }
 
@@ -370,7 +422,7 @@ function fillColumns({ cards, ys, CW }: FillColumnsInput): void {
 export const linkText = (l: DeltaLink): string => {
   const [a] = l.labels;
 
-  return `${l.broken ? 'Rupture : ' : ''}${a.length > 34 ? `${a.slice(0, 33)}…` : a}${l.labels.length > 1 ? ` +${l.labels.length - 1}` : ''}`;
+  return `${l.broken ? 'Rupture : ' : ''}${a.length > MOST_LINK_TEXT ? `${a.slice(0, MOST_LINK_TEXT - 1)}…` : a}${l.labels.length > 1 ? ` +${l.labels.length - 1}` : ''}`;
 };
 
 /** Ce qu'on peut choisir sur la carte : un élément touché, ou une classe voisine du diagramme. */
@@ -447,7 +499,7 @@ function memberSpots(c: DeltaCard | UmlCard): Spot[] {
     return c.t.parts.length && types.has(c.id)
       ? c.lines.map((p, i) => ({
           key: memberKey(c.id, p.text),
-          box: [c.x + 8, c.y + 58 + i * 20, c.w - 16, 20],
+          box: [c.x + CARD.linesPad, c.y + CARD.head + i * ROW.height, c.w - 2 * CARD.linesPad, ROW.height],
         }))
       : [];
 
@@ -457,10 +509,13 @@ function memberSpots(c: DeltaCard | UmlCard): Spot[] {
   for (const rows of c.sections) {
     rows.forEach((row, i) => {
       if (!row.soft)
-        spots.push({ key: memberKey(c.id, row.text), box: [c.x + 2, top + 7 + i * 20, c.w - 4, 20] });
+        spots.push({
+          key: memberKey(c.id, row.text),
+          box: [c.x + ROW.inset, top + ROW.top + i * ROW.height, c.w - 2 * ROW.inset, ROW.height],
+        });
     });
 
-    top += rows.length * 20 + 14;
+    top += rows.length * ROW.height + ROW.sectionPad;
   }
 
   return spots;
@@ -567,13 +622,15 @@ class ChangeMap {
   /** Une étiquette, à la première place libre ; rend cette place. */
   private readonly pill: Pill = (t, spots, fill, ink, stroke) => {
     const W = this.el.clientWidth;
-    const size = 13;
-    const w = this.wide(t, 700) * size + 16;
-    const hh = 25;
+    const size = PILL.size;
+    const w = this.wide(t, WEIGHT.bold) * size + PILL.margins;
+    const hh = PILL.h;
 
     for (const [cx, cy] of spots) {
       const b: Box = [
-        cx > 0 && cx < W && w < W - 12 ? Math.min(W - w - 6, Math.max(6, cx - w / 2)) : cx - w / 2,
+        cx > 0 && cx < W && w < W - 2 * PILL.edge
+          ? Math.min(W - w - PILL.edge, Math.max(PILL.edge, cx - w / 2))
+          : cx - w / 2,
         cy - hh / 2,
         w,
         hh,
@@ -582,7 +639,7 @@ class ChangeMap {
       if (!this.free(b)) continue;
       this.taken.push(b);
       if (this.off(...b)) return;
-      this.rect(...b, 7);
+      this.rect(...b, PILL.radius);
       this.ctx.fillStyle = fill;
       this.ctx.fill();
 
@@ -592,7 +649,7 @@ class ChangeMap {
         this.ctx.stroke();
       }
 
-      this.text(t, b[0] + 8, b[1] + 17, size, 700, ink);
+      this.text(t, b[0] + PILL.left, b[1] + PILL.textY, size, WEIGHT.bold, ink);
 
       return b;
     }
@@ -659,7 +716,8 @@ class ChangeMap {
       draw: this.later,
       world: () => this.plan?.world,
       max: 3,
-      min: () => (this.plan ? Math.min(0.5, this.cam.view(this.plan.world).k * 0.6) : 0.05),
+      min: () =>
+        this.plan ? Math.min(0.5, this.cam.view(this.plan.world).k * DRAW_ZOOM.outside) : DRAW_ZOOM.least,
       pad: this.pad,
       onempty: (p) => {
         const x = this.hit(p);
@@ -684,7 +742,7 @@ class ChangeMap {
     if (x.t) {
       this.chosen = x.t.id;
       this.onpick(x.t);
-      setTimeout(() => this.reveal(x.t!.id), 60);
+      setTimeout(() => this.reveal(x.t!.id), SHEET_DELAY);
     } else if (x.l) {
       this.chosen = x.l;
       this.later();
@@ -771,7 +829,7 @@ class ChangeMap {
       hh * k,
     ];
 
-    const readable = 14 * k >= 7.5;
+    const readable = MEMBER_TEXT * k >= LEAST_READABLE;
 
     return this.plan.boxes.flatMap((b) => [
       { key: `p:${b.m.id}`, box: at(b.x, b.y, b.w, b.h) },
@@ -787,7 +845,7 @@ class ChangeMap {
       const [w, hh] = [this.el.clientWidth, this.el.clientHeight];
 
       if (!w || !hh) return;
-      const dpr = Math.min(3, devicePixelRatio || 1);
+      const dpr = Math.min(MOST_PIXEL_RATIO, devicePixelRatio || 1);
 
       this.canvas.width = Math.round(w * dpr);
       this.canvas.height = Math.round(hh * dpr);
@@ -807,7 +865,11 @@ class ChangeMap {
   private settle(w: number, hh: number): void {
     if (!this.plan) {
       const [t, r, b, l] = this.pad();
-      const shape = Math.max(0.4, Math.min(2.6, (w - l - r) / Math.max(120, hh - t - b)));
+
+      const shape = Math.max(
+        SHAPE.least,
+        Math.min(SHAPE.most, (w - l - r) / Math.max(SHAPE.leastHeight, hh - t - b)),
+      );
 
       this.plan = this.uml ? umlPlan(shape, this.only, this.wide) : deltaPlan(shape, this.wide);
       const b0 = this.aim(this.frame);
@@ -846,24 +908,28 @@ class ChangeMap {
         ...what
       } = this.hits[i];
 
-      const m = what.l ? 8 : 0;
+      const m = what.l ? REACH.label : 0;
 
       if (px >= x - m && px <= x + w + m && py >= y - m && py <= y + hh + m && !what.small) return what;
     }
 
     const b = this.plan?.boxes.find(
       (q) =>
-        q.s && px >= q.s[0] - 6 && px <= q.s[0] + q.s[2] + 6 && py >= q.s[1] - 6 && py <= q.s[1] + q.s[3] + 6,
+        q.s &&
+        px >= q.s[0] - REACH.box &&
+        px <= q.s[0] + q.s[2] + REACH.box &&
+        py >= q.s[1] - REACH.box &&
+        py <= q.s[1] + q.s[3] + REACH.box,
     );
 
     if (b) return { b };
     const { x, y, k } = this.cam.v;
 
     for (const q of this.plan?.links ?? [])
-      for (let t = 0; t <= 1; t += 0.04) {
+      for (let t = 0; t <= 1; t += LINK_STEP) {
         const [u, v] = q.on(t);
 
-        if (Math.hypot(u * k + x - px, v * k + y - py) < 16) return { l: q.l };
+        if (Math.hypot(u * k + x - px, v * k + y - py) < REACH.link) return { l: q.l };
       }
   }
 
@@ -876,10 +942,10 @@ class ChangeMap {
     const [x0, y0] = [Math.min(...bs.map((b) => b.x)), Math.min(...bs.map((b) => b.y))];
 
     return [
-      x0 - 24,
-      y0 - 24,
-      Math.max(...bs.map((b) => b.x + b.w)) - x0 + 48,
-      Math.max(...bs.map((b) => b.y + b.h)) - y0 + 48,
+      x0 - FRAME_MARGIN,
+      y0 - FRAME_MARGIN,
+      Math.max(...bs.map((b) => b.x + b.w)) - x0 + 2 * FRAME_MARGIN,
+      Math.max(...bs.map((b) => b.y + b.h)) - y0 + 2 * FRAME_MARGIN,
     ];
   }
 
@@ -893,14 +959,14 @@ class ChangeMap {
     const [sx, sy, sw, sh] = [c.x * k + x, c.y * k + y, c.w * k, c.h * k];
 
     if (
-      k >= 0.6 &&
+      k >= ZOOM.read &&
       sx >= l &&
       sy >= t &&
       sx + sw <= this.el.clientWidth - r &&
       sy + sh <= this.el.clientHeight - b
     )
       return this.later();
-    const q = this.cam.view(this.boxOf([id])!, Math.max(0.9, Math.min(k, 1.4)));
+    const q = this.cam.view(this.boxOf([id])!, Math.max(ZOOM.near, Math.min(k, ZOOM.most)));
 
     this.cam.fly(q);
   }
@@ -909,7 +975,7 @@ class ChangeMap {
   private opening(): Eye {
     const all = this.cam.view(this.plan!.world, 1);
 
-    if (!this.uml || !PHONE.matches || all.k >= 0.4) return all;
+    if (!this.uml || !PHONE.matches || all.k >= ZOOM.wholeDiagram) return all;
     const { cards, links, world } = this.plan as UmlPlan;
 
     const deg = (c: UmlCard) =>

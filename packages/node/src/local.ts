@@ -9,6 +9,10 @@ import {
   type SourceTree,
 } from '@archlens/core/source/tree.ts';
 
+/** Le plus grand tampon que Node accepte. */
+const MAX_BUFFER = 2 ** 31 - 1;
+const LINE_FEED = 10;
+
 const BLANKS = /\s+/;
 const RENAMED_OR_COPIED = /^[RC]/;
 
@@ -26,7 +30,7 @@ const SKIP_DIRS = new Set([
 ]);
 
 export function git(cwd: string, args: string[], input?: string): Buffer {
-  const r = spawnSync('git', args, { cwd, input, maxBuffer: 2 ** 31 - 1 });
+  const r = spawnSync('git', args, { cwd, input, maxBuffer: MAX_BUFFER });
 
   if (r.error) throw new UserError(`git est introuvable ou a échoué : ${r.error.message}`);
   if (r.status !== 0) throw new UserError(`git ${args[0]} a échoué : ${r.stderr.toString().trim()}`);
@@ -136,7 +140,7 @@ export class GitTree implements SourceTree {
     let pos = 0;
 
     for (const p of wanted) {
-      const nl = out.indexOf(10, pos);
+      const nl = out.indexOf(LINE_FEED, pos);
       const size = Number(out.toString('utf8', pos, nl).split(' ')[2]);
 
       m.set(p, out.toString('utf8', nl + 1, nl + 1 + size));

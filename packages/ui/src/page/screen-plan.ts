@@ -7,6 +7,28 @@ import { NOTE, wide, type Arrow, type Block, type Lit, type Plan, type Point, ty
 import { arrange } from './delta.ts';
 import { pname } from './map.ts';
 
+/** Une vue commune à plus de cinq écrans, et à une bonne part d'entre eux, est « partout ». */
+const EVERYWHERE = { count: 5, share: 0.4 };
+const MAIN_MODULE_SHARE = 0.6;
+/** Un écran dans la carte des écrans : ses bornes, ses textes, ce que prend le signe d'un changement. */
+const SCREEN = { least: 130, most: 270, h: 50, name: 15, path: 12.5, margins: 30, row: 66 };
+const SIGN_WIDTH = 16;
+const GROUPS_GAP = 34;
+const MOST_DEPTH = 4;
+/** Colonnes hors de l'écran : avant lui, puis le global et les sorties. */
+const OUTER_COLUMNS = 3;
+const COLUMN = { most: 320, sideMost: 380, least: 150, firstLeast: 190 };
+const NOTE_TEXT = { size: 13, margins: 22 };
+/** Le cadre de l'écran : l'air autour de ses blocs, et sa demi-hauteur au moins. */
+const FRAME = { above: 56, below: 34, leastHalf: 130, side: 72 };
+const BLOCK_H = { screen: 40, other: 48 };
+/** On trie les colonnes par allers et retours, puis on finit sans changer l'ordre. */
+const TURNS = 8;
+const SORTING_TURNS = 6;
+const COLUMN_GAP = { frame: 150, last: 110, inner: 84 };
+const PORT = { most: 9, margins: 14 };
+const ROW_GAP = { blocks: 16, passing: 10, parts: 10 };
+
 const REQUEST_LABEL = /^([A-Z{}]+) (\S+)$/;
 
 declare const dagre: Dagre;
@@ -19,13 +41,20 @@ export function everywhere(screens: ScreenView[]): Set<string> {
   for (const s of screens)
     for (const o of s.opens) if (o.to !== s.key) from.set(o.to, (from.get(o.to) ?? 0) + 1);
 
-  return new Set([...from].filter(([, c]) => c > 5 && c > screens.length * 0.4).map(([k]) => k));
+  return new Set(
+    [...from]
+      .filter(([, c]) => c > EVERYWHERE.count && c > screens.length * EVERYWHERE.share)
+      .map(([k]) => k),
+  );
 }
 
 /** Le groupe d'un écran : son module ou, si toute l'application n'en fait qu'un, le début de son adresse. */
 function grouper(screens: ScreenView[]): (s: ScreenView) => string {
   const mods = uniq(screens.map((s) => s.project));
-  const top = mods.find((m) => screens.filter((s) => s.project === m).length > screens.length * 0.6);
+
+  const top = mods.find(
+    (m) => screens.filter((s) => s.project === m).length > screens.length * MAIN_MODULE_SHARE,
+  );
 
   if (mods.length > 2 && !top) return (s) => pname(s.project);
   const first = (s: ScreenView) => s.path.split('/').filter((x) => x && x[0] !== ':')[0] ?? '';
@@ -99,8 +128,12 @@ class AppPlanner {
         s.key,
         {
           w: Math.max(
-            130,
-            Math.min(270, Math.max(wide(s.title, 15) + (s.status ? 16 : 0), wide(s.path, 12.5)) + 30),
+            SCREEN.least,
+            Math.min(
+              SCREEN.most,
+              Math.max(wide(s.title, SCREEN.name) + (s.status ? SIGN_WIDTH : 0), wide(s.path, SCREEN.path)) +
+                SCREEN.margins,
+            ),
           ),
           h: 50,
         },
@@ -126,7 +159,7 @@ class AppPlanner {
       this.best,
     );
 
-    arrange(parts, this.aspect, 34);
+    arrange(parts, this.aspect, GROUPS_GAP);
 
     return this.assemble(parts);
   }
@@ -226,17 +259,17 @@ class AppPlanner {
 
       if (!free.length) continue;
       const cw = Math.max(...free.map((s) => this.size.get(s.key)!.w));
-      const cols = Math.max(1, Math.round(Math.sqrt((free.length * 66 * this.aspect) / (cw + GAP))));
+      const cols = Math.max(1, Math.round(Math.sqrt((free.length * SCREEN.row * this.aspect) / (cw + GAP))));
 
       const box = {
         id: `g:${name}`,
         at: free.map((s, i): [string, number, number] => [
           s.key,
           (i % cols) * (cw + GAP),
-          Math.floor(i / cols) * 66,
+          Math.floor(i / cols) * SCREEN.row,
         ]),
         w: Math.min(cols, free.length) * (cw + GAP) - GAP,
-        h: Math.ceil(free.length / cols) * 66 - GAP,
+        h: Math.ceil(free.length / cols) * SCREEN.row - GAP,
       };
 
       grids.push(box);
@@ -253,7 +286,7 @@ class AppPlanner {
       ]),
       ...[...at].flatMap(([k, [x, y]]) => [
         [x, y],
-        [x + this.size.get(k)!.w, y + 50],
+        [x + this.size.get(k)!.w, y + SCREEN.h],
       ]),
       ...arrows.flatMap((a) => a.pts),
     ];
@@ -286,7 +319,7 @@ class AppPlanner {
           x,
           y,
           w: Math.max(...ss.map((s, i) => xs[i] + this.size.get(s.key)!.w)) + PAD - x,
-          h: Math.max(...ys) + 50 + PAD - y,
+          h: Math.max(...ys) + SCREEN.h + PAD - y,
         };
       });
 
@@ -507,10 +540,12 @@ class ScreenPlanner {
 
     this.rows = Math.max(
       1,
-      ...this.nodes.filter((n) => n.side === 'dedans').map((n) => Math.min(4, this.depth.get(n.id) ?? 1)),
+      ...this.nodes
+        .filter((n) => n.side === 'dedans')
+        .map((n) => Math.min(MOST_DEPTH, this.depth.get(n.id) ?? 1)),
     );
 
-    this.cols = Array.from({ length: this.rows + 3 }, () => []);
+    this.cols = Array.from({ length: this.rows + OUTER_COLUMNS }, () => []);
 
     this.fillColumns();
     this.ways = this.outward.map(this.thread);
@@ -540,18 +575,18 @@ class ScreenPlanner {
   /** Largeur d'une colonne : son plus long texte, dans des bornes. */
   private widthOf(col: Cell[], i: number): number {
     return Math.min(
-      i === 0 || i === this.last ? 380 : 320,
+      i === 0 || i === this.last ? COLUMN.sideMost : COLUMN.most,
       Math.max(
-        i === 0 ? 190 : 150,
+        i === 0 ? COLUMN.firstLeast : COLUMN.least,
         ...col
           .filter((c) => c.n)
           .map(
             (c) =>
               Math.max(
-                wide(this.label(c.n!), 15) + (c.n!.status ? 16 : 0),
-                wide(under(c.n!) ?? '', 12.5),
-                ...(notesOf(c.n!) ?? []).map((q) => wide(q.text, 13) + 22),
-              ) + 30,
+                wide(this.label(c.n!), SCREEN.name) + (c.n!.status ? SIGN_WIDTH : 0),
+                wide(under(c.n!) ?? '', SCREEN.path),
+                ...(notesOf(c.n!) ?? []).map((q) => wide(q.text, NOTE_TEXT.size) + NOTE_TEXT.margins),
+              ) + SCREEN.margins,
           ),
       ),
     );
@@ -567,8 +602,8 @@ class ScreenPlanner {
       ? [Math.min(...inner.map((c) => c.y - c.h / 2)), Math.max(...inner.map((c) => c.y + c.h / 2))]
       : [top, low];
 
-    const hi = Math.min(mid[0] - 56, (mid[0] + mid[1]) / 2 - 130);
-    const lo = Math.max(mid[1] + 34, (mid[0] + mid[1]) / 2 + 130);
+    const hi = Math.min(mid[0] - FRAME.above, (mid[0] + mid[1]) / 2 - FRAME.leastHalf);
+    const lo = Math.max(mid[1] + FRAME.below, (mid[0] + mid[1]) / 2 + FRAME.leastHalf);
 
     return [hi, lo];
   }
@@ -590,9 +625,9 @@ class ScreenPlanner {
       {
         name: this.s.title,
         hex: true,
-        x: this.x[1] - 72,
+        x: this.x[1] - FRAME.side,
         y: hi,
-        w: this.x[this.rows] + this.w[this.rows] + 72 - (this.x[1] - 72),
+        w: this.x[this.rows] + this.w[this.rows] + FRAME.side - (this.x[1] - FRAME.side),
         h: lo - hi,
       },
     ];
@@ -710,7 +745,7 @@ class ScreenPlanner {
       const c: Cell = {
         id: n.id,
         n,
-        h: (n.side === 'écran' ? 40 : 48) + (notesOf(n)?.length ?? 0) * NOTE,
+        h: (n.side === 'écran' ? BLOCK_H.screen : BLOCK_H.other) + (notesOf(n)?.length ?? 0) * NOTE,
         y: 0,
         part: this.partOf(n),
         l: [],
@@ -734,7 +769,7 @@ class ScreenPlanner {
   }
 
   private settleRows(): void {
-    for (let turn = 0; turn < 8; turn++) {
+    for (let turn = 0; turn < TURNS; turn++) {
       const right = turn % 2 === 0;
 
       for (let i = 1; i <= this.last; i++) {
@@ -743,7 +778,7 @@ class ScreenPlanner {
         if (!col.length) continue;
         const want = new Map(col.map((c) => [c, this.mean(right || !c.r.length ? c.l : c.r, c)]));
 
-        if (turn < 6) {
+        if (turn < SORTING_TURNS) {
           col.sort(
             (a, b) =>
               (col === this.cols[this.last] || col === this.cols[this.rows + 1] ? a.part - b.part : 0) ||
@@ -771,7 +806,11 @@ class ScreenPlanner {
         i
           ? this.x[i - 1] +
               this.w[i - 1] +
-              (i === 1 || i === this.rows + 1 ? 150 : i === this.last ? 110 : 84)
+              (i === 1 || i === this.rows + 1
+                ? COLUMN_GAP.frame
+                : i === this.last
+                  ? COLUMN_GAP.last
+                  : COLUMN_GAP.inner)
           : 0,
       ),
     );
@@ -792,7 +831,7 @@ class ScreenPlanner {
 
     for (const group of Map.groupBy(ends, (p) => `${p.side}${p.c.id}`).values()) {
       group.sort((a, b) => a.to.y - b.to.y);
-      const step = Math.min(9, (group[0].c.h - 14) / group.length);
+      const step = Math.min(PORT.most, (group[0].c.h - PORT.margins) / group.length);
 
       group.forEach((p, i) =>
         this.port.set(`${p.q.e.id}|${p.i}`, p.c.y + (i - (group.length - 1) / 2) * step),
@@ -816,7 +855,7 @@ class ScreenPlanner {
     return n.side === 'agit' || n.side === 'voit'
       ? 0
       : n.side === 'dedans'
-        ? Math.min(4, this.depth.get(n.id) ?? 1)
+        ? Math.min(MOST_DEPTH, this.depth.get(n.id) ?? 1)
         : n.side === 'global'
           ? this.rows + 1
           : this.rows + 2;
@@ -834,8 +873,8 @@ class ScreenPlanner {
     return col.map((c, i) =>
       i
         ? (col[i - 1].h + c.h) / 2 +
-          (col[i - 1].n && c.n ? 16 : 10) +
-          (col[i - 1].part !== c.part ? BOX * 2 + TOP + 10 : 0)
+          (col[i - 1].n && c.n ? ROW_GAP.blocks : ROW_GAP.passing) +
+          (col[i - 1].part !== c.part ? BOX * 2 + TOP + ROW_GAP.parts : 0)
         : 0,
     );
   }

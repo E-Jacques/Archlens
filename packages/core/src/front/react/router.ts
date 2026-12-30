@@ -5,6 +5,9 @@ import type { Arg, Call, FileFacts, Str, TypeDecl } from '../../model.ts';
 import type { Ctx, Route, RouterAdapter, Routing } from '../ports.ts';
 import { joined } from '../angular/router.ts';
 
+const MAX_VIEW_DEPTH = 3;
+const MAX_ROUTE_DEPTH = 10;
+
 const QUERY_OR_FRAGMENT = /[?#].*$/;
 const PATHLESS_SEGMENT = /^_|^\(.*\)$/;
 const PARAMETER_SEGMENT = /^\$./;
@@ -228,7 +231,7 @@ class RouteReader {
 
       const l = file.top.locals[name];
 
-      if (l && depth < 3) last = this.viewOf(l.text, file, depth + 1) ?? last;
+      if (l && depth < MAX_VIEW_DEPTH) last = this.viewOf(l.text, file, depth + 1) ?? last;
     }
 
     return last;
@@ -275,7 +278,7 @@ class RouteReader {
   }
 
   private walk(rows: Arg, file: FileFacts, on: In, depth = 0): void {
-    if (depth > 10) return;
+    if (depth > MAX_ROUTE_DEPTH) return;
 
     for (const r of rows.items ?? []) {
       this.readRoute(r, file, on, depth);
@@ -346,7 +349,7 @@ class RouteReader {
   }
 
   private full(m: Made, d = 0): string {
-    const up = d < 10 ? this.parentOf(m) : undefined;
+    const up = d < MAX_ROUTE_DEPTH ? this.parentOf(m) : undefined;
 
     return `${up ? this.full(up, d + 1) : ''}/${m.p.path ? this.ix.str(m.p.path.str, m.file).value : `_${m.name}`}`;
   }

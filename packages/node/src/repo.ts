@@ -5,6 +5,9 @@ import type { SourceTree } from '@archlens/core/source/tree.ts';
 import './grammars.ts';
 import { DiskTree, git, gitChanges, GitTree, isGitRepo, mergeBase, resolveRef } from './local.ts';
 
+const SHORT_SHA = 8;
+const LOCAL_BRANCH = 'refs/heads/';
+
 const ORIGIN_PREFIX = /^origin\//;
 const REF_PREFIX = /^refs\/(heads|remotes)\//;
 
@@ -44,7 +47,7 @@ export function situation(dir: string): Situation {
       root,
       base,
       branch,
-      why: `branche ${branch ?? head!.slice(0, 8)} comparée à ${base}${dirty ? ', modifications non validées comprises' : ''}`,
+      why: `branche ${branch ?? head!.slice(0, SHORT_SHA)} comparée à ${base}${dirty ? ', modifications non validées comprises' : ''}`,
     };
   if (dirty)
     return {
@@ -104,7 +107,9 @@ export function branches(root: string): Branch[] {
     .map((l) => l.split('\0'))
     .filter((x) => !x[4]);
 
-  const local = new Set(all.filter((x) => x[0].startsWith('refs/heads/')).map((x) => x[0].slice(11)));
+  const local = new Set(
+    all.filter((x) => x[0].startsWith('refs/heads/')).map((x) => x[0].slice(LOCAL_BRANCH.length)),
+  );
 
   return all.flatMap(([ref, head, at, subject]) => {
     const remote = ref.startsWith('refs/remotes/');

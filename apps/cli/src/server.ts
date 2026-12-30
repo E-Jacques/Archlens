@@ -33,6 +33,27 @@ import {
 import { asset, homeHtml, html } from '@archlens/ui/html.ts';
 import type { Folder, Message, Request } from '@archlens/ui/protocol.ts';
 
+/** Réponses HTTP que rend ce serveur. */
+const HTTP = {
+  ok: 200,
+  noContent: 204,
+  found: 302,
+  badRequest: 400,
+  forbidden: 403,
+  notFound: 404,
+  serverError: 500,
+  /** Hors norme : GitHub n'a pas répondu. */
+  unreachable: 599,
+};
+
+const KEY_BYTES = 24;
+const ID_LENGTH = 16;
+/** Deux millions d'octets : de quoi envoyer toutes les remarques d'une revue. */
+const MAX_BODY = 2e6;
+const MAX_REQUEST_LENGTH = 500;
+/** Les appels à GitHub passent par ici : le jeton ne quitte pas le terminal. */
+const PROXY_PREFIX = '/gh/';
+
 const COOKIE_SEPARATOR = /;\s*/;
 const TOKEN = /^[\w-]+$/;
 const VIEW_ROUTE = /^GET \/vue\/([0-9a-f]{16})$/;
@@ -110,7 +131,7 @@ interface Analysis {
 class LocalServer {
   private readonly root: string;
   private readonly o: { port?: number; exclude?: string[]; includeTests?: boolean };
-  private readonly key = randomBytes(24).toString('base64url');
+  private readonly key = randomBytes(KEY_BYTES).toString('base64url');
   private readonly token = account();
   private readonly views = new Map<string, Analysis>();
   private gh!: GitHub;
@@ -132,7 +153,9 @@ class LocalServer {
           this.json(
             r,
             { error: e.message },
-            e instanceof UserError || e instanceof Trouble || e instanceof SyntaxError ? 400 : 500,
+            e instanceof UserError || e instanceof Trouble || e instanceof SyntaxError
+              ? HTTP.badRequest
+              : HTTP.serverError,
           );
       });
     });
@@ -201,7 +224,7 @@ class LocalServer {
   }
 
   private async analyse(q: Request, say: (m: Message) => void, signal: AbortSignal): Promise<string> {
-    const id = createHash('sha256').update(JSON.stringify(q)).digest('hex').slice(0, 16);
+    const id = createHash('sha256').update(JSON.stringify(q)).digest('hex').slice(0, ID_LENGTH);
 
     const opts = {
       exclude: this.o.exclude,
@@ -285,15 +308,15 @@ class LocalServer {
 
     // Un site malveillant peut faire pointer son nom vers 127.0.0.1 : on n'accepte que les noms attendus.
     if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(q.headers.host ?? ''))
-      return this.send(r, 403, text, 'Hôte refusé.');
+      return this.send(r, HTTP.forbidden, text, 'Hôte refusé.');
     const url = new URL(q.url ?? '/', 'http://localhost');
     const cookie = `archlens_${port}`;
 
     if (url.pathname === '/' && url.searchParams.has('cle')) {
       if (!this.same(url.searchParams.get('cle')!))
-        return this.send(r, 403, text, 'Clé refusée. Ouvrez l’adresse affichée dans le terminal.');
+        return this.send(r, HTTP.forbidden, text, 'Clé refusée. Ouvrez l’adresse affichée dans le terminal.');
 
-      return this.send(r, 302, text, '', {
+      return this.send(r, HTTP.found, text, '', {
         location: '/',
         'set-cookie': `${cookie}=${this.key}; Path=/; HttpOnly; SameSite=Strict`,
       });
@@ -307,9 +330,15 @@ class LocalServer {
           ?.slice(cookie.length + 1),
       )
     )
-      return this.send(r, 403, text, 'Accès refusé. Ouvrez l’adresse affichée dans le terminal.');
+      return this.send(r, HTTP.forbidden, text, 'Accès refusé. Ouvrez l’adresse affichée dans le terminal.');
 
     return this.serveRoute(q, url, r, text);
+  }
+
+  private async keepRemarks(q: IncomingMessage, r: ServerResponse): Promise<void> {
+    const { text } = JSON.parse(await body(q, MAX_BODY)) as { text: string };
+
+    return this.json(r, { path: saveRemarks(this.root, text) });
   }
 
   private async serveRoute(
@@ -320,10 +349,10 @@ class LocalServer {
   ): Promise<void> {
     const route = `${q.method} ${url.pathname}`;
 
-    if (route === 'GET /') return this.send(r, 200, 'text/html; charset=utf-8', homeHtml());
+    if (route === 'GET /') return this.send(r, HTTP.ok, 'text/html; charset=utf-8', homeHtml());
 
     if (route === 'GET /favicon.ico') {
-      r.writeHead(204);
+      r.writeHead(HTTP.noContent);
       r.end();
 
       return;
@@ -331,7 +360,7 @@ class LocalServer {
 
     const file = ASSETS[route];
 
-    if (file) return this.send(r, 200, file.type, asset(file.name));
+    if (file) return this.send(r, HTTP.ok, file.type, asset(file.name));
     if (route === 'GET /api/dossier') return this.json(r, this.folder());
     if (route === 'GET /api/compte')
       return this.json(r, { connected: !!this.token.get(), typed: this.token.typed });
@@ -340,10 +369,7 @@ class LocalServer {
 
     if (route === 'POST /api/analyse') return this.streamAnalysis(q, r);
 
-    if (route === 'POST /api/remarques')
-      return this.json(r, {
-        path: saveRemarks(this.root, (JSON.parse(await body(q, 2e6)) as { text: string }).text),
-      });
+    if (route === 'POST /api/remarques') return this.keepRemarks(q, r);
 
     if (route === 'POST /api/publier') return this.publishRemarks(q, r);
 
@@ -352,21 +378,26 @@ class LocalServer {
     if (v) {
       const x = this.views.get(v);
 
-      if (!x) return this.send(r, 302, text, '', { location: '/' });
+      if (!x) return this.send(r, HTTP.found, text, '', { location: '/' });
 
-      return this.send(r, 200, 'text/html; charset=utf-8', html(x.view, { local: { request: x.request } }));
+      return this.send(
+        r,
+        HTTP.ok,
+        'text/html; charset=utf-8',
+        html(x.view, { local: { request: x.request } }),
+      );
     }
 
-    if (q.method === 'GET' && url.pathname.startsWith('/gh/')) {
+    if (q.method === 'GET' && url.pathname.startsWith(PROXY_PREFIX)) {
       return this.relay(q, r, text);
     }
 
-    this.send(r, 404, text, 'Introuvable.');
+    this.send(r, HTTP.notFound, text, 'Introuvable.');
   }
 
   private async publishRemarks(q: IncomingMessage, r: ServerResponse): Promise<void> {
     // La seule écriture sur GitHub : des commentaires, sur une pull request relue ici, à la version relue.
-    const x = JSON.parse(await body(q, 2e6)) as { request: unknown; remarks: Remark[]; sha?: string };
+    const x = JSON.parse(await body(q, MAX_BODY)) as { request: unknown; remarks: Remark[]; sha?: string };
     const request = parseRequest(x.request);
 
     if (request.kind !== 'distant' || !request.number || !Array.isArray(x.remarks) || !x.remarks.length)
@@ -394,9 +425,9 @@ class LocalServer {
     r: ServerResponse,
     text: 'text/plain; charset=utf-8',
   ): Promise<void> {
-    const p = q.url!.slice(4);
+    const p = q.url!.slice(PROXY_PREFIX.length);
 
-    if (!allowed(p)) return this.send(r, 403, text, '');
+    if (!allowed(p)) return this.send(r, HTTP.forbidden, text, '');
     const stop = new AbortController();
 
     r.on('close', () => stop.abort());
@@ -405,7 +436,7 @@ class LocalServer {
     try {
       a = await this.read(p, stop.signal);
     } catch {
-      if (!r.destroyed) this.send(r, 599, text, '');
+      if (!r.destroyed) this.send(r, HTTP.unreachable, text, '');
 
       return;
     }
@@ -428,7 +459,7 @@ class LocalServer {
     const stop = new AbortController();
 
     r.on('close', () => stop.abort());
-    r.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
+    r.writeHead(HTTP.ok, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
 
     const say = (m: Message) => {
       if (!r.destroyed) r.write(`${JSON.stringify(m)}\n`);
@@ -451,7 +482,7 @@ class LocalServer {
     const { token: t } = JSON.parse(await body(q)) as { token?: unknown };
 
     if (t !== undefined && (typeof t !== 'string' || !TOKEN.test(t)))
-      return this.json(r, { error: 'Jeton invalide.' }, 400);
+      return this.json(r, { error: 'Jeton invalide.' }, HTTP.badRequest);
     this.token.set(t);
 
     return this.json(r, { connected: !!this.token.get(), typed: this.token.typed });
@@ -474,7 +505,8 @@ async function body(q: IncomingMessage, max = 100_000): Promise<string> {
 /** Ne garde que les champs attendus : la demande sert aussi de clé de cache. */
 function parseRequest(x: any): Request {
   const ref = (s: unknown) => {
-    if (typeof s !== 'string' || !s || s.length > 500) throw new UserError('Demande incomplète.');
+    if (typeof s !== 'string' || !s || s.length > MAX_REQUEST_LENGTH)
+      throw new UserError('Demande incomplète.');
 
     return s;
   };

@@ -1,5 +1,33 @@
 import { h } from './dom.ts';
 
+const EPSILON = 1e-6;
+const ZOOM = { least: 0.02, most: 4, step: 1.4 };
+/** Un geste vif, relâché encore en mouvement, lance la carte ; elle ralentit, puis s'arrête. */
+const FLING = { leastMs: 10, freshMs: 60, frameMs: 40, friction: 0.0055, stop: 0.03, start: 0.15 };
+const LEAST_ROOM = 80;
+const EASE_POWER = 3;
+const WHEEL = { most: 120, line: 30, pinch: 0.01, scroll: 0.0022 };
+/** Sous ce déplacement, en pixels, c'est un clic qui tremble. */
+const TREMBLE = { mouse: 4, finger: 8 };
+const TRACE_LENGTH = 6;
+const DOUBLE_TAP = { ms: 320, distance: 30, fly: 280 };
+const KEY = { move: 90, ms: 160 };
+
+/** Hauteurs du panneau, en part de l'écran. */
+const PANEL = {
+  peek: 0.32,
+  mostPeek: 0.45,
+  half: 0.52,
+  close: 0.55,
+  cover: 0.55,
+  top: 10,
+  least: 40,
+  air: 14,
+};
+
+/** Vitesse du panneau : la dernière mesure compte un peu plus que les précédentes. */
+const SPEED = { last: 0.6, before: 0.4, throw: 90 };
+
 // Se déplacer dans une carte comme dans une carte routière : glisser, pincer, molette, double clic, élan, clavier.
 export const STILL = matchMedia('(prefers-reduced-motion:reduce)');
 export type Point = [number, number];
@@ -64,8 +92,8 @@ class CameraView {
     this.el = el;
     this.draw = o.draw;
     this.world = o.world;
-    this.min = o.min ?? 0.02;
-    this.max = o.max ?? 4;
+    this.min = o.min ?? ZOOM.least;
+    this.max = o.max ?? ZOOM.most;
     this.free = o.free ?? (() => true);
     this.pad = o.pad ?? (() => [0, 0, 0, 0]);
     this.onempty = o.onempty;
@@ -101,7 +129,14 @@ class CameraView {
     this.el.classList.remove('drag');
     const [a, b] = [this.trace[0], this.trace.at(-1)];
 
-    if (this.moved && a && b && b[0] - a[0] > 10 && performance.now() - b[0] < 60 && !STILL.matches) {
+    if (
+      this.moved &&
+      a &&
+      b &&
+      b[0] - a[0] > FLING.leastMs &&
+      performance.now() - b[0] < FLING.freshMs &&
+      !STILL.matches
+    ) {
       this.fling(b, a);
     }
   };
@@ -118,20 +153,20 @@ class CameraView {
     let last = performance.now();
 
     const tick = (now: number) => {
-      const dt = Math.min(40, now - last);
+      const dt = Math.min(FLING.frameMs, now - last);
 
       last = now;
-      const f = Math.exp(-dt * 0.0055);
+      const f = Math.exp(-dt * FLING.friction);
 
       this.v.x += vx * dt;
       this.v.y += vy * dt;
       vx *= f;
       vy *= f;
       this.apply();
-      if (Math.hypot(vx, vy) > 0.03) this.anim = requestAnimationFrame(tick);
+      if (Math.hypot(vx, vy) > FLING.stop) this.anim = requestAnimationFrame(tick);
     };
 
-    if (Math.hypot(vx, vy) > 0.15) this.anim = requestAnimationFrame(tick);
+    if (Math.hypot(vx, vy) > FLING.start) this.anim = requestAnimationFrame(tick);
   }
 
   private readonly zoom = (f: number, cx?: number, cy?: number, ms = 220): void => {
@@ -144,7 +179,7 @@ class CameraView {
   private readonly view = (b: Box, top = 1.25): Eye => {
     const [w, hh] = this.size();
     const [t, r, bo, l] = this.pad();
-    const [iw, ih] = [Math.max(80, w - l - r), Math.max(80, hh - t - bo)];
+    const [iw, ih] = [Math.max(LEAST_ROOM, w - l - r), Math.max(LEAST_ROOM, hh - t - bo)];
     const k = Math.min(top, this.max, iw / b[2], ih / b[3]);
 
     return { k, x: l + (iw - b[2] * k) / 2 - b[0] * k, y: t + (ih - b[3] * k) / 2 - b[1] * k };
@@ -163,9 +198,9 @@ class CameraView {
 
     const tick = (now: number) => {
       const p = Math.min(1, (now - t0) / ms);
-      const e = 1 - (1 - p) ** 3;
+      const e = 1 - (1 - p) ** EASE_POWER;
       const k = from.k * (to.k / from.k) ** e;
-      const q = Math.abs(to.k - from.k) < 1e-6 ? e : (1 / from.k - 1 / k) / (1 / from.k - 1 / to.k);
+      const q = Math.abs(to.k - from.k) < EPSILON ? e : (1 / from.k - 1 / k) / (1 / from.k - 1 / to.k);
 
       Object.assign(
         this.v,
@@ -216,9 +251,9 @@ class CameraView {
         e.preventDefault();
         this.moved = true;
         this.glided = true;
-        const d = Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode ? 30 : 1)));
+        const d = Math.max(-WHEEL.most, Math.min(WHEEL.most, e.deltaY * (e.deltaMode ? WHEEL.line : 1)));
 
-        this.set(this.at(Math.exp(-d * (e.ctrlKey ? 0.01 : 0.0022)), ...this.pos(e)));
+        this.set(this.at(Math.exp(-d * (e.ctrlKey ? WHEEL.pinch : WHEEL.scroll)), ...this.pos(e)));
       },
       { passive: false },
     );
@@ -245,7 +280,11 @@ class CameraView {
       const q = this.pos(e);
 
       // Sous quelques pixels, c'est un clic qui tremble : capturer le pointeur empêcherait le clic d'atteindre sa cible.
-      if (!this.moved && Math.hypot(q[0] - p[0], q[1] - p[1]) < (e.pointerType === 'mouse' ? 4 : 8)) return;
+      if (
+        !this.moved &&
+        Math.hypot(q[0] - p[0], q[1] - p[1]) < (e.pointerType === 'mouse' ? TREMBLE.mouse : TREMBLE.finger)
+      )
+        return;
 
       if (!this.moved) {
         this.moved = true;
@@ -259,7 +298,7 @@ class CameraView {
       } else if (this.fingers.size === 1) {
         this.set({ x: this.v.x + q[0] - p[0], y: this.v.y + q[1] - p[1] });
         this.trace.push([performance.now(), ...q]);
-        if (this.trace.length > 6) this.trace.shift();
+        if (this.trace.length > TRACE_LENGTH) this.trace.shift();
       }
 
       this.fingers.set(e.pointerId, q);
@@ -307,11 +346,14 @@ class CameraView {
       }
 
       const now = performance.now();
-      const twice = now - this.tapAt < 320 && Math.hypot(p[0] - this.tapPos[0], p[1] - this.tapPos[1]) < 30;
+
+      const twice =
+        now - this.tapAt < DOUBLE_TAP.ms &&
+        Math.hypot(p[0] - this.tapPos[0], p[1] - this.tapPos[1]) < DOUBLE_TAP.distance;
 
       this.tapAt = twice ? 0 : now;
       this.tapPos = p;
-      if (twice) this.zoom(e.shiftKey ? 0.5 : 2, ...p, 280);
+      if (twice) this.zoom(e.shiftKey ? 0.5 : 2, ...p, DOUBLE_TAP.fly);
     });
   }
 
@@ -320,15 +362,17 @@ class CameraView {
       if (e.ctrlKey || e.metaKey || e.altKey || e.target !== this.el) return;
 
       const s = (
-        { ArrowLeft: [90, 0], ArrowRight: [-90, 0], ArrowUp: [0, 90], ArrowDown: [0, -90] } as Record<
-          string,
-          Point | undefined
-        >
+        {
+          ArrowLeft: [KEY.move, 0],
+          ArrowRight: [-KEY.move, 0],
+          ArrowUp: [0, KEY.move],
+          ArrowDown: [0, -KEY.move],
+        } as Record<string, Point | undefined>
       )[e.key];
 
-      if (s) this.fly({ k: this.v.k, x: this.v.x + s[0], y: this.v.y + s[1] }, 160);
-      else if (e.key === '+' || e.key === '=') this.zoom(1.4);
-      else if (e.key === '-') this.zoom(1 / 1.4);
+      if (s) this.fly({ k: this.v.k, x: this.v.x + s[0], y: this.v.y + s[1] }, KEY.ms);
+      else if (e.key === '+' || e.key === '=') this.zoom(ZOOM.step);
+      else if (e.key === '-') this.zoom(1 / ZOOM.step);
       else return;
       e.preventDefault();
       e.stopPropagation();
@@ -424,7 +468,7 @@ class DrawerPanel {
       settle: this.settle,
       stage: () => this.stage,
       /** Hauteur de carte que le panneau cache. */ cover: () =>
-        PHONE.matches && !this.el.hidden ? Math.min(this.height, this.room() * 0.55) : 0,
+        PHONE.matches && !this.el.hidden ? Math.min(this.height, this.room() * PANEL.cover) : 0,
     };
   }
 
@@ -436,9 +480,9 @@ class DrawerPanel {
     this.el.classList.remove('glisse');
     if (!this.slid) return;
     const hs = this.heights();
-    const aim = this.height + v * 90;
+    const aim = this.height + v * SPEED.throw;
 
-    if (this.onclose && aim < hs.moitié * 0.55) return this.onclose();
+    if (this.onclose && aim < hs.moitié * PANEL.close) return this.onclose();
     const keys: Stage[] = this.onclose ? ['moitié', 'plein'] : ['aperçu', 'moitié', 'plein'];
 
     this.to(keys.sort((a, b) => Math.abs(hs[a] - aim) - Math.abs(hs[b] - aim))[0]);
@@ -471,6 +515,13 @@ class DrawerPanel {
       this.stage !== 'plein' ? 'none' : this.el.scrollTop <= 0 ? 'pan-down' : 'pan-y';
   };
 
+  /** Panneau plein : le geste fait défiler son contenu, sauf sur la poignée. */
+  private scrolls(e: PointerEvent, d: number): boolean {
+    return (
+      this.stage === 'plein' && (this.el.scrollTop > 0 || d > 0) && !(e.target as Element).closest('.poignee')
+    );
+  }
+
   private onGrab(): void {
     this.el.addEventListener('scroll', this.reach, { passive: true });
 
@@ -495,13 +546,9 @@ class DrawerPanel {
       const d = this.grab.y - e.clientY;
 
       if (!this.slid) {
-        if (Math.abs(d) < 8) return;
+        if (Math.abs(d) < TREMBLE.finger) return;
 
-        if (
-          this.stage === 'plein' &&
-          (this.el.scrollTop > 0 || d > 0) &&
-          !(e.target as Element).closest('.poignee')
-        ) {
+        if (this.scrolls(e, d)) {
           this.grab = undefined;
 
           return;
@@ -514,10 +561,13 @@ class DrawerPanel {
 
       const now = performance.now();
 
-      this.grab.v = 0.6 * ((this.grab.last - e.clientY) / Math.max(1, now - this.grab.t)) + 0.4 * this.grab.v;
+      this.grab.v =
+        SPEED.last * ((this.grab.last - e.clientY) / Math.max(1, now - this.grab.t)) +
+        SPEED.before * this.grab.v;
+
       this.grab.last = e.clientY;
       this.grab.t = now;
-      this.put(Math.max(40, Math.min(this.room() - 10, this.grab.h + d)));
+      this.put(Math.max(PANEL.least, Math.min(this.room() - PANEL.top, this.grab.h + d)));
     });
   }
 
@@ -548,9 +598,12 @@ class DrawerPanel {
   private heights(): Record<Stage, number> {
     const r = this.room();
     const top = this.el.querySelector<HTMLElement>('[data-apercu]');
-    const peek = top ? Math.min(r * 0.45, top.offsetTop + top.offsetHeight + 14) : r * 0.32;
 
-    return { aperçu: peek, moitié: Math.max(peek, r * 0.52), plein: r - 10 };
+    const peek = top
+      ? Math.min(r * PANEL.mostPeek, top.offsetTop + top.offsetHeight + PANEL.air)
+      : r * PANEL.peek;
+
+    return { aperçu: peek, moitié: Math.max(peek, r * PANEL.half), plein: r - PANEL.top };
   }
 
   private put(px: number): void {

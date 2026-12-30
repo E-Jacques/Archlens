@@ -16,6 +16,9 @@ import type { Command } from './commands.ts';
 import { matchHttp, type PointSite } from './interfaces.ts';
 import { isLambda, isRef, Resolver, type Target } from './resolver.ts';
 
+const MAX_WRAPPERS = 4;
+const MAX_PARAMS_TEXT = 44;
+
 const BLANKS = /\s+/g;
 const CONSTRUCTOR_NAME = /^(new|default)$/;
 const OUTER_BRACES = /^\{\s*|\s*\}$/g;
@@ -103,7 +106,7 @@ function given(f: Fn): { ret?: string; async?: boolean } {
     later = true;
   }
 
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < MAX_WRAPPERS; i++) {
     const m = LATER.exec(r);
     const q = MANY.exec(r);
 
@@ -465,7 +468,7 @@ class SequenceTracer {
     const call: SeqCall = {
       to,
       name: t.fn.name,
-      text: `${t.fn.name}(${cutAt(t.fn.params.map((q) => EXTRACTOR_PATTERN.exec(q.name)?.[1] ?? (q.name[0] === '{' ? '{…}' : q.name)).join(', '), 44)})`,
+      text: `${t.fn.name}(${cutAt(t.fn.params.map((q) => EXTRACTOR_PATTERN.exec(q.name)?.[1] ?? (q.name[0] === '{' ? '{…}' : q.name)).join(', '), MAX_PARAMS_TEXT)})`,
       sig: signature(t.fn),
       ...given(t.fn),
       code: '',

@@ -7,6 +7,51 @@ import { SIGN, TONE } from './delta.ts';
 import { pname, press, textWidth } from './map.ts';
 import type { Surface } from './state.ts';
 
+/** Tailles des textes d'une séquence. */
+const TEXT = { lane: 15, message: 14, frame: 13, small: 12.5 };
+/** Combien de signes chaque texte garde. */
+const MOST = { lane: 48, message: 52, result: 42, condition: 74, under: 32 };
+const SIGN_WIDTH = 16;
+
+const LANE = {
+  least: 112,
+  most: 430,
+  margins: 30,
+  linkMargins: 66,
+  gap: 22,
+  modulesGap: 58,
+  left: 20,
+  top: 8,
+  textLeft: 12,
+  nameY: 30,
+  nameAboveUnderY: 22,
+  underY: 39,
+};
+
+const WORLD = { right: 34, bottom: 26, frameText: 60, lineEnd: 8 };
+const MODULE = { margin: 14, left: 14, right: 24, letter: 8.2, least: 6 };
+/** Ce qu'un message demande en largeur entre ses deux participants. */
+const MESSAGE_MARGINS = 44;
+/** Hauteur sous un appel : avec un résultat, avec un simple retour, sur place. */
+const AFTER = { result: 24, back: 16, inPlace: 8 };
+const FIRST_MESSAGE = 22;
+const ZOOM = { fit: 1.1, most: 1.1, least: 0.7, leastPhone: 0.55 };
+const FOLLOW = { side: 40, top: 20, bottom: 30, ms: 260 };
+const HEAD_GAP = 12;
+/** La flèche s'arrête au bord de la barre de vie. */
+const BAR = { edge: 7, half: 5, mostShift: 3, shift: 1.5, least: 12 };
+const LABEL = { margin: 18, up: 7, zone: 21 };
+const BACK = { length: 9, half: 5, textUp: 5 };
+const ARROW_LENGTH = 10;
+const LANE_LINK = { right: 32, top: 4, arrowX: 17, arrowY: 11 };
+const FOLD = { least: 24, margins: 14, gap: 12, half: 11, textY: 4.5 };
+/** Un cadre déborde de ses participants, d'autant plus qu'il en contient d'autres. */
+const FRAME = { left: 14, right: 34, nested: 9, tab: 18, tabTop: 6, wordLeft: 9, wordY: 15, textY: 16 };
+/** Un bandeau plus grand que tout ce qu'on peut voir, pour cacher ce qui défile sous les têtes. */
+const COVER = { side: 4000, top: 3000 };
+const HEAD_BAND = 6;
+const HALF = { titleHeight: 44, side: 14, titleTop: 6 };
+
 /** `tout` : les deux versions fondues, en couleurs. `avant` et `après` : une seule, sans couleur. */
 export type Side = 'tout' | 'avant' | 'après';
 const isFrame = (n: StepNode): n is Frame => 'frame' in n;
@@ -119,12 +164,12 @@ function layout(v: SequenceView, side: Side, open: Set<number>) {
 /** Largeur d'un participant : son nom, dans des bornes. */
 function widthOf(l: LaneView, side: Side): number {
   return Math.max(
-    112,
+    LANE.least,
     Math.min(
-      430,
-      width(cut(l.name, 48), 15) +
-        (l.status && side === 'tout' ? 16 : 0) +
-        (l.kind === 'classe' || l.kind === 'fichier' ? 66 : 30),
+      LANE.most,
+      width(cut(l.name, MOST.lane), TEXT.lane) +
+        (l.status && side === 'tout' ? SIGN_WIDTH : 0) +
+        (l.kind === 'classe' || l.kind === 'fichier' ? LANE.linkMargins : LANE.margins),
     ),
   );
 }
@@ -136,13 +181,24 @@ class SequenceLayout {
   private at!: Map<string, number>;
   private readonly msgs: Msg[] = [];
   private readonly frames: Box[] = [];
-  private y = HEAD + 22;
+  private y = HEAD + FIRST_MESSAGE;
   private gaps!: number[];
 
   constructor(v: SequenceView, open: Set<number>) {
     this.open = open;
     this.v = v;
     this.seen = new Set<string>([this.v.from]);
+  }
+
+  /** Bord droit du dessin : le dernier participant, ou la condition la plus longue. */
+  private rightOf(x: number[], wide: number[]): number {
+    const lanes = x.map((at, i) => at + wide[i] / 2);
+
+    const frames = this.frames.map(
+      (f) => x[f.lo] + WORLD.frameText + width(cut(f.parts[0].label, MOST.condition), TEXT.frame),
+    );
+
+    return Math.max(...lanes, ...frames) + WORLD.right;
   }
 
   run(side: Side) {
@@ -172,22 +228,30 @@ class SequenceLayout {
 
     this.gaps = lanes
       .slice(1)
-      .map((l, i) => (wide[i] + wide[i + 1]) / 2 + (l.project !== lanes[i].project ? 58 : 22));
+      .map(
+        (l, i) => (wide[i] + wide[i + 1]) / 2 + (l.project !== lanes[i].project ? LANE.modulesGap : LANE.gap),
+      );
 
     this.stretchGaps();
     const x: number[] = [];
 
-    lanes.forEach((_, i) => x.push(i ? x[i - 1] + this.gaps[i - 1] : wide[0] / 2 + 20));
+    lanes.forEach((_, i) => x.push(i ? x[i - 1] + this.gaps[i - 1] : wide[0] / 2 + LANE.left));
 
     const boxes = groups.map((q) => this.boxOf(q, x, wide));
 
-    const W =
-      Math.max(
-        ...lanes.map((_, i) => x[i] + wide[i] / 2),
-        ...this.frames.map((f) => x[f.lo] + 60 + width(cut(f.parts[0].label, 74), 13)),
-      ) + 34;
+    const W = this.rightOf(x, wide);
 
-    return { lanes, x, wide, msgs: this.msgs, frames: this.frames, boxes, W, H: this.y + 26, empty: !call };
+    return {
+      lanes,
+      x,
+      wide,
+      msgs: this.msgs,
+      frames: this.frames,
+      boxes,
+      W,
+      H: this.y + WORLD.bottom,
+      empty: !call,
+    };
   }
 
   private boxOf(
@@ -196,8 +260,8 @@ class SequenceLayout {
     wide: number[],
   ): { name: string; x: number; w: number } {
     const is = q.lanes.map((l) => this.at.get(l.id)!);
-    const lo = x[is[0]] - wide[is[0]] / 2 - 14;
-    const hi = x[is.at(-1)!] + wide[is.at(-1)!] / 2 + 14;
+    const lo = x[is[0]] - wide[is[0]] / 2 - MODULE.margin;
+    const hi = x[is.at(-1)!] + wide[is.at(-1)!] / 2 + MODULE.margin;
 
     return { name: pname(q.project), x: lo, w: hi - lo };
   }
@@ -213,7 +277,9 @@ class SequenceLayout {
       .map((m) => ({
         lo: Math.min(m.a, m.b),
         hi: Math.max(m.a, m.b),
-        w: Math.max(width(m.label, 14) + (m.s.status ? 16 : 0), width(m.ret, 12.5)) + 44,
+        w:
+          Math.max(width(m.label, TEXT.message) + (m.s.status ? SIGN_WIDTH : 0), width(m.ret, TEXT.small)) +
+          MESSAGE_MARGINS,
       }))
       .filter((s) => s.hi > s.lo)
       .sort((p, q) => p.hi - p.lo - (q.hi - q.lo));
@@ -247,8 +313,8 @@ class SequenceLayout {
       end: 0,
       hidden: kids && !on ? stepsIn(n.body) : 0,
       kids,
-      label: cut((n.async ? 'async ' : '') + n.text, 52),
-      ret: n.ret && n.to !== from ? cut(n.ret, 42) : '',
+      label: cut((n.async ? 'async ' : '') + n.text, MOST.message),
+      ret: n.ret && n.to !== from ? cut(n.ret, MOST.result) : '',
       back: 0,
     };
 
@@ -257,7 +323,7 @@ class SequenceLayout {
     if (kids && on) n.body.forEach((x) => this.walk(x, n.to, depth + 1));
     const away = m.a !== m.b;
 
-    this.y += m.ret ? 24 : away ? 16 : 8;
+    this.y += m.ret ? AFTER.result : away ? AFTER.back : AFTER.inPlace;
     m.end = this.y;
 
     if (away) {
@@ -384,7 +450,7 @@ class Pane {
       light: this.light,
       follow: this.follow,
       zoom: (f: number) => this.cam.zoom(f),
-      fit: () => this.cam.fly(this.cam.view([0, 0, this.p.W, this.p.H], 1.1)),
+      fit: () => this.cam.fly(this.cam.view([0, 0, this.p.W, this.p.H], ZOOM.fit)),
       apply: () => this.cam.apply(),
     };
   }
@@ -406,7 +472,7 @@ class Pane {
     if (!this.el.clientWidth) return;
     const [t, r, , l] = this.pad();
     const room = this.el.clientWidth - l - r;
-    const k = Math.min(1.1, Math.max(PHONE.matches ? 0.55 : 0.7, room / this.p.W));
+    const k = Math.min(ZOOM.most, Math.max(PHONE.matches ? ZOOM.leastPhone : ZOOM.least, room / this.p.W));
 
     this.cam.set({ k, x: l + Math.max(0, (room - this.p.W * k) / 2), y: t });
   };
@@ -420,12 +486,14 @@ class Pane {
     const [t, ri, b, l] = this.pad();
     const top = t + HEAD * this.cam.v.k;
     const [cx, cy] = [(r.left + r.right) / 2 - z.left, (r.top + r.bottom) / 2 - z.top];
-    const dx = cx < l + 40 || cx > z.width - ri - 40 ? (z.width - ri + l) / 2 - cx : 0;
+    const dx = cx < l + FOLLOW.side || cx > z.width - ri - FOLLOW.side ? (z.width - ri + l) / 2 - cx : 0;
 
     const dy =
-      key[0] !== 'l' && (cy < top + 20 || cy > z.height - b - 30) ? (z.height - b + top) / 2 - cy : 0;
+      key[0] !== 'l' && (cy < top + FOLLOW.top || cy > z.height - b - FOLLOW.bottom)
+        ? (z.height - b + top) / 2 - cy
+        : 0;
 
-    if (dx || dy) this.cam.fly({ k: this.cam.v.k, x: this.cam.v.x + dx, y: this.cam.v.y + dy }, 260);
+    if (dx || dy) this.cam.fly({ k: this.cam.v.k, x: this.cam.v.x + dx, y: this.cam.v.y + dy }, FOLLOW.ms);
   };
 
   private readonly light = (key?: string): Element | undefined => {
@@ -442,7 +510,11 @@ class Pane {
     this.cam = camera(this.el, {
       draw: ({ x, y, k }) => {
         this.world.setAttribute('transform', `translate(${x} ${y}) scale(${k})`);
-        this.head?.setAttribute('transform', `translate(0 ${Math.max(0, (this.pad()[0] - 12 - y) / k)})`);
+
+        this.head?.setAttribute(
+          'transform',
+          `translate(0 ${Math.max(0, (this.pad()[0] - HEAD_GAP - y) / k)})`,
+        );
       },
       world: () => this.p && [0, 0, this.p.W, this.p.H],
       min: 0.12,
@@ -497,18 +569,23 @@ class Pane {
 
   /** Le retour d'un appel, sous sa flèche. */
   private backShape(m: Msg, from: number, dir: number, len: number): SVGGElement {
-    const to = this.p.x[m.b] - 7 * dir;
+    const to = this.p.x[m.b] - BAR.edge * dir;
 
     return svg(
       'g.retour',
       {},
       svg('title', {}, m.s.ret ? `Rend ${m.s.ret}` : 'Retour, sans valeur'),
       svg('path.trait', { d: `M${to} ${m.back}H${from + 1 * dir}` }),
-      svg('path.fuite', { d: `M${from + 9 * dir} ${m.back - 5}L${from} ${m.back}l${9 * dir} 5` }),
+      svg('path.fuite', {
+        d: `M${from + BACK.length * dir} ${m.back - BACK.half}L${from} ${m.back}l${BACK.length * dir} 5`,
+      }),
       m.ret
         ? svg(
             'text.rend',
-            { x: from + dir * Math.min(len / 2, width(m.ret, 12.5) / 2 + 18), y: m.back - 5 },
+            {
+              x: from + dir * Math.min(len / 2, width(m.ret, TEXT.small) / 2 + LABEL.margin),
+              y: m.back - BACK.textUp,
+            },
             m.ret,
           )
         : null,
@@ -525,8 +602,8 @@ class Pane {
         ...press(() => this.o.onlink(l)),
       },
       svg('title', {}, l.kind === 'classe' ? 'Voir dans le diagramme de classes' : 'Voir le module'),
-      svg('rect', { x: right - 32, y: top + 4, width: 28, height: 28, rx: 6 }),
-      svg('path', { d: `M${right - 17} ${top + 11}h6v6m0 -6l-8 8m2 5h-7v-9h3` }),
+      svg('rect', { x: right - LANE_LINK.right, y: top + LANE_LINK.top, width: 28, height: 28, rx: 6 }),
+      svg('path', { d: `M${right - LANE_LINK.arrowX} ${top + LANE_LINK.arrowY}h6v6m0 -6l-8 8m2 5h-7v-9h3` }),
     );
   }
 
@@ -535,10 +612,10 @@ class Pane {
       svg(
         `rect.barre${this.tone(m.s.status === 'modifié' || !m.s.status ? (m.s.inside ? 'modifié' : undefined) : m.s.status)}`,
         {
-          x: this.p.x[m.b] - 5 + Math.min(3, m.depth) * 1.5,
+          x: this.p.x[m.b] - BAR.half + Math.min(BAR.mostShift, m.depth) * BAR.shift,
           y: m.y,
           width: 10,
-          height: Math.max(12, m.end - m.y),
+          height: Math.max(BAR.least, m.end - m.y),
           rx: 3,
         },
       ),
@@ -549,13 +626,17 @@ class Pane {
 
   private messageShape(m: Msg): Element {
     const dir = m.b >= m.a ? 1 : -1;
-    const [from, to] = [this.p.x[m.a] + 7 * dir, this.p.x[m.b] - 7 * dir];
+    const [from, to] = [this.p.x[m.a] + BAR.edge * dir, this.p.x[m.b] - BAR.edge * dir];
     const len = Math.abs(to - from);
 
     const mid =
       from +
       dir *
-        Math.min(len / 2, Math.max(width(this.sign(m.s.status) + m.label, 14), width(m.ret, 12.5)) / 2 + 18);
+        Math.min(
+          len / 2,
+          Math.max(width(this.sign(m.s.status) + m.label, TEXT.message), width(m.ret, TEXT.small)) / 2 +
+            LABEL.margin,
+        );
 
     const text = m.s.was && this.side === 'tout' ? `${m.s.sig}\nAvant : ${m.s.was.sig}` : m.s.sig;
 
@@ -567,10 +648,15 @@ class Pane {
         ...this.hover(`s${m.s.id}`),
       },
       svg('title', {}, text),
-      svg('rect.zone', { x: Math.min(from, to), y: m.y - 21, width: Math.abs(to - from), height: 28 }),
-      svg('path.trait', { d: `M${from} ${m.y}H${to - 7 * dir}` }),
-      svg('path.pointe', { d: `M${to} ${m.y}l${-10 * dir} -5.5v11z` }),
-      svg('text.nom', { x: mid, y: m.y - 7 }, this.sign(m.s.status) + m.label),
+      svg('rect.zone', {
+        x: Math.min(from, to),
+        y: m.y - LABEL.zone,
+        width: Math.abs(to - from),
+        height: 28,
+      }),
+      svg('path.trait', { d: `M${from} ${m.y}H${to - BAR.edge * dir}` }),
+      svg('path.pointe', { d: `M${to} ${m.y}l${-ARROW_LENGTH * dir} -5.5v11z` }),
+      svg('text.nom', { x: mid, y: m.y - LABEL.up }, this.sign(m.s.status) + m.label),
       m.back ? this.backShape(m, from, dir, len) : null,
     );
 
@@ -580,8 +666,8 @@ class Pane {
   private foldShape(m: Msg): Element {
     const dir = m.b >= m.a ? 1 : -1;
     const text = m.hidden ? `+ ${m.hidden}` : '−';
-    const w = Math.max(24, width(text, 13) + 14);
-    const cx = this.p.x[m.b] + (12 + w / 2) * dir;
+    const w = Math.max(FOLD.least, width(text, TEXT.frame) + FOLD.margins);
+    const cx = this.p.x[m.b] + (FOLD.gap + w / 2) * dir;
 
     return svg(
       `g.pli.pick${m.hidden ? '.plein' : ''}`,
@@ -590,8 +676,8 @@ class Pane {
         ...press(() => this.refold(m.s.id)),
       },
       svg('title', {}, m.hidden ? `Montrer ${m.hidden} appel${m.hidden > 1 ? 's' : ''}` : 'Replier'),
-      svg('rect', { x: cx - w / 2, y: m.y - 11, width: w, height: 22, rx: 11 }),
-      svg('text', { x: cx, y: m.y + 4.5 }, text),
+      svg('rect', { x: cx - w / 2, y: m.y - FOLD.half, width: w, height: 22, rx: 11 }),
+      svg('text', { x: cx, y: m.y + FOLD.textY }, text),
     );
   }
 
@@ -599,7 +685,7 @@ class Pane {
     this.p = layout(this.v, this.side, openOf(this.v));
     this.keys = new Map();
 
-    const bottom = this.p.H - 8;
+    const bottom = this.p.H - WORLD.lineEnd;
 
     const boxes = this.p.boxes.map((b) =>
       svg('rect.module', { x: b.x, y: 0, width: b.w, height: bottom, rx: 12 }),
@@ -607,7 +693,7 @@ class Pane {
 
     const lines = this.p.lanes.map((l, i) =>
       this.hold(
-        svg(`path.vie${this.tone(l.status)}`, { d: `M${this.p.x[i]} ${HEAD - 8}V${bottom}` }),
+        svg(`path.vie${this.tone(l.status)}`, { d: `M${this.p.x[i]} ${HEAD - LANE.top}V${bottom}` }),
         `l${l.id}`,
       ),
     );
@@ -644,8 +730,10 @@ class Pane {
     const w = this.p.wide[i];
     const lx = this.p.x[i] - w / 2;
     const real = l.kind === 'classe' || l.kind === 'fichier';
-    const top = HEAD - LANE_H - 8;
+    const top = HEAD - LANE_H - LANE.top;
     const under = underOf(l);
+    const x = real ? lx + LANE.textLeft : this.p.x[i];
+    const anchor = real ? 'start' : 'middle';
 
     const body = [
       svg('title', {}, l.file ?? l.name),
@@ -653,19 +741,11 @@ class Pane {
       svg('rect.teinte', { x: lx, y: top, width: w, height: LANE_H, rx: 8 }),
       svg(
         'text.nom',
-        {
-          x: real ? lx + 12 : this.p.x[i],
-          y: top + (under ? 22 : 30),
-          'text-anchor': real ? 'start' : 'middle',
-        },
-        this.sign(l.status) + cut(l.name, 48),
+        { x, y: top + (under ? LANE.nameAboveUnderY : LANE.nameY), 'text-anchor': anchor },
+        this.sign(l.status) + cut(l.name, MOST.lane),
       ),
       under
-        ? svg(
-            'text.sous',
-            { x: real ? lx + 12 : this.p.x[i], y: top + 39, 'text-anchor': real ? 'start' : 'middle' },
-            cut(under, 32),
-          )
+        ? svg('text.sous', { x, y: top + LANE.underY, 'text-anchor': anchor }, cut(under, MOST.under))
         : null,
     ];
 
@@ -686,13 +766,15 @@ class Pane {
 
   private frameShape(f: Box): Element {
     const word = f.kind;
-    const w = width(word, 12.5) + 18;
+    const w = width(word, TEXT.small) + FRAME.tab;
     // L'onglet tient à gauche de la barre ; un cadre en déborde assez pour entourer ceux qu'il contient.
-    const lo = this.p.x[f.lo] - 14 - w - f.in * 9;
+    const lo = this.p.x[f.lo] - FRAME.left - w - f.in * FRAME.nested;
 
     const hi = Math.max(
-      this.p.x[f.hi] + 34 + f.in * 9,
-      this.p.x[f.lo] + 34 + Math.max(...f.parts.map((q) => width(cut(q.label, 74), 13))),
+      this.p.x[f.hi] + FRAME.right + f.in * FRAME.nested,
+      this.p.x[f.lo] +
+        FRAME.right +
+        Math.max(...f.parts.map((q) => width(cut(q.label, MOST.condition), TEXT.frame))),
     );
 
     return this.hold(
@@ -706,13 +788,13 @@ class Pane {
             {},
             i
               ? svg('path.sep', { d: `M${lo} ${q.y}H${hi}` })
-              : svg('path.onglet', { d: `M${lo} ${f.y + 6}q0 -6 6 -6h${w}v14l-7 8H${lo}z` }),
-            i ? null : svg('text.mot', { x: lo + 9, y: f.y + 15 }, word),
+              : svg('path.onglet', { d: `M${lo} ${f.y + FRAME.tabTop}q0 -6 6 -6h${w}v14l-7 8H${lo}z` }),
+            i ? null : svg('text.mot', { x: lo + FRAME.wordLeft, y: f.y + FRAME.wordY }, word),
             svg(
               'text',
-              { x: this.p.x[f.lo] + 14, y: q.y + 16 },
+              { x: this.p.x[f.lo] + FRAME.left, y: q.y + FRAME.textY },
               svg('title', {}, q.was ? `${q.label}\nAvant : ${q.was}` : q.label),
-              this.sign(q.status) + cut(q.label, 74),
+              this.sign(q.status) + cut(q.label, MOST.condition),
             ),
           ),
         ),
@@ -725,14 +807,21 @@ class Pane {
     this.head = svg(
       'g.tetes',
       {},
-      svg('rect.cache-haut', { x: -4000, y: -3000, width: this.p.W + 8000, height: 3000 + HEAD - 6 }),
+      svg('rect.cache-haut', {
+        x: -COVER.side,
+        y: -COVER.top,
+        width: this.p.W + 2 * COVER.side,
+        height: COVER.top + HEAD - HEAD_BAND,
+      }),
       this.p.boxes.map((b) => [
-        svg('path.module', { d: `M${b.x} ${HEAD - 6}V12q0 -12 12 -12h${b.w - 24}q12 0 12 12V${HEAD - 6}z` }),
+        svg('path.module', {
+          d: `M${b.x} ${HEAD - HEAD_BAND}V12q0 -12 12 -12h${b.w - MODULE.right}q12 0 12 12V${HEAD - HEAD_BAND}z`,
+        }),
         svg(
           'text.titre-module',
-          { x: b.x + 14, y: 22 },
+          { x: b.x + MODULE.left, y: 22 },
           svg('title', {}, b.name),
-          cut(b.name, Math.max(6, Math.floor((b.w - 24) / 8.2))),
+          cut(b.name, Math.max(MODULE.least, Math.floor((b.w - MODULE.right) / MODULE.letter))),
         ),
       ]),
       heads,
@@ -828,12 +917,12 @@ class SequenceBoard {
       const [t, r, , l] = this.o.pad();
       const under = !PHONE.matches || i === 0;
 
-      return [(under ? t : 0) + 44, PHONE.matches || i === 1 ? r : 14, this.low(), l];
+      return [(under ? t : 0) + HALF.titleHeight, PHONE.matches || i === 1 ? r : HALF.side, this.low(), l];
     });
 
     const title = h('div.cote', this.o.names[i]);
 
-    title.style.top = `${!PHONE.matches || i === 0 ? this.o.pad()[0] : 6}px`;
+    title.style.top = `${!PHONE.matches || i === 0 ? this.o.pad()[0] : HALF.titleTop}px`;
     p.el.append(title);
     this.panes.push(p);
     this.el.append(p.el);

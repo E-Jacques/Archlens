@@ -7,6 +7,9 @@ import { points, R, V, type FindingRow } from './data.ts';
 import { initMermaid } from './diagram.ts';
 import { LARGE } from './map.ts';
 
+/** Sous cette largeur, la fiche se pose sur l'écran au lieu de se ranger à côté. */
+const STACKED_BELOW = 1000;
+
 /** Une surface dessinée (carte ou diagramme UML) et ce qu'on peut lui demander. */
 export type Surface = (HTMLElement | SVGSVGElement) & {
   zoom(f: number): void;
@@ -126,7 +129,7 @@ export function replaceAddress(id: string, focus: string): void {
 }
 
 /** La liste et le détail sont l'un sous l'autre, sans que ce soit un téléphone. */
-export const stacked = (): boolean => innerWidth < 1000 && !PHONE.matches;
+export const stacked = (): boolean => innerWidth < STACKED_BELOW && !PHONE.matches;
 
 export function go(id: string, focus?: string, spot?: string): void {
   closeSheet(false);

@@ -10,6 +10,9 @@ import { pname } from './map.ts';
 import { Chip, Chooser, Link, Page, Segmented, Where } from './parts.tsx';
 import { replaceAddress, closeSheet, go, repaint, ui, stacked } from './state.ts';
 
+const MOST_UNFILTERED = 12;
+const MOST_SITES = 12;
+
 const PAYLOAD_KEY = /^(requête|réponse)\./;
 
 const names = (xs: string[], none: string) => (xs.length ? xs.map(pname).join(', ') : none);
@@ -173,7 +176,7 @@ function ExchangeFilter({
   text: string;
   setText: (value: string) => void;
 }) {
-  return all.length > 12 ? (
+  return all.length > MOST_UNFILTERED ? (
     <div class="filtre">
       <input
         type="search"
@@ -372,7 +375,7 @@ function Sites({ x }: { x: Exchange }) {
     <div>
       <h3>Dans le code</h3>
       <div class="sites">
-        {x.sites.slice(0, 12).map((s, i) => (
+        {x.sites.slice(0, MOST_SITES).map((s, i) => (
           <div key={i}>
             <b>{pname(s.project)}</b>
             <span class="soft">{` ${lastOf(s.handler ?? '')}`}</span>

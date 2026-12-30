@@ -60,6 +60,9 @@ import {
 import { describe, outer, system, ties, type Tie } from './ties.ts';
 import { classOf, umlClasses, VERBED } from './uml.ts';
 
+const MOST = { patterns: 6, labels: 3, modulePatterns: 8 };
+const HEXADECIMAL = 16;
+
 type Point = (typeof points)[number];
 const verb = VERB;
 const verbed = VERBED;
@@ -184,7 +187,7 @@ const PointRow = ({ p }: { p: Point }) => (
 const Alerts = ({ of }: { of: Point[] }) =>
   of.length ? (
     <Part title="À examiner">
-      {of.slice(0, 6).map((p) => (
+      {of.slice(0, MOST.patterns).map((p) => (
         <PointRow key={p.i} p={p} />
       ))}
     </Part>
@@ -250,7 +253,9 @@ function OnGitHub({ path }: { path: string }) {
     globalThis.crypto?.subtle
       ?.digest('SHA-256', new TextEncoder().encode(path))
       .then((d) =>
-        setAt(`#diff-${[...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, '0')).join('')}`),
+        setAt(
+          `#diff-${[...new Uint8Array(d)].map((x) => x.toString(HEXADECIMAL).padStart(2, '0')).join('')}`,
+        ),
       )
       .catch(() => {});
   }, [path]);
@@ -267,7 +272,7 @@ const LinkRow = ({ l, out }: { l: DeltaLink; out?: boolean }) => (
   <button class={`lien ${TONES[l.status]}`} onClick={() => showLink(l)}>
     <Sign of={l.status} />
     <b>{mname(l[out ? 'to' : 'from'])}</b>
-    <span class="soft">{l.labels.slice(0, 3).join(', ')}</span>
+    <span class="soft">{l.labels.slice(0, MOST.labels).join(', ')}</span>
     {l.broken ? (
       <span class="mal alerte">
         <Ico name="haute" size={18} />
@@ -684,7 +689,7 @@ function ProjectPatterns({ pats }: { pats: PatternRow[] }) {
   return pats.length ? (
     <Part title="Patterns reconnus">
       <div class="puces">
-        {pats.slice(0, 8).map((x) => (
+        {pats.slice(0, MOST.modulePatterns).map((x) => (
           <button key={x.key} class="puce" onClick={() => go('patterns', x.key)}>
             {x.pattern}
           </button>

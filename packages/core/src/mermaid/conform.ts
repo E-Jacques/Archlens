@@ -1,6 +1,8 @@
 import type { Loc, Snapshot, EdgeKind, TypeDecl } from '../model.ts';
 import type { Diagram } from './parse.ts';
 
+const MAX_PLACES = 3;
+
 const NON_ALPHANUMERIC = /[^a-z0-9]/g;
 const MARKUP_TAG = /<[^>]*>/g;
 const MESSAGE_PREFIX = /^message /;
@@ -179,7 +181,7 @@ class ModuleCheck {
         kind: 'imprévu',
         title: `Lien non prévu : ${this.label.get(nm(a)!)} → ${this.label.get(nm(b)!)}`,
         detail: `Présent dans le code (${v.how}), absent du diagramme.`,
-        locs: v.locs.slice(0, 3),
+        locs: v.locs.slice(0, MAX_PLACES),
       });
     }
   }

@@ -3,6 +3,8 @@ import type { Resolver, Target } from '../../analysis/resolver.ts';
 import type { Field, TypeDecl } from '../../model.ts';
 import type { Ctx, Member, StateAdapter } from '../ports.ts';
 
+const MAX_HOOK_DEPTH = 5;
+
 const HOOK_NAME = /^use[A-Z]/;
 const REACT_HOOK = /^use(State|Effect|Ref|Memo|Callback)$/;
 const STATE_HOOK = /^use(State|Reducer|OptimisticState|Optimistic|LocalStorage|ActionState|Form|Transition)$/;
@@ -25,7 +27,7 @@ const noted = (f: Field, n: string) => f.annotations.some((a) => a.name === n);
 function nature(name: string, at: Target, rs: Resolver, depth = 0): 'chargement' | 'envoi' | undefined {
   if (SENDS.test(name)) return 'envoi';
   if (LOADS.test(name)) return 'chargement';
-  const t = depth < 5 ? rs.call({ name, args: [] }, at) : undefined;
+  const t = depth < MAX_HOOK_DEPTH ? rs.call({ name, args: [] }, at) : undefined;
 
   if (!t) return undefined;
 

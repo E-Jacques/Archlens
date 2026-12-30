@@ -2,6 +2,10 @@ import * as P from '../posix.ts';
 import type { FileFacts, Fn, Project, Str, TypeDecl, TypeEdge, Import } from '../model.ts';
 import type { DeclaredRef, TsPaths, Workspace } from './projects.ts';
 
+/** Au-delà, une chaîne de renvois tourne sans doute en rond. */
+const MAX_REEXPORT_DEPTH = 8;
+const MAX_CONSTANT_DEPTH = 7;
+
 const IDENTIFIERS = /[A-Za-z_$][\w$]*/g;
 const TYPE_PREFIX = /^[&\s]*('\w+\s+)?(mut\s+)?(dyn\s+|impl\s+)?/;
 const GENERIC_OR_BOUND = /[<([|&\s{][\s\S]*$/;
@@ -448,7 +452,7 @@ export class Index {
       let r: Resolved | undefined;
 
       if ('lit' in part) r = this.#placeholders(part.lit, file.project, depth);
-      else if (depth < 8) {
+      else if (depth < MAX_REEXPORT_DEPTH) {
         const last = part.ref.replace(CALL_PARENTHESES, '').split(MEMBER_SEPARATOR).pop()!;
         const found = this.#ref(part.ref, file, fn, type);
 
@@ -488,7 +492,7 @@ export class Index {
       hints.push(key);
       const v = cfg[key] ?? d;
 
-      if (v === undefined || depth > 7) {
+      if (v === undefined || depth > MAX_CONSTANT_DEPTH) {
         complete = false;
 
         return `{${key}}`;

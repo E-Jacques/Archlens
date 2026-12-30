@@ -4,6 +4,9 @@ import { typesOf } from './classes.ts';
 import { projects, R, V, type Project } from './data.ts';
 import { code, flows, marks, systems } from './map.ts';
 
+const MOST_EXAMPLES = 3;
+const MOST_ANCESTORS = 20;
+
 export interface Tie {
   from: string;
   to: string;
@@ -82,7 +85,7 @@ const top = (id: string) => {
   const ts = [...typesOf(id)]
     .filter((t) => t.fanIn)
     .sort((a, b) => b.fanIn - a.fanIn)
-    .slice(0, 3)
+    .slice(0, MOST_EXAMPLES)
     .map((t) => t.name);
 
   return ts.length ? `Les plus utilisées : ${ts.join(', ')}.` : '';
@@ -110,7 +113,7 @@ export function system(id: string): System | undefined {
   if (!p) return undefined;
 
   const inside = (q: Project) => {
-    for (let x: Project | undefined = q, i = 0; x && i < 20; x = projects.get(x.parent!), i++)
+    for (let x: Project | undefined = q, i = 0; x && i < MOST_ANCESTORS; x = projects.get(x.parent!), i++)
       if (x.id === id) return true;
 
     return false;

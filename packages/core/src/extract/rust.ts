@@ -22,6 +22,10 @@ import {
   type N,
 } from './common.ts';
 
+const MAX_CALLEE = 80;
+/** `async` se lit au début de la fonction. */
+const SIGNATURE_START = 200;
+
 const RAW_STRING_QUOTES = /^b?r#*"|"#*$/g;
 const STRING_QUOTES = /^[bc]?"|"$/g;
 const STRING_LITERAL_NODE = /string_literal$/;
@@ -249,7 +253,7 @@ function visitCall(n: N, fn: Fn): void {
 
   if (callee.type === 'generic_function') callee = fld(callee, 'function')!;
   const args = kids(fld(n, 'arguments'));
-  let name = compact(callee, 80);
+  let name = compact(callee, MAX_CALLEE);
   let recv: string | undefined;
 
   if (callee.type === 'field_expression')
@@ -330,7 +334,7 @@ function func(n: N, kind: Fn['kind'], annos: Annotation[]): Fn {
   const ret = fld(n, 'return_type');
 
   fn.ret = ret ? compact(ret) : undefined;
-  if (ASYNC_FUNCTION.test(n.text.slice(0, 200))) fn.isAsync = true;
+  if (ASYNC_FUNCTION.test(n.text.slice(0, SIGNATURE_START))) fn.isAsync = true;
   fn.annotations = annos;
   fn.visibility = visOf(n);
   fn.isStatic = kind === 'method' && !hasSelf;

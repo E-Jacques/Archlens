@@ -7,6 +7,15 @@ import { V, type FindingRow } from './data.ts';
 import { Link, Tag } from './parts.tsx';
 import { go, persist, repaint, saved, type Draft, type Option } from './state.ts';
 
+const MOST_NOTE = 5;
+const NOTES = [1, 2, 3, 4, MOST_NOTE];
+/** Écart sous lequel deux options sont à égalité, une fois l'arrondi fait. */
+const TIE = 0.005;
+const EPSILON = 1e-9;
+const ISO_DAY_LENGTH = 10;
+/** Une tour du podium : son plan au sol, sa hauteur par point. */
+const TOWER = { left: 20, middle: 80, right: 140, depth: 35, floor: 170, least: 14, perPoint: 26 };
+
 const CRITERIA: [string, number][] = [
   ['Rien ne casse à la fusion', 5],
   ['Peu de travail à faire', 3],
@@ -59,7 +68,7 @@ function conclude(d: Draft): { win: number; say: string } {
     total - d.options.reduce((a, o) => a + d.criteria.filter((c) => o.scores[c.name]).length, 0);
 
   const top = Math.max(...sc);
-  const best = sc.filter((x) => Math.abs(x - top) < 0.005).length === 1 ? sc.indexOf(top) : -1;
+  const best = sc.filter((x) => Math.abs(x - top) < TIE).length === 1 ? sc.indexOf(top) : -1;
 
   if (!total) return { win: -1, say: 'Ajoutez un critère pour comparer.' };
   if (missing)
@@ -80,7 +89,7 @@ function conclude(d: Draft): { win: number; say: string } {
         w[i] = v;
         const s = d.options.map((o) => score(d, o, w));
 
-        return s.some((x, j) => j !== best && x > s[best] + 1e-9);
+        return s.some((x, j) => j !== best && x > s[best] + EPSILON);
       }),
     )
     .map((c) => c.name);
@@ -95,7 +104,7 @@ function markdown(d: Draft, say: string): string {
   return [
     `# ${d.q === FREE ? d.title || 'Décision' : d.q}`,
     '',
-    `- Date : ${new Date().toISOString().slice(0, 10)}`,
+    `- Date : ${new Date().toISOString().slice(0, ISO_DAY_LENGTH)}`,
     '- Statut : proposé',
     '',
     '## Contexte',
@@ -128,15 +137,39 @@ function markdown(d: Draft, say: string): string {
 }
 
 function Block({ v }: { v: number }) {
-  const H = 14 + v * 26;
-  const y = 170 - H;
+  const H = TOWER.least + v * TOWER.perPoint;
+  const y = TOWER.floor - H;
   const p = (...xs: [number, number][]) => xs.map((q) => q.join()).join(' ');
 
   return (
     <svg width={160} height={215} viewBox="0 0 160 215" aria-hidden="true">
-      <polygon class="l" points={p([20, y], [80, y + 35], [80, y + 35 + H], [20, y + H])} />
-      <polygon class="r" points={p([140, y], [80, y + 35], [80, y + 35 + H], [140, y + H])} />
-      <polygon class="t" points={p([80, y - 35], [140, y], [80, y + 35], [20, y])} />
+      <polygon
+        class="l"
+        points={p(
+          [TOWER.left, y],
+          [TOWER.middle, y + TOWER.depth],
+          [TOWER.middle, y + TOWER.depth + H],
+          [TOWER.left, y + H],
+        )}
+      />
+      <polygon
+        class="r"
+        points={p(
+          [TOWER.right, y],
+          [TOWER.middle, y + TOWER.depth],
+          [TOWER.middle, y + TOWER.depth + H],
+          [TOWER.right, y + H],
+        )}
+      />
+      <polygon
+        class="t"
+        points={p(
+          [TOWER.middle, y - TOWER.depth],
+          [TOWER.right, y],
+          [TOWER.middle, y + TOWER.depth],
+          [TOWER.left, y],
+        )}
+      />
     </svg>
   );
 }
@@ -334,7 +367,7 @@ function Criteria({ d, change, name, setName, add }: CriteriaProps) {
       {d.criteria.map((c, ci) => {
         const heavy = (v: number) =>
           change(() => {
-            c.weight = Math.min(5, Math.max(0, v));
+            c.weight = Math.min(MOST_NOTE, Math.max(0, v));
           });
 
         return <CriterionRow key={c.name} c={c} heavy={heavy} d={d} change={change} ci={ci} />;
@@ -403,7 +436,7 @@ function ScoreRow({ o, c, v, change }: ScoreRowProps) {
       <span class="soft">{o.name}</span>
       <div class="entre">
         <div class="crans" role="group" aria-label={`${o.name}, ${c.name}`}>
-          {[1, 2, 3, 4, 5].map((k) => (
+          {NOTES.map((k) => (
             <button
               key={k}
               class={`cran${k <= v ? ' plein' : ''}`}
