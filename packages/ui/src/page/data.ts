@@ -22,6 +22,7 @@ export type Status = Touch['status'];
 export type TypeEdge = View['typeEdges'][number];
 export type SequenceRow = View['sequences'][number];
 export type ScreenRow = View['screens'][number];
+export type ComponentRow = View['components'][number];
 export type SourceLocation = { file: string; line: number };
 
 export const SEVERITIES = ['critique', 'haute', 'moyenne', 'faible', 'info'];
@@ -38,6 +39,8 @@ export const ROLE: Record<string, string> = {
 export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 export const byId = <T extends { id: string }>(items: readonly T[]): Map<string, T> =>
   new Map(items.map((item) => [item.id, item]));
+/** Les composants des applications front. */
+export const COMPONENTS = VIEW.components;
 export const projects = byId(VIEW.projects);
 export const packages = byId(VIEW.packages);
 export const types = byId(VIEW.types);

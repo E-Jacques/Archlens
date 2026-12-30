@@ -4,7 +4,6 @@ import { DELTA, type DeltaLink, type Touch } from './data.ts';
 import {
   type DrawnLink,
   alarmed,
-  kindLabel,
   linkText,
   SIGN,
   touches,
@@ -76,15 +75,16 @@ const CARD = {
   margins: 30,
   alarm: 20,
   nameY: 27,
-  head: 70,
-  kindY: 46,
-  kindSize: 13.5,
-  linesY: 72,
+  head: 52,
+  noteSize: 13.5,
+  linesY: 54,
   lineSize: 14,
   signSize: 14.5,
   signWidth: 15,
 };
 
+/** Titre d'une colonne. En dessous de `leastZoom`, il toucherait le nom du module. */
+const COLUMN = { size: 15.5, least: 10, titleY: 77, lineGap: 7, leastZoom: 0.38 };
 const STRIPE = { width: 7, least: 4 };
 const RING = { gap: 3, radius: 10 };
 /** Les liens entre classes partent de la ligne du nom, et s'écartent au moins d'autant. */
@@ -285,7 +285,29 @@ class DeltaPainter {
         this.boxTitle({ boxY, box, status, boxX, color, boxWidth });
       }
 
+      if (this.scale >= COLUMN.leastZoom) this.columnTitles(box);
       for (const card of box.cards) this.drawCard(box, card);
+    }
+  }
+
+  /** Le titre de chaque colonne : la nature de ses éléments, et combien il y en a. */
+  private columnTitles(box: DeltaBox): void {
+    for (const column of box.columns) {
+      const [left, baseline] = this.toScreen(box.x + column.x, box.y + COLUMN.titleY);
+      const width = column.width * this.scale;
+
+      this.text(
+        column.title,
+        left,
+        baseline,
+        Math.max(COLUMN.least, COLUMN.size * this.scale),
+        WEIGHT.bold,
+        this.colors.ink,
+        width,
+      );
+
+      this.pen.fillStyle = this.colors.soft;
+      this.pen.fillRect(left, baseline + COLUMN.lineGap * this.scale, width, 1);
     }
   }
 
@@ -389,16 +411,6 @@ class DeltaPainter {
     );
 
     if (fine) {
-      this.text(
-        kindLabel(touch) + (touch.from ? ', déplacé' : ''),
-        left,
-        cardY + CARD.kindY * this.scale,
-        CARD.kindSize * this.scale,
-        WEIGHT.regular,
-        this.colors.soft,
-        room,
-      );
-
       this.drawCardLines(card, left, cardY, cardWidth);
     }
   }
@@ -413,7 +425,7 @@ class DeltaPainter {
         `et ${card.more} de plus`,
         left,
         cardY + (CARD.linesY + card.lines.length * ROW.height) * this.scale,
-        CARD.kindSize * this.scale,
+        CARD.noteSize * this.scale,
         WEIGHT.regular,
         this.colors.soft,
       );

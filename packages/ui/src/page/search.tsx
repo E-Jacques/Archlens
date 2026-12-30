@@ -3,7 +3,7 @@ import { copy } from '../lib/actions.ts';
 import { Icon } from '../lib/icons.tsx';
 import { capital, plain } from '../lib/text.ts';
 import { KIND } from './classes.ts';
-import { points, REVIEW, VIEW } from './data.ts';
+import { COMPONENTS, points, REVIEW, VIEW } from './data.ts';
 import { exchanges, KINDS } from './exchanges-model.ts';
 import { code, projectName, systemOf, systems } from './map.ts';
 import { Modal } from './parts.tsx';
@@ -13,7 +13,7 @@ import { TABS } from './tabs.ts';
 
 const MOST_RESULTS = 40;
 /** Sans recherche : les écrans, et les constats s'il y en a. */
-const SCREENS_SHOWN = { withFindings: 7, plain: 6 };
+const SCREENS_SHOWN = { withFindings: TABS.length + 1, plain: TABS.length };
 /** Rang d'un résultat selon ce qui correspond : le nom entier, son début, un mot, le reste. */
 const RANK = { inside: 3, elsewhere: 4 };
 
@@ -119,6 +119,15 @@ const caseEntries = (): Entry[] => [
   })),
 ];
 
+/** Les composants d'une application front. */
+const componentEntries = (): Entry[] =>
+  COMPONENTS.map((component) => ({
+    kind: 'Composant',
+    label: component.name,
+    subtitle: `${component.kind}, ${projectName(component.project)}`,
+    run: () => go('composants', component.id),
+  }));
+
 /** Les packages et les classes. */
 const classEntries = (): Entry[] => [
   ...VIEW.packages
@@ -146,7 +155,7 @@ const toHit = (entry: Entry): Hit => ({
 });
 
 const index = (): Hit[] =>
-  (cache ??= [viewEntries, moduleEntries, findingEntries, caseEntries, classEntries]
+  (cache ??= [viewEntries, moduleEntries, findingEntries, caseEntries, componentEntries, classEntries]
     .flatMap((entries) => entries())
     .map(toHit));
 

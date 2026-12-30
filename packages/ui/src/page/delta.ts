@@ -3,7 +3,7 @@ import type { TouchedModule, TouchedLink } from '@archlens/core/review/delta.ts'
 import { memberKey } from './remarks.tsx';
 import { html } from '../lib/dom.ts';
 import { type Camera, camera, PHONE, type Box, type Eye, type Pad, type Point } from '../lib/nav.ts';
-import { counted } from '../lib/text.ts';
+import { capital, counted } from '../lib/text.ts';
 import { KIND } from './classes.ts';
 import { deltaPaint } from './delta-paint.ts';
 import {
@@ -41,14 +41,13 @@ const CARD = {
   name: 17,
   margins: 56,
   alarmMargins: 78,
-  head: 58,
+  head: 40,
   linesPad: 8,
   mostLines: 6,
 };
 
 /** Un module sans élément : son cadre ne porte que son nom. */
 const EMPTY_BOX = { most: 460, height: 74 };
-const MOST_COLUMNS = 14;
 /** Forme visée pour un module, largeur sur hauteur. */
 const COLUMN_ASPECT = { least: 0.6, most: 1.4 };
 const NAMED_BOX = { most: 620, margins: 34 };
@@ -70,6 +69,8 @@ const LINK_STEP = 0.04;
 const FRAME_MARGIN = 24;
 /** Zoom auquel un élément se lit, celui où l'on s'en approche, et le plus fort que l'on garde. */
 const ZOOM = { read: 0.6, near: 0.9, most: 1.4, wholeDiagram: 0.4 };
+
+const FIRST_WORD = /^([^\s]*[^\ss])(?=\s|$)/;
 
 type Part = Touch['parts'][number];
 type Module = NonNullable<typeof DELTA>['modules'][number];
@@ -101,7 +102,17 @@ for (const touch of DELTA?.touches ?? []) {
 
 export const kindLabel = (touch: { role?: string; kind: string }): string =>
   touch.role ?? KIND[touch.kind] ?? touch.kind;
+
+function plural(label: string, count: number): string {
+  const word = count > 1 ? (PLURALS[label] ?? label.replace(FIRST_WORD, '$1s')) : label;
+
+  return capital(word);
+}
+
 export const moduleName = (id: string): string => touchedModules.get(id)?.name ?? projectName(id);
+
+/** Première ligne d'un élément qui change aussi de fichier. */
+const MOVED = 'déplacé';
 
 /** Ce qu'une carte dit d'un élément : ses changements, sinon ce qu'il contient. */
 export const linesOf = (touch: Touch): Part[] => {
@@ -263,10 +274,18 @@ export interface DeltaCard extends Rect {
   box: DeltaBox;
   sections?: undefined;
 }
+/** Une nature d'éléments dans le cadre d'un module, placée par rapport à lui. */
+export interface DeltaColumn {
+  title: string;
+  x: number;
+  width: number;
+  height: number;
+}
 /** Le cadre d'un module. `s` et `on` : où il est à l'écran, et s'il est allumé, au dernier dessin. */
 export interface DeltaBox extends Rect {
   module: Module;
   cards: DeltaCard[];
+  columns: DeltaColumn[];
   on: boolean;
   screenBox?: Box;
 }
@@ -293,6 +312,36 @@ const LEAST = 250;
 const GAP = 12;
 const PAD = 18;
 const HEAD = 58;
+/** Une colonne par nature d'éléments : la place de son titre, l'écart avec la suivante, sa hauteur sans se replier. */
+const COLUMN_HEAD = 34;
+const COLUMN_GAP = 26;
+const LEAST_COLUMN = 420;
+const COLUMN_SLACK = 1.3;
+
+/** L'ordre des colonnes. */
+const KIND_ORDER = [
+  'composant',
+  'class',
+  'interface',
+  'trait',
+  'struct',
+  'record',
+  'enum',
+  'alias',
+  'fonction',
+  'constante',
+  'configuration',
+  'fichier',
+];
+
+/** Ce qui ne prend pas de « s », ou pas à la fin. */
+const PLURALS: Record<string, string> = {
+  'alias de type': 'alias de type',
+  'message écouté': 'messages écoutés',
+  Repository: 'Repositories',
+  Entity: 'Entities',
+};
+
 const FAR = 130;
 
 /** Range les modules touchés, chacun avec ses éléments en colonnes. `aspect` : largeur sur hauteur de l'écran. */
@@ -357,8 +406,8 @@ interface ModuleBoxInput {
   aspect: number;
 }
 
-/** Largeur commune des cartes d'un module : celle du plus long nom. */
-function cardWidth(all: ReturnType<typeof touchesOf>, wide: Wide): number {
+/** Largeur commune des cartes d'une colonne : celle du plus long nom. */
+function cardWidth(all: Touch[], wide: Wide): number {
   const names = all.map(
     (touch) =>
       wide(touch.name, WEIGHT.bold) * CARD.name + (alarmed.has(touch.id) ? CARD.alarmMargins : CARD.margins),
@@ -367,44 +416,91 @@ function cardWidth(all: ReturnType<typeof touchesOf>, wide: Wide): number {
   return Math.round(Math.min(CARD.most, Math.max(LEAST, ...names)));
 }
 
-function moduleBox({ module, wide, aspect }: ModuleBoxInput): DeltaBox {
-  const all = touchesOf(module.id);
+/** Les éléments d'un module par nature : ses classes, puis ses fonctions, ses constantes, ses fichiers. */
+function byKind(all: Touch[]): [string, Touch[]][] {
+  const rank = ([, [first]]: [string, Touch[]]) => {
+    const index = KIND_ORDER.indexOf(first.kind);
 
-  let otherCardWidth = cardWidth(all, wide);
-  const cards = all.map((touch) => cardOf(touch, otherCardWidth));
+    // Une route ou un message n'est pas dans la liste : il passe devant.
+    return index < 0 ? -1 : index;
+  };
+
+  const groups = Object.entries(Object.groupBy(all, kindLabel)) as [string, Touch[]][];
+
+  return groups.sort((first, second) => rank(first) - rank(second) || first[0].localeCompare(second[0]));
+}
+
+const heightOf = (cards: DeltaCard[]): number => cards.reduce((sum, card) => sum + card.height + GAP, 0);
+
+/** La hauteur au-delà de laquelle une nature d'éléments continue dans la colonne d'à côté. */
+function mostHeight(groups: DeltaCard[][], aspect: number): number {
+  const shape = Math.min(COLUMN_ASPECT.most, Math.max(COLUMN_ASPECT.least, aspect));
+  const area = groups.reduce((sum, cards) => sum + heightOf(cards) * cards[0].width, 0);
+
+  return Math.max(LEAST_COLUMN, Math.sqrt(area / shape) * COLUMN_SLACK);
+}
+
+/** Pose les cartes d'une même nature à partir de `left`, sur une colonne ou plusieurs. */
+function columnOf(label: string, cards: DeltaCard[], left: number, most: number): DeltaColumn {
+  const { width } = cards[0];
+  const heights: number[] = Array(Math.ceil(heightOf(cards) / most)).fill(0);
+
+  for (const card of cards) {
+    const index = heights.indexOf(Math.min(...heights));
+
+    card.x = left + index * (width + GAP);
+    card.y = HEAD + COLUMN_HEAD + heights[index];
+    heights[index] += card.height + GAP;
+  }
+
+  return {
+    title: `${plural(label, cards.length)} ${cards.length}`,
+    x: left,
+    width: heights.length * (width + GAP) - GAP,
+    height: Math.max(...heights) - GAP,
+  };
+}
+
+function moduleBox({ module, wide, aspect }: ModuleBoxInput): DeltaBox {
+  const groups = byKind(touchesOf(module.id)).map(([label, all]) => {
+    const width = cardWidth(all, wide);
+
+    return { label, cards: all.map((touch) => cardOf(touch, width)) };
+  });
+
   const title = wide(module.name, WEIGHT.heavy) * MODULE_NAME.size;
 
-  if (!cards.length)
+  if (!groups.length)
     return {
       module,
-      cards,
+      cards: [],
+      columns: [],
       width: Math.max(LEAST, Math.min(EMPTY_BOX.most, title + MODULE_NAME.margins)),
       height: EMPTY_BOX.height,
-    } as DeltaBox;
-  const tall = cards.reduce((sum, card) => sum + card.height + GAP, 0);
+    } as unknown as DeltaBox;
 
-  const shape = Math.min(COLUMN_ASPECT.most, Math.max(COLUMN_ASPECT.least, aspect));
-
-  const columns = Math.max(
-    1,
-    Math.min(MOST_COLUMNS, cards.length, Math.round(Math.sqrt((tall * shape) / otherCardWidth))),
+  const most = mostHeight(
+    groups.map((group) => group.cards),
+    aspect,
   );
 
-  // Le nom du module tient en entier, quitte à élargir ses cartes.
-  const named = Math.min(NAMED_BOX.most, title + NAMED_BOX.margins);
+  const columns: DeltaColumn[] = [];
+  let left = PAD;
 
-  otherCardWidth = Math.max(otherCardWidth, Math.ceil((named + GAP) / columns) - GAP);
+  for (const { label, cards } of groups) {
+    const column = columnOf(label, cards, left, most);
 
-  for (const card of cards) card.width = otherCardWidth;
-  const values: number[] = Array(columns).fill(0);
-
-  fillColumns({ cards, heights: values, cardWidth: otherCardWidth });
+    columns.push(column);
+    left += column.width + COLUMN_GAP;
+  }
 
   return {
     module,
-    cards,
-    width: 2 * PAD + columns * (otherCardWidth + GAP) - GAP,
-    height: HEAD + Math.max(...values) - GAP + PAD,
+    cards: groups.flatMap((group) => group.cards),
+    columns,
+    // Le nom du module tient en entier.
+    width: Math.max(left - COLUMN_GAP + PAD, Math.min(NAMED_BOX.most, title + NAMED_BOX.margins + PAD)),
+    height: HEAD + COLUMN_HEAD + Math.max(...columns.map((column) => column.height)) + PAD,
   } as DeltaBox;
 }
 
@@ -456,7 +552,8 @@ function linkOf(
 }
 
 function cardOf(touch: Touch, cardWidth: number): DeltaCard {
-  const parts = linesOf(touch);
+  const lines = linesOf(touch);
+  const parts = touch.from && touch.parts.length ? [{ text: MOVED }, ...lines] : lines;
   const shown = parts.slice(0, parts.length > CARD.mostLines ? CARD.mostLines - 1 : CARD.mostLines);
 
   return {
@@ -467,22 +564,6 @@ function cardOf(touch: Touch, cardWidth: number): DeltaCard {
     height:
       CARD.head + (parts.length ? CARD.linesPad + Math.min(CARD.mostLines, parts.length) * ROW.height : 0),
   } as DeltaCard;
-}
-
-interface FillColumnsInput {
-  cards: DeltaCard[];
-  heights: number[];
-  cardWidth: number;
-}
-
-function fillColumns({ cards, heights: values, cardWidth }: FillColumnsInput): void {
-  for (const card of cards) {
-    const index = values.indexOf(Math.min(...values));
-
-    card.x = PAD + index * (cardWidth + GAP);
-    card.y = HEAD + values[index];
-    values[index] += card.height + GAP;
-  }
 }
 
 export const linkText = (link: DeltaLink): string => {

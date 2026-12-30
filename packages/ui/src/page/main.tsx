@@ -7,8 +7,8 @@ import { Icon, type IconName } from '../lib/icons.tsx';
 import { PHONE } from '../lib/nav.ts';
 import { closePop } from '../lib/pop.tsx';
 import { installTypo } from '../lib/text.ts';
-import { IS_MAC, points, REVIEW, VIEW } from './data.ts';
-import { Decisions } from './decisions.tsx';
+import { COMPONENTS, IS_MAC, points, REVIEW, VIEW } from './data.ts';
+import { Components } from './components.tsx';
 import { startMermaid } from './diagram.ts';
 import { Exchanges } from './exchanges.tsx';
 import { Help, Welcome } from './help.tsx';
@@ -116,6 +116,8 @@ function More() {
 
 function Header({ at }: { at: string }) {
   const here = TABS.findIndex((tab) => tab.id === at);
+  // L'écran des changements donne lui-même le titre de la pull request.
+  const named = at === 'synthese' && !ui.repoOnly;
   const on = (flag: boolean) => ({ 'aria-current': flag ? ('page' as const) : ('false' as const) });
 
   return (
@@ -130,9 +132,9 @@ function Header({ at }: { at: string }) {
           archlens
         </b>
       )}
-      <b class="ou">{VIEW.pr ? `#${VIEW.pr.number} ${VIEW.pr.title}` : VIEW.repo}</b>
+      <b class="ou">{VIEW.pr && !named ? `#${VIEW.pr.number} ${VIEW.pr.title}` : VIEW.repo}</b>
       <Tabs here={here} on={on} />
-      <Compared />
+      <Compared named={named} />
       <Actions />
     </header>
   );
@@ -169,16 +171,17 @@ function Tabs({ here, on }: { here: number; on: (flag: boolean) => { 'aria-curre
   );
 }
 
-function Compared() {
+/** `named` : le titre de la pull request est déjà à l'écran. */
+function Compared({ named }: { named: boolean }) {
   return REVIEW ? (
     <p class="compare" title={`${VIEW.head ?? VIEW.label} comparée à ${VIEW.base ?? ''}`}>
-      {VIEW.pr ? (
+      {VIEW.pr && !named ? (
         <a href={VIEW.pr.url} target="_blank" rel="noopener">
           {`#${VIEW.pr.number}`}
           <Icon name="out" size={14} />
         </a>
       ) : null}
-      {VIEW.pr ? <span class="titre-pr">{VIEW.pr.title}</span> : null}
+      {VIEW.pr && !named ? <span class="titre-pr">{VIEW.pr.title}</span> : null}
       <b>{VIEW.head ?? VIEW.label}</b>
       <span class="soft">{`par rapport à ${VIEW.base ?? ''}`}</span>
     </p>
@@ -276,8 +279,8 @@ function CurrentScreen({ at, focus }: { at: string; focus: string | undefined })
     <UseCases focus={focus} />
   ) : at === 'patterns' ? (
     <Patterns focus={focus} />
-  ) : at === 'decisions' ? (
-    <Decisions key={focus} focus={focus} />
+  ) : at === 'composants' && COMPONENTS.length ? (
+    <Components focus={focus} />
   ) : at === 'mermaid' ? (
     <Workshop />
   ) : (
@@ -370,7 +373,7 @@ addEventListener('keydown', (event) => {
     setView(ui.view === 'relief' ? 'plan' : 'relief');
   else if (open) return;
   else if (screen() === 'revue') onVisitKey(key);
-  else if (TAB_KEY.test(key)) go(TABS[Number(key) - 1].id);
+  else if (TAB_KEY.test(key) && TABS[Number(key) - 1]) go(TABS[Number(key) - 1].id);
   else if (VISIT_KEY.test(key) && points.length) openVisit();
 });
 

@@ -1,6 +1,10 @@
-// Ce qu'on lance à la main : commandes d'un terminal, commandes de VS Code. TypeScript seulement.
+// Ce qu'on lance à la main : commandes d'un terminal, commandes de VS Code.
+// Une bibliothèque connue d'abord, puis les cas d'un `switch` ou d'un `match` sur les arguments, sinon le point d'entrée du programme.
 import type { SourceTree } from '../source/tree.ts';
-import type { Call, FileFacts, Callable, TypeDeclaration } from '../model.ts';
+import type { Call, FileFacts, Callable, InterfacePoint, TypeDeclaration } from '../model.ts';
+import * as posix from '../posix.ts';
+import { findJavaCommands, javaProgram } from './commands-java.ts';
+import { findRustCommands, rustPrograms } from './commands-rust.ts';
 import type { Index } from './index.ts';
 import { isLambda } from './resolver.ts';
 
@@ -19,8 +23,20 @@ export interface Command {
   range: [number, number];
 }
 
-type Launch = Pick<Command, 'line' | 'range' | 'handler'>;
-type Unit = { file: FileFacts; callable: Callable; type?: TypeDeclaration };
+export type Launch = Pick<Command, 'line' | 'range' | 'handler'>;
+/** Une fonction, et la classe qui la porte. */
+export type Unit = { file: FileFacts; callable: Callable; type?: TypeDeclaration };
+/** Une commande de terminal. `words` : ce qu'on tape après le nom du programme ; `program` : ce nom, s'il est écrit dans le code. */
+export interface TerminalCommand {
+  unit: Unit;
+  words: string[];
+  tech: string;
+  launch: Launch;
+  program?: string;
+}
+
+/** Toute la fonction. */
+export const wholeOf = (callable: Callable): Launch => ({ line: callable.line, range: [-1, Infinity] });
 
 interface VsCodeCommand {
   command: string;
@@ -42,6 +58,8 @@ const MANIFEST_FILE = 'package.json';
 const COMMAND_CASE = /^(?:cmd|command|commande|sub_?command|verb)\s*(?:={2,3}|:)\s*(['"])([\w:-]+)\1$/i;
 const NO_COMMAND = /^!(?:cmd|command|commande|sub_?command|verb)\b/i;
 const READS_ARGV = /\bprocess\.argv\b/;
+const FILE_EXTENSION = /(\.d)?\.\w+$/;
+const SOURCE_FOLDER = /(^|\/)src\//;
 
 const COMMANDER_PACKAGE = /^(commander|cac|@commander-js\/.*)$/;
 const COMMANDER_NAME = /\.command\((['"`])([\w:-]+)/g;
@@ -53,12 +71,13 @@ const VS_CODE_REGISTER = /^register(TextEditor)?Command$/;
 const PLACEHOLDER = /\{(\w+)\}/;
 const TABLE_LOOP = /^Object\.(?:entries|keys)\((\w+)\)$/;
 
-export const findCommands = (index: Index, tree: SourceTree): Command[] =>
-  new CommandFinder(index, tree).find();
+export const findCommands = (index: Index, tree: SourceTree, interfaces: InterfacePoint[]): Command[] =>
+  new CommandFinder(index, tree).find(interfaces);
 
 class CommandFinder {
   private readonly found = new Map<string, Command>();
   private readonly manifests = new Map<string, Manifest>();
+  private readonly readers = new Map<FileFacts, boolean>();
   private readonly index: Index;
   private readonly tree: SourceTree;
 
@@ -67,7 +86,7 @@ class CommandFinder {
     this.tree = tree;
   }
 
-  find(): Command[] {
+  find(interfaces: InterfacePoint[]): Command[] {
     for (const unit of this.index.units()) {
       if (unit.file.lang !== 'typescript') continue;
 
@@ -76,14 +95,74 @@ class CommandFinder {
       for (const call of unit.callable.calls) this.findRegistration(unit, call);
     }
 
+    for (const command of [...findRustCommands(this.index), ...findJavaCommands(this.index)])
+      this.addTerminal(command);
+
+    this.findPrograms(interfaces);
+
     return [...this.found.values()];
+  }
+
+  /** Un programme dont aucune commande n'est reconnue : son point d'entrée. Un serveur se lit déjà par ses routes et ses messages. */
+  private findPrograms(interfaces: InterfacePoint[]): void {
+    const known = new Set([
+      ...[...this.found.values()].map((command) => command.file.project),
+      ...interfaces
+        .filter((point) => point.role === 'server' || point.role === 'subscribe')
+        .map((point) => point.project),
+    ]);
+
+    const programs = [...rustPrograms(this.index), ...javaProgram(this.index), ...this.nodePrograms()];
+
+    for (const program of programs) if (!known.has(program.unit.file.project)) this.addTerminal(program);
+  }
+
+  /** Les fichiers que `bin` désigne dans un `package.json`, ou la source dont ils sont issus. */
+  private nodePrograms(): TerminalCommand[] {
+    const projects = new Set(this.index.files.map((file) => file.project));
+
+    return [...projects].flatMap((project) => {
+      const { bin } = this.manifest(project);
+      const declared = typeof bin === 'string' ? { [this.program(project)]: bin } : (bin ?? {});
+
+      return Object.entries(declared).flatMap(([program, path]): TerminalCommand[] => {
+        const file = this.sourceOf(project, path);
+
+        return file
+          ? [
+              {
+                unit: { file, callable: file.top },
+                words: [],
+                tech: 'Node',
+                program,
+                launch: wholeOf(file.top),
+              },
+            ]
+          : [];
+      });
+    });
+  }
+
+  private sourceOf(project: string, path: string): FileFacts | undefined {
+    const bare = (path: string) => path.replace(FILE_EXTENSION, '');
+    const wanted = bare(posix.normalize(posix.join(project, path)));
+    const own = this.index.files.filter((file) => file.project === project && file.lang === 'typescript');
+
+    return (
+      own.find((file) => bare(file.path) === wanted) ??
+      own
+        .filter(
+          (file) => lastSegment(bare(file.path)) === lastSegment(wanted) && SOURCE_FOLDER.test(file.path),
+        )
+        .sort((first, second) => first.path.length - second.path.length)[0]
+    );
   }
 
   /** Les cas d'une fonction qui lit elle-même les arguments du programme. */
   private findArgvCases(unit: Unit): void {
     const { callable } = unit;
 
-    if (!callable.calls.some((call) => call.name === 'parseArgs') && !READS_ARGV.test(callable.body)) return;
+    if (!this.readsArguments(unit.file)) return;
 
     for (const flow of callable.flows) {
       if (flow.kind !== 'si') continue;
@@ -91,11 +170,31 @@ class CommandFinder {
       const name = NO_COMMAND.test(flow.label) ? '' : COMMAND_CASE.exec(flow.label)?.[2];
 
       if (name !== undefined)
-        this.addTerminal(unit, name, 'Node', {
-          line: flow.line ?? callable.line,
-          range: [flow.start, flow.end],
+        this.addTerminal({
+          unit,
+          words: name ? [name] : [],
+          tech: 'Node',
+          launch: { line: flow.line ?? callable.line, range: [flow.start, flow.end] },
         });
     }
+  }
+
+  /** Les arguments sont parfois lus dans une fonction, et aiguillés dans une autre du même fichier. */
+  private readsArguments(file: FileFacts): boolean {
+    const old = this.readers.get(file);
+
+    if (old !== undefined) return old;
+
+    const callables = [file.top, ...file.functions, ...file.types.flatMap((type) => type.methods)];
+
+    const reads = callables.some(
+      (callable) =>
+        callable.calls.some((call) => call.name === 'parseArgs') || READS_ARGV.test(callable.body),
+    );
+
+    this.readers.set(file, reads);
+
+    return reads;
   }
 
   /** Une commande déclarée par un appel de bibliothèque, dont le dernier argument est ce qui s'exécute. */
@@ -121,7 +220,7 @@ class CommandFinder {
 
     const name = [...(call.receiver ?? '').matchAll(COMMANDER_NAME)].at(-1)?.[2];
 
-    if (name) this.addTerminal(unit, name, 'commander', launch);
+    if (name) this.addTerminal({ unit, words: [name], tech: 'commander', launch });
   }
 
   /** `yargs.command('build', '…', {}, run)` */
@@ -131,7 +230,7 @@ class CommandFinder {
 
     const name = YARGS_NAME.exec(call.argumentList[0].text)?.[1];
 
-    if (name) this.addTerminal(unit, name, 'yargs', launch);
+    if (name) this.addTerminal({ unit, words: [name], tech: 'yargs', launch });
   }
 
   /** `commands.registerCommand('archlens.revue', run)` */
@@ -169,8 +268,10 @@ class CommandFinder {
     }
   }
 
-  private addTerminal(unit: Unit, name: string, tech: string, launch: Launch): void {
-    const label = [this.program(unit.file.project), name].filter(Boolean).join(' ');
+  private addTerminal({ unit, words, tech, launch, program }: TerminalCommand): void {
+    const label = [program ?? this.program(unit.file.project), ...words].filter(Boolean).join(' ');
+    // Deux programmes d'un même module ont chacun leur point d'entrée.
+    const name = words.length ? words.join(' ') : (program ?? '');
 
     this.add(unit, name, { label, tech, actor: TERMINAL, ...launch });
   }
@@ -194,7 +295,12 @@ class CommandFinder {
     const { bin, name } = this.manifest(project);
     const declared = bin && typeof bin === 'object' ? Object.keys(bin)[0] : undefined;
 
-    return declared || lastSegment(String(name ?? '')) || lastSegment(project);
+    return declared || lastSegment(String(name ?? '')) || this.projectName(project);
+  }
+
+  /** Le nom d'une crate ou d'un artefact, à défaut de `package.json`. */
+  private projectName(project: string): string {
+    return this.index.projects.find((known) => known.id === project)?.name ?? lastSegment(project);
   }
 
   private manifest(project: string): Manifest {
