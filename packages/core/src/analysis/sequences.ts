@@ -198,370 +198,76 @@ export function sequencer(
   sites: PointSite[],
   opening: (c: Call, at: Target) => Opening | undefined = () => undefined,
 ) {
-  const byKey = new Map(points.map((p) => [p.key, p]));
-  const { calls: outgoing, declared } = outgoingCalls(points, sites);
-  const who = answers(ix, points);
-
-  const tracer = () => {
-    const lanes = new Map<string, Lane>();
-
-    const lane = (l: Lane) => {
-      const old = lanes.get(l.id);
-
-      if (old) {
-        old.via ??= l.via;
-
-        return l.id;
-      }
-
-      lanes.set(l.id, l);
-
-      return l.id;
-    };
-
-    const classLane = (t: TypeDecl, via?: TypeDecl, open?: boolean) =>
-      lane({
-        id: `t:${t.id}`,
-        name: t.name,
-        kind: 'classe',
-        project: t.project,
-        type: t.id,
-        file: t.file,
-        ...(via ? { via: via.name } : {}),
-        ...(open ? { open } : {}),
-      });
-
-    const fileLane = (f: FileFacts) =>
-      lane({
-        id: `f:${f.path}`,
-        name: nameOfFile(f.path),
-        kind: 'fichier',
-        project: f.project,
-        file: f.path,
-      });
-
-    let steps = 0;
-    let cut = false;
-    const path: Fn[] = [];
-    const inside = new Set<unknown>();
-
-    const outside = (q: InterfacePoint, at: SeqCall['at']): SeqCall => {
-      const { name, next } = who(q);
-      const text = q.kind === 'message' ? `émet ${q.channel}` : q.label;
-
-      return {
-        to: lane({ id: `x:${q.kind}:${name}`, name, kind: 'dehors' }),
-        name: q.label,
-        text,
-        sig: q.label,
-        code: '',
-        ...(q.kind === 'http'
-          ? {
-              ret:
-                q.response && q.response !== 'void'
-                  ? (given({ ret: q.response, body: '' } as Fn).ret ?? 'réponse')
-                  : 'réponse',
-              async: true,
-            }
-          : {}),
-        at,
-        body: [],
-        ...(next ? { next } : {}),
-      };
-    };
-
-    const opens = (o: Opening, at: SeqCall['at']): SeqCall => ({
-      to: lane({ id: 'x:écran', name: 'Navigation', kind: 'dehors' }),
-      name: o.name,
-      text: `ouvre ${o.name}`,
-      sig: `ouvre ${o.name}`,
-      code: '',
-      at,
-      body: [],
-      ...(o.next ? { next: o.next } : {}),
-    });
-
-    /** Ce que fait un morceau de code. `codes` reçoit l'empreinte du code interne traversé. `open` : les fonctions données par leur nom comptent. */
-    const walk = (
-      at: Target,
-      here: string,
-      codes: string[],
-      lo = -1,
-      hi = Infinity,
-      open = false,
-    ): SeqNode[] => {
-      if (path.length > MAX_DEPTH) {
-        cut = true;
-
-        return [];
-      }
-
-      const refs: Call[] = [];
-
-      for (const c of at.fn.calls) {
-        if (c.start < lo || c.end > hi) continue;
-
-        const args = open
-          ? c.args.flatMap((a) => [a, ...Object.values(a.props ?? {})])
-          : TAKES_FN.test(c.name)
-            ? c.args
-            : [];
-
-        for (const a of args)
-          if (isRef(a.text) && rs.ref(a.text, at)) {
-            const m = OWNER_AND_MEMBER.exec(a.text);
-
-            refs.push({
-              name: m ? m[2] : a.text,
-              recv: m?.[1],
-              args: [],
-              line: c.line,
-              start: a.start,
-              end: a.end,
-            });
-          }
-
-        if (c.name === 'bind' && c.recv && rs.ref(c.recv, at)) {
-          const m = RECEIVER_AND_MEMBER.exec(c.recv);
-
-          refs.push({
-            name: m ? m[2] : c.recv,
-            recv: m?.[1],
-            args: [],
-            line: c.line,
-            start: c.start,
-            end: c.end - 1,
-          });
-        }
-      }
-
-      const emit = (items: Item[]): SeqNode[] =>
-        items.flatMap((x): SeqNode[] => {
-          if (x.flows) {
-            const inside = (k: Item) => x.flows!.findIndex((f) => k.start >= f.start && k.end <= f.end);
-            const first = x.flows.find((f) => f.label);
-
-            const parts = x.flows.map((f, i) => ({
-              label: f.label || (f.kind === 'si' ? 'sinon' : f.kind),
-              body: emit(x.kids.filter((k) => inside(k) === i)),
-            }));
-
-            const shown = parts.filter((q) => q.body.length);
-
-            // Un « sinon » montré seul doit dire de quoi il est le contraire.
-            if (shown.length && shown[0] !== parts[0] && shown[0].label === 'sinon' && first)
-              shown[0] = { ...shown[0], label: `sinon de : ${first.label}` };
-
-            return [
-              ...emit(x.kids.filter((k) => inside(k) < 0)),
-              ...(shown.length ? [{ frame: x.flows[0].kind, parts: shown }] : []),
-            ];
-          }
-
-          const c = x.call!;
-
-          // Les arguments sont calculés avant l'appel ; un lambda s'exécute pendant.
-          const late = (k: Item) =>
-            c.args.some((a) => isLambda(a.text) && k.start >= a.start && k.end <= a.end);
-
-          return [
-            ...emit(x.kids.filter((k) => !late(k))),
-            ...one(c),
-            ...(WRAPS_ERROR.test(c.name) ? [] : emit(x.kids.filter(late))),
-          ];
-        });
-
-      const one = (c: Call): SeqNode[] => {
-        const loc = { file: at.file.path, line: c.line };
-        const q = outgoing.get(c);
-
-        if (q) return [outside(q, loc)];
-        const o = opening(c, at);
-
-        if (o) return [opens(o, loc)];
-        // Dans une seule branche d'une grande fonction, une fonction locale se lit là où elle est appelée.
-        const w = lo >= 0 && !open ? at.fn.closures?.[c.recv ? `${c.recv}.${c.name}` : c.name] : undefined;
-
-        if (w && (inside.has(w) || (c.start >= w.start && c.end <= w.end))) return [];
-
-        if (!w) {
-          const t = rs.call(c, at);
-
-          return t ? visit(t, here, codes, loc) : [];
-        }
-
-        inside.add(w);
-        const body = walk(at, here, codes, w.start, w.end);
-
-        inside.delete(w);
-
-        return body;
-      };
-
-      return emit(nest([...at.fn.calls, ...refs], at.fn.flows, lo, hi));
-    };
-
-    /** Un appel vers une autre classe se montre. Le reste est un détail interne : on n'en garde que ce qu'il appelle. */
-    const visit = (t: Target, here: string, codes: string[], at: SeqCall['at']): SeqNode[] => {
-      const id = t.self ? `t:${t.self.id}` : `f:${t.file.path}`;
-      const from = lanes.get(here);
-
-      const hidden = t.self
-        ? !t.self.isExported && t.self.lang === 'typescript' && t.file.path === from?.file
-        : t.fn.visibility === 'private' || (from?.kind === 'fichier' && from.file === t.file.path);
-
-      if (id === here || hidden) {
-        if (path.includes(t.fn)) return [];
-        codes.push(t.fn.code ?? '');
-        path.push(t.fn);
-        const body = walk(t, here, codes);
-
-        path.pop();
-
-        return body;
-      }
-
-      if (trivial(t)) return [];
-
-      if (steps >= MAX_STEPS) {
-        cut = true;
-
-        return [];
-      }
-
-      return [shown(t, at)];
-    };
-
-    const shown = (t: Target, at: SeqCall['at']): SeqCall => {
-      steps++;
-      const to = t.self ? classLane(t.self, t.via, t.fn.isAbstract) : fileLane(t.file);
-      const codes = [t.fn.code ?? ''];
-
-      const call: SeqCall = {
-        to,
-        name: t.fn.name,
-        text: `${t.fn.name}(${cutAt(t.fn.params.map((q) => EXTRACTOR_PATTERN.exec(q.name)?.[1] ?? (q.name[0] === '{' ? '{…}' : q.name)).join(', '), 44)})`,
-        sig: signature(t.fn),
-        ...given(t.fn),
-        code: '',
-        own: t.fn.code,
-        decl: t.owner?.id ?? t.file.path,
-        at,
-        def: { file: t.file.path, line: t.fn.line },
-        body: [],
-      };
-
-      if (!path.includes(t.fn)) {
-        path.push(t.fn);
-        call.body = walk(t, to, codes);
-        path.pop();
-        const q = declared.get(t.fn);
-
-        if (q) call.body.push(outside(q, call.def!));
-      }
-
-      call.code = codes.join();
-
-      return call;
-    };
-
-    return { lane, classLane, fileLane, walk, shown, opens, lanes, isCut: () => cut };
-  };
-
-  /** Une branche d'une fonction, comme si c'était une fonction à part. */
-  const part = (
-    s: Omit<PointSite, 'key'>,
-    [lo, hi]: [number, number],
-    label: string,
-    classLane: Tracer['classLane'],
-    fileLane: Tracer['fileLane'],
-    walk: Tracer['walk'],
-    line = s.fn.flows.find((f) => f.start === lo)?.line ?? s.fn.line,
-  ): SeqCall => {
-    const to = s.type ? classLane(s.type) : fileLane(s.file);
-    const at = { file: s.file.path, line };
-    const codes: string[] = [];
-    const body = walk({ file: s.file, fn: s.fn, owner: s.type, self: s.type }, to, codes, lo, hi);
-
-    return { to, name: label, text: label, sig: label, code: codes.join(), at, def: at, body };
-  };
-
-  type Tracer = ReturnType<typeof tracer>;
-
-  const build = (p: InterfacePoint, s: PointSite): Sequence | undefined => {
-    const { lane, classLane, fileLane, walk, shown, lanes, isCut } = tracer();
-
-    const from = lane({
-      id: 'a',
-      name: p.kind === 'http' ? 'Appelant' : p.tech[0].toUpperCase() + p.tech.slice(1),
-      kind: 'acteur',
-    });
-
-    const label = p.kind === 'http' ? p.label : p.channel!;
-    const site = { file: s.file.path, line: s.call?.line ?? s.fn.line };
-    const scope: Target = { file: s.file, fn: s.fn, owner: s.type, self: s.type };
-    const enter = (t: Target): SeqCall => ({ ...shown(t, site), text: label });
-    let call: SeqCall;
-
-    if (s.target) call = enter(s.target);
-    else if (s.range) call = part(s, s.range, label, classLane, fileLane, walk);
-    else if (!s.call)
-      call = enter((s.type?.isAbstract && rs.method(s.type, s.fn.name, s.fn.params.length)) || scope);
-    else {
-      // Un gestionnaire donné par son nom, seul ou enveloppé (`asyncHandler(controller.create)`), est le vrai point d'entrée.
-      const flat = (a: Arg): string[] => [
-        a.text,
-        ...s.fn.calls
-          .filter((c) => c.start >= a.start && c.end <= a.end && !isLambda(a.text))
-          .flatMap((c) => [...c.args.map((x) => x.text), ...(c.name === 'bind' && c.recv ? [c.recv] : [])]),
-      ];
-
-      const args = s.call.args.flatMap((a) =>
-        a.props?.handler ? [a.props.handler] : a.str && 'lit' in a.str[0] ? [] : [a],
-      );
-
-      const named =
-        p.kind === 'http'
-          ? args.map((a) =>
-              flat(a)
-                .map((x) => rs.ref(x, scope))
-                .find((x) => x),
-            )
-          : [];
-
-      const last = named.at(-1);
-
-      if (last && named.filter(Boolean).length === 1) call = enter(last);
-      else {
-        const to = s.type ? classLane(s.type) : fileLane(s.file);
-
-        const codes =
-          p.kind === 'http'
-            ? args.map((a) => a.code ?? a.text)
-            : [s.fn.name === '<module>' ? (s.file.code ?? '') : (s.fn.code ?? '')];
-
-        // Un abonnement : le traitement suit, dans la même fonction (`consumer.run({ eachMessage })`).
-        const body = walk(scope, to, codes, s.call.start, p.kind === 'http' ? s.call.end : Infinity, true);
-
-        call = {
-          to,
-          name: s.fn.name === '<module>' ? '' : s.fn.name,
-          text: label,
-          sig: label,
-          code: codes.join(),
-          at: site,
-          def: site,
-          body,
-        };
-      }
+  return new Sequencer(ix, rs, points, sites, opening).run();
+}
+
+type Site = SeqCall['at'];
+
+class Sequencer {
+  readonly rs: Resolver;
+  readonly opening: (c: Call, at: Target) => Opening | undefined;
+  private readonly sites: PointSite[];
+  private readonly points: InterfacePoint[];
+  private readonly byKey: Map<string, InterfacePoint>;
+  outgoing!: Map<Call, InterfacePoint>;
+  declared!: Map<Fn, InterfacePoint>;
+  readonly who: (q: InterfacePoint) => { name: string; next?: string };
+
+  constructor(
+    ix: Index,
+    rs: Resolver,
+    points: InterfacePoint[],
+    sites: PointSite[],
+    opening: (c: Call, at: Target) => Opening | undefined = () => undefined,
+  ) {
+    this.rs = rs;
+    this.opening = opening;
+    this.sites = sites;
+    this.points = points;
+    this.byKey = new Map(this.points.map((p) => [p.key, p]));
+    this.who = answers(ix, this.points);
+  }
+
+  run() {
+    ({ calls: this.outgoing, declared: this.declared } = outgoingCalls(this.points, this.sites));
+
+    return { all: this.all, entry: this.entry };
+  }
+
+  private readonly all = (commands: Command[] = []): Sequence[] => {
+    const out: Sequence[] = commands.map(this.command);
+    const done = new Set<string>();
+
+    for (const s of this.sites) {
+      const p = this.byKey.get(s.key);
+
+      if (!p || p.kind === 'grpc' || (p.role !== 'server' && p.role !== 'subscribe') || done.has(p.key))
+        continue;
+      done.add(p.key);
+      const q = this.build(p, s);
+
+      if (q) out.push(q);
     }
 
+    return out.sort((a, b) => a.key.localeCompare(b.key));
+  };
+
+  private readonly command = (c: Command): Sequence => {
+    const { lane, classLane, fileLane, walk, shown, lanes, isCut } = traceOf(this);
+    const from = lane({ id: 'a', name: c.actor, kind: 'acteur' });
+    const scope: Target = { file: c.file, fn: c.fn, owner: c.type, self: c.type };
+    const named = c.handler && this.rs.ref(c.handler, scope);
+
+    const call = named
+      ? { ...shown(named, { file: c.file.path, line: c.line }), text: c.label }
+      : this.part(c, c.range, c.label, classLane, fileLane, walk, c.line);
+
     return {
-      key: p.key,
-      label,
-      kind: p.kind as 'http' | 'message',
-      tech: p.tech,
-      project: p.project,
+      key: c.key,
+      label: c.label,
+      kind: 'commande',
+      tech: c.tech,
+      project: c.file.project,
       lanes: [...lanes.values()],
       from,
       call,
@@ -570,8 +276,8 @@ export function sequencer(
   };
 
   /** Ce que déclenche une action. Quand rien ne sort de l'écran, on montre ce qui y change. */
-  const entry = (e: Entry): Sequence => {
-    const { lane, classLane, walk, opens, lanes, isCut } = tracer();
+  private readonly entry = (e: Entry): Sequence => {
+    const { lane, classLane, walk, opens, lanes, isCut } = traceOf(this);
     const from = lane({ id: 'a', name: e.actor, kind: 'acteur' });
     const to = classLane(e.type);
     const codes: string[] = [];
@@ -609,46 +315,412 @@ export function sequencer(
     };
   };
 
-  const command = (c: Command): Sequence => {
-    const { lane, classLane, fileLane, walk, shown, lanes, isCut } = tracer();
-    const from = lane({ id: 'a', name: c.actor, kind: 'acteur' });
-    const scope: Target = { file: c.file, fn: c.fn, owner: c.type, self: c.type };
-    const named = c.handler && rs.ref(c.handler, scope);
+  /** Une branche d'une fonction, comme si c'était une fonction à part. */
+  private part(
+    s: Omit<PointSite, 'key'>,
+    [lo, hi]: [number, number],
+    label: string,
+    classLane: Tracer['classLane'],
+    fileLane: Tracer['fileLane'],
+    walk: Tracer['walk'],
+    line = s.fn.flows.find((f) => f.start === lo)?.line ?? s.fn.line,
+  ): SeqCall {
+    const to = s.type ? classLane(s.type) : fileLane(s.file);
+    const at = { file: s.file.path, line };
+    const codes: string[] = [];
+    const body = walk({ file: s.file, fn: s.fn, owner: s.type, self: s.type }, to, codes, lo, hi);
 
-    const call = named
-      ? { ...shown(named, { file: c.file.path, line: c.line }), text: c.label }
-      : part(c, c.range, c.label, classLane, fileLane, walk, c.line);
+    return { to, name: label, text: label, sig: label, code: codes.join(), at, def: at, body };
+  }
+
+  /** Le premier appel : le traitement que déclenche la route ou le message. */
+  private entryCall(p: InterfacePoint, s: PointSite, label: string, site: Site, tracer: Tracer): SeqCall {
+    const { classLane, fileLane, walk, shown } = tracer;
+    const scope: Target = { file: s.file, fn: s.fn, owner: s.type, self: s.type };
+    const enter = (t: Target): SeqCall => ({ ...shown(t, site), text: label });
+
+    if (s.target) return enter(s.target);
+    if (s.range) return this.part(s, s.range, label, classLane, fileLane, walk);
+    if (!s.call)
+      return enter((s.type?.isAbstract && this.rs.method(s.type, s.fn.name, s.fn.params.length)) || scope);
+
+    const args = s.call.args.flatMap((a) =>
+      a.props?.handler ? [a.props.handler] : a.str && 'lit' in a.str[0] ? [] : [a],
+    );
+
+    const handler = p.kind === 'http' ? this.namedHandler(args, scope) : undefined;
+
+    if (handler) return enter(handler);
+    const to = s.type ? classLane(s.type) : fileLane(s.file);
+
+    const codes =
+      p.kind === 'http'
+        ? args.map((a) => a.code ?? a.text)
+        : [s.fn.name === '<module>' ? (s.file.code ?? '') : (s.fn.code ?? '')];
+
+    // Un abonnement : le traitement suit, dans la même fonction (`consumer.run({ eachMessage })`).
+    const body = walk(scope, to, codes, s.call.start, p.kind === 'http' ? s.call.end : Infinity, true);
 
     return {
-      key: c.key,
-      label: c.label,
-      kind: 'commande',
-      tech: c.tech,
-      project: c.file.project,
+      to,
+      name: s.fn.name === '<module>' ? '' : s.fn.name,
+      text: label,
+      sig: label,
+      code: codes.join(),
+      at: site,
+      def: site,
+      body,
+    };
+  }
+
+  /** Un gestionnaire donné par son nom, seul ou enveloppé (`asyncHandler(controller.create)`), est le vrai point d'entrée. */
+  private namedHandler(args: Arg[], scope: Target): Target | undefined {
+    const flat = (a: Arg): string[] => [
+      a.text,
+      ...scope.fn.calls
+        .filter((c) => c.start >= a.start && c.end <= a.end && !isLambda(a.text))
+        .flatMap((c) => [...c.args.map((x) => x.text), ...(c.name === 'bind' && c.recv ? [c.recv] : [])]),
+    ];
+
+    const named = args.map((a) =>
+      flat(a)
+        .map((x) => this.rs.ref(x, scope))
+        .find((x) => x),
+    );
+
+    return named.filter(Boolean).length === 1 ? named.at(-1) : undefined;
+  }
+
+  private build(p: InterfacePoint, s: PointSite): Sequence | undefined {
+    const tracer = traceOf(this);
+    const { lane, lanes, isCut } = tracer;
+
+    const from = lane({
+      id: 'a',
+      name: p.kind === 'http' ? 'Appelant' : p.tech[0].toUpperCase() + p.tech.slice(1),
+      kind: 'acteur',
+    });
+
+    const label = p.kind === 'http' ? p.label : p.channel!;
+    const site = { file: s.file.path, line: s.call?.line ?? s.fn.line };
+    const call = this.entryCall(p, s, label, site, tracer);
+
+    return {
+      key: p.key,
+      label,
+      kind: p.kind as 'http' | 'message',
+      tech: p.tech,
+      project: p.project,
       lanes: [...lanes.values()],
       from,
       call,
       ...(isCut() ? { cut: true } : {}),
     };
-  };
+  }
+}
 
-  const all = (commands: Command[] = []): Sequence[] => {
-    const out: Sequence[] = commands.map(command);
-    const done = new Set<string>();
+function traceOf(app: Sequencer) {
+  return new SequenceTracer(app).run();
+}
 
-    for (const s of sites) {
-      const p = byKey.get(s.key);
+/** Le morceau de code en cours de lecture. */
+interface Walk {
+  at: Target;
+  here: string;
+  codes: string[];
+  lo: number;
+  open: boolean;
+}
 
-      if (!p || p.kind === 'grpc' || (p.role !== 'server' && p.role !== 'subscribe') || done.has(p.key))
-        continue;
-      done.add(p.key);
-      const q = build(p, s);
+class SequenceTracer {
+  private readonly app: Sequencer;
+  private readonly lanes = new Map<string, Lane>();
+  private steps = 0;
+  private cut = false;
+  private readonly path: Fn[] = [];
+  private readonly inside = new Set<unknown>();
 
-      if (q) out.push(q);
+  constructor(app: Sequencer) {
+    this.app = app;
+  }
+
+  run() {
+    return {
+      lane: this.lane,
+      classLane: this.classLane,
+      fileLane: this.fileLane,
+      walk: this.walk,
+      shown: this.shown,
+      opens: this.opens,
+      lanes: this.lanes,
+      isCut: () => this.cut,
+    };
+  }
+
+  private readonly shown = (t: Target, at: SeqCall['at']): SeqCall => {
+    this.steps++;
+    const to = t.self ? this.classLane(t.self, t.via, t.fn.isAbstract) : this.fileLane(t.file);
+    const codes = [t.fn.code ?? ''];
+
+    const call: SeqCall = {
+      to,
+      name: t.fn.name,
+      text: `${t.fn.name}(${cutAt(t.fn.params.map((q) => EXTRACTOR_PATTERN.exec(q.name)?.[1] ?? (q.name[0] === '{' ? '{…}' : q.name)).join(', '), 44)})`,
+      sig: signature(t.fn),
+      ...given(t.fn),
+      code: '',
+      own: t.fn.code,
+      decl: t.owner?.id ?? t.file.path,
+      at,
+      def: { file: t.file.path, line: t.fn.line },
+      body: [],
+    };
+
+    if (!this.path.includes(t.fn)) {
+      this.path.push(t.fn);
+      call.body = this.walk(t, to, codes);
+      this.path.pop();
+      const q = this.app.declared.get(t.fn);
+
+      if (q) call.body.push(this.outside(q, call.def!));
     }
 
-    return out.sort((a, b) => a.key.localeCompare(b.key));
+    call.code = codes.join();
+
+    return call;
   };
 
-  return { all, entry };
+  /** Ce que fait un morceau de code. `codes` reçoit l'empreinte du code interne traversé. `open` : les fonctions données par leur nom comptent. */
+  private readonly walk = (
+    at: Target,
+    here: string,
+    codes: string[],
+    lo = -1,
+    hi = Infinity,
+    open = false,
+  ): SeqNode[] => {
+    if (this.path.length > MAX_DEPTH) {
+      this.cut = true;
+
+      return [];
+    }
+
+    const input = { at, here, codes, lo, open };
+    const refs = this.namedRefs(at, lo, hi, open);
+
+    const emit = (items: Item[]): SeqNode[] =>
+      items.flatMap((x): SeqNode[] => {
+        if (x.flows) return frameOf(x, x.flows, emit);
+
+        const c = x.call!;
+
+        // Les arguments sont calculés avant l'appel ; un lambda s'exécute pendant.
+        const late = (k: Item) =>
+          c.args.some((a) => isLambda(a.text) && k.start >= a.start && k.end <= a.end);
+
+        return [
+          ...emit(x.kids.filter((k) => !late(k))),
+          ...this.callNodes(c, input),
+          ...(WRAPS_ERROR.test(c.name) ? [] : emit(x.kids.filter(late))),
+        ];
+      });
+
+    return emit(nest([...at.fn.calls, ...refs], at.fn.flows, lo, hi));
+  };
+
+  /** Ce que montre un appel : une interface, un écran, ou ce que fait la méthode appelée. */
+  private callNodes(c: Call, { at, here, codes, lo, open }: Walk): SeqNode[] {
+    const loc = { file: at.file.path, line: c.line };
+    const q = this.app.outgoing.get(c);
+
+    if (q) return [this.outside(q, loc)];
+    const o = this.app.opening(c, at);
+
+    if (o) return [this.opens(o, loc)];
+    // Dans une seule branche d'une grande fonction, une fonction locale se lit là où elle est appelée.
+    const w = lo >= 0 && !open ? at.fn.closures?.[c.recv ? `${c.recv}.${c.name}` : c.name] : undefined;
+
+    if (w && (this.inside.has(w) || (c.start >= w.start && c.end <= w.end))) return [];
+
+    if (!w) {
+      const t = this.app.rs.call(c, at);
+
+      return t ? this.visit(t, here, codes, loc) : [];
+    }
+
+    this.inside.add(w);
+    const body = this.walk(at, here, codes, w.start, w.end);
+
+    this.inside.delete(w);
+
+    return body;
+  }
+
+  private namedRefs(at: Target, lo: number, hi: number, open: boolean): Call[] {
+    const refs: Call[] = [];
+
+    for (const c of at.fn.calls) {
+      if (c.start < lo || c.end > hi) continue;
+
+      const args = open
+        ? c.args.flatMap((a) => [a, ...Object.values(a.props ?? {})])
+        : TAKES_FN.test(c.name)
+          ? c.args
+          : [];
+
+      for (const a of args)
+        if (isRef(a.text) && this.app.rs.ref(a.text, at)) {
+          const m = OWNER_AND_MEMBER.exec(a.text);
+
+          refs.push({
+            name: m ? m[2] : a.text,
+            recv: m?.[1],
+            args: [],
+            line: c.line,
+            start: a.start,
+            end: a.end,
+          });
+        }
+
+      if (c.name === 'bind' && c.recv && this.app.rs.ref(c.recv, at)) {
+        const m = RECEIVER_AND_MEMBER.exec(c.recv);
+
+        refs.push({
+          name: m ? m[2] : c.recv,
+          recv: m?.[1],
+          args: [],
+          line: c.line,
+          start: c.start,
+          end: c.end - 1,
+        });
+      }
+    }
+
+    return refs;
+  }
+
+  private readonly opens = (o: Opening, at: SeqCall['at']): SeqCall => ({
+    to: this.lane({ id: 'x:écran', name: 'Navigation', kind: 'dehors' }),
+    name: o.name,
+    text: `ouvre ${o.name}`,
+    sig: `ouvre ${o.name}`,
+    code: '',
+    at,
+    body: [],
+    ...(o.next ? { next: o.next } : {}),
+  });
+
+  private readonly fileLane = (f: FileFacts): string =>
+    this.lane({
+      id: `f:${f.path}`,
+      name: nameOfFile(f.path),
+      kind: 'fichier',
+      project: f.project,
+      file: f.path,
+    });
+
+  private readonly classLane = (t: TypeDecl, via?: TypeDecl, open?: boolean): string =>
+    this.lane({
+      id: `t:${t.id}`,
+      name: t.name,
+      kind: 'classe',
+      project: t.project,
+      type: t.id,
+      file: t.file,
+      ...(via ? { via: via.name } : {}),
+      ...(open ? { open } : {}),
+    });
+
+  private readonly lane = (l: Lane): string => {
+    const old = this.lanes.get(l.id);
+
+    if (old) {
+      old.via ??= l.via;
+
+      return l.id;
+    }
+
+    this.lanes.set(l.id, l);
+
+    return l.id;
+  };
+
+  private outside(q: InterfacePoint, at: SeqCall['at']): SeqCall {
+    const { name, next } = this.app.who(q);
+    const text = q.kind === 'message' ? `émet ${q.channel}` : q.label;
+
+    return {
+      to: this.lane({ id: `x:${q.kind}:${name}`, name, kind: 'dehors' }),
+      name: q.label,
+      text,
+      sig: q.label,
+      code: '',
+      ...(q.kind === 'http'
+        ? {
+            ret:
+              q.response && q.response !== 'void'
+                ? (given({ ret: q.response, body: '' } as Fn).ret ?? 'réponse')
+                : 'réponse',
+            async: true,
+          }
+        : {}),
+      at,
+      body: [],
+      ...(next ? { next } : {}),
+    };
+  }
+
+  /** Un appel vers une autre classe se montre. Le reste est un détail interne : on n'en garde que ce qu'il appelle. */
+  private visit(t: Target, here: string, codes: string[], at: SeqCall['at']): SeqNode[] {
+    const id = t.self ? `t:${t.self.id}` : `f:${t.file.path}`;
+    const from = this.lanes.get(here);
+
+    const hidden = t.self
+      ? !t.self.isExported && t.self.lang === 'typescript' && t.file.path === from?.file
+      : t.fn.visibility === 'private' || (from?.kind === 'fichier' && from.file === t.file.path);
+
+    if (id === here || hidden) {
+      if (this.path.includes(t.fn)) return [];
+      codes.push(t.fn.code ?? '');
+      this.path.push(t.fn);
+      const body = this.walk(t, here, codes);
+
+      this.path.pop();
+
+      return body;
+    }
+
+    if (trivial(t)) return [];
+
+    if (this.steps >= MAX_STEPS) {
+      this.cut = true;
+
+      return [];
+    }
+
+    return [this.shown(t, at)];
+  }
 }
+
+function frameOf(x: Item, flows: Flow[], emit: (items: Item[]) => SeqNode[]): SeqNode[] {
+  const inside = (k: Item) => flows.findIndex((f) => k.start >= f.start && k.end <= f.end);
+  const first = flows.find((f) => f.label);
+
+  const parts = flows.map((f, i) => ({
+    label: f.label || (f.kind === 'si' ? 'sinon' : f.kind),
+    body: emit(x.kids.filter((k) => inside(k) === i)),
+  }));
+
+  const shown = parts.filter((q) => q.body.length);
+
+  // Un « sinon » montré seul doit dire de quoi il est le contraire.
+  if (shown.length && shown[0] !== parts[0] && shown[0].label === 'sinon' && first)
+    shown[0] = { ...shown[0], label: `sinon de : ${first.label}` };
+
+  return [
+    ...emit(x.kids.filter((k) => inside(k) < 0)),
+    ...(shown.length ? [{ frame: flows[0].kind, parts: shown }] : []),
+  ];
+}
+
+type Tracer = ReturnType<SequenceTracer['run']>;

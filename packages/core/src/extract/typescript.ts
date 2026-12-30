@@ -72,33 +72,10 @@ function str(n: N): Str | undefined {
     case 'non_null_expression':
     case 'await_expression':
       return kids(n)[0] && str(kids(n)[0]);
-    case 'binary_expression': {
-      const op = fld(n, 'operator')?.text;
-      const l = str(fld(n, 'left')!);
-      const r = str(fld(n, 'right')!);
-
-      if (op === '+') return l || r ? [...(l ?? [{ ref: '?' }]), ...(r ?? [{ ref: '?' }])] : undefined;
-      if (op === '??' || op === '||') return [{ ref: fld(n, 'left')!.text, dflt: r }];
-
-      return undefined;
-    }
-    case 'call_expression': {
-      const callee = fld(n, 'function')!;
-      const name = callee.type === 'member_expression' ? fld(callee, 'property')!.text : callee.text;
-      const a = kids(fld(n, 'arguments'));
-      // config.get('X'), requireEnv('X', 'défaut') : la clé est un bon indice, le défaut une valeur.
-      const key = a[0]?.type === 'string' ? a[0].text.slice(1, -1) : undefined;
-
-      if (CONFIG_READER.test(name) && key) return [{ ref: key, dflt: a[1] && str(a[1]) }];
-      if (STRING_CONVERSION.test(name) && callee.type === 'member_expression')
-        return str(fld(callee, 'object')!);
-      // `joinPaths(BASE, id)`, `urlJoin(…)` : une adresse assemblée.
-      if (URL_JOIN.test(name) && a.length > 1 && callee.type !== 'member_expression')
-        return a.flatMap((x, i): Str => [...(i ? lit('/') : []), ...(str(x) ?? [{ ref: '?' }])]);
-      const full = REFERENCE.test(callee.text) ? callee.text : name;
-
-      return [{ ref: `${full}()`, args: a.map((x) => str(x) ?? [{ ref: '?' }]) }];
-    }
+    case 'binary_expression':
+      return concatText(n);
+    case 'call_expression':
+      return callText(n);
     case 'new_expression': {
       if (fld(n, 'constructor')?.text !== 'URL') return undefined;
       const a = kids(fld(n, 'arguments'));
@@ -108,6 +85,34 @@ function str(n: N): Str | undefined {
       return p && b ? [...b, ...p] : p;
     }
   }
+
+  return undefined;
+}
+
+function callText(n: N): Str | undefined {
+  const callee = fld(n, 'function')!;
+  const name = callee.type === 'member_expression' ? fld(callee, 'property')!.text : callee.text;
+  const a = kids(fld(n, 'arguments'));
+  // config.get('X'), requireEnv('X', 'défaut') : la clé est un bon indice, le défaut une valeur.
+  const key = a[0]?.type === 'string' ? a[0].text.slice(1, -1) : undefined;
+
+  if (CONFIG_READER.test(name) && key) return [{ ref: key, dflt: a[1] && str(a[1]) }];
+  if (STRING_CONVERSION.test(name) && callee.type === 'member_expression') return str(fld(callee, 'object')!);
+  // `joinPaths(BASE, id)`, `urlJoin(…)` : une adresse assemblée.
+  if (URL_JOIN.test(name) && a.length > 1 && callee.type !== 'member_expression')
+    return a.flatMap((x, i): Str => [...(i ? lit('/') : []), ...(str(x) ?? [{ ref: '?' }])]);
+  const full = REFERENCE.test(callee.text) ? callee.text : name;
+
+  return [{ ref: `${full}()`, args: a.map((x) => str(x) ?? [{ ref: '?' }]) }];
+}
+
+function concatText(n: N): Str | undefined {
+  const op = fld(n, 'operator')?.text;
+  const l = str(fld(n, 'left')!);
+  const r = str(fld(n, 'right')!);
+
+  if (op === '+') return l || r ? [...(l ?? [{ ref: '?' }]), ...(r ?? [{ ref: '?' }])] : undefined;
+  if (op === '??' || op === '||') return [{ ref: fld(n, 'left')!.text, dflt: r }];
 
   return undefined;
 }
@@ -173,60 +178,10 @@ const hooks: BodyHooks = {
   str,
   visit(n, fn) {
     switch (n.type) {
-      case 'call_expression': {
-        let callee = fld(n, 'function');
+      case 'call_expression':
+        visitCall(n, fn);
 
-        // `await post<T>(x)` : la grammaire range l'attente dans le nom appelé.
-        if (callee?.type === 'await_expression') callee = kids(callee)[0] ?? null;
-        const argList = fld(n, 'arguments');
-
-        if (!callee || argList?.type !== 'arguments') break;
-        const args = kids(argList);
-        const member = callee.type === 'member_expression';
-
-        const name = member
-          ? fld(callee, 'property')!.text
-          : callee.type === 'identifier' || callee.type === 'super'
-            ? callee.text
-            : '';
-
-        const recv = member
-          ? compact(fld(callee, 'object')).replace(OPTIONAL_CHAINING, '.').replace(NON_NULL_ASSERTION, '')
-          : undefined;
-
-        // `httpResource(() => url)` : l'adresse est ce que rend la fonction.
-        const lazy = name === 'httpResource' && isFnNode(args[0]) ? fld(args[0], 'body') : null;
-
-        const url =
-          lazy?.type === 'statement_block'
-            ? kids(
-                kids(lazy)
-                  .filter((k) => k.type === 'return_statement')
-                  .at(-1),
-              )[0]
-            : lazy;
-
-        fn.calls.push(
-          mkCall(
-            n,
-            name || compact(callee, 60),
-            recv,
-            args.map((a, i) => arg(i || !url ? a : url)),
-          ),
-        );
-
-        fn.calls.push(...handed(n, name));
-        if (member && LOOP_CALLS.has(name))
-          for (const a of args)
-            if (isFnNode(a)) {
-              const p = fld(a, 'parameters') ?? fld(a, 'parameter');
-              const vars = p ? identsIn(p) : [];
-
-              fn.loops.push({ over: recv!, vars });
-              fn.flows.push(eachFlow(a, recv!, vars));
-            } else if (a === args[0] && REFERENCE_NODE.test(a.type)) fn.flows.push(eachFlow(a, recv!, []));
         break;
-      }
       case 'new_expression':
         fn.calls.push(
           mkCall(n, compact(fld(n, 'constructor')), undefined, kids(fld(n, 'arguments')).map(arg), true),
@@ -240,23 +195,10 @@ const hooks: BodyHooks = {
         });
 
         break;
-      case 'variable_declarator': {
-        const v = fld(n, 'value');
-        const name = fld(n, 'name');
-
-        if (v && name?.type === 'identifier') fn.locals[name.text] = mkLocal(v, hooks, fld(n, 'type'));
-        if (name?.type === 'identifier' && isFnNode(v)) closure(fn, name.text, v!);
-
-        if (name?.type === 'identifier' && v?.type === 'object')
-          for (const p of kids(v)) {
-            const f = p.type === 'method_definition' ? p : p.type === 'pair' ? fld(p, 'value') : null;
-            const key = f && fld(p, p.type === 'pair' ? 'key' : 'name')?.text.replace(OUTER_QUOTES, '');
-
-            if (key && (f === p || isFnNode(f))) closure(fn, `${name.text}.${key}`, f!);
-          }
+      case 'variable_declarator':
+        visitVariable(n, fn);
 
         break;
-      }
       case 'function_declaration':
         if (fld(n, 'name')) closure(fn, fld(n, 'name')!.text, n);
         break;
@@ -271,6 +213,94 @@ const hooks: BodyHooks = {
     }
   },
 };
+
+function visitCall(n: N, fn: Fn): void {
+  let callee = fld(n, 'function');
+
+  // `await post<T>(x)` : la grammaire range l'attente dans le nom appelé.
+  if (callee?.type === 'await_expression') callee = kids(callee)[0] ?? null;
+  const argList = fld(n, 'arguments');
+
+  if (!callee || argList?.type !== 'arguments') return;
+  const args = kids(argList);
+  const member = callee.type === 'member_expression';
+
+  const name = member
+    ? fld(callee, 'property')!.text
+    : callee.type === 'identifier' || callee.type === 'super'
+      ? callee.text
+      : '';
+
+  const recv = member
+    ? compact(fld(callee, 'object')).replace(OPTIONAL_CHAINING, '.').replace(NON_NULL_ASSERTION, '')
+    : undefined;
+
+  // `httpResource(() => url)` : l'adresse est ce que rend la fonction.
+  const lazy = name === 'httpResource' && isFnNode(args[0]) ? fld(args[0], 'body') : null;
+
+  const url = lazyUrl(lazy);
+
+  fn.calls.push(
+    mkCall(
+      n,
+      name || compact(callee, 60),
+      recv,
+      args.map((a, i) => arg(i || !url ? a : url)),
+    ),
+  );
+
+  fn.calls.push(...handed(n, name));
+  loopOverCall({ member, name, args, fn, recv });
+}
+
+function visitVariable(n: N, fn: Fn): void {
+  const v = fld(n, 'value');
+  const name = fld(n, 'name');
+
+  if (v && name?.type === 'identifier') fn.locals[name.text] = mkLocal(v, hooks, fld(n, 'type'));
+  if (name?.type === 'identifier' && isFnNode(v)) closure(fn, name.text, v!);
+
+  if (name?.type === 'identifier' && v?.type === 'object')
+    for (const p of kids(v)) {
+      const f = p.type === 'method_definition' ? p : p.type === 'pair' ? fld(p, 'value') : null;
+      const key = f && fld(p, p.type === 'pair' ? 'key' : 'name')?.text.replace(OUTER_QUOTES, '');
+
+      if (key && (f === p || isFnNode(f))) closure(fn, `${name.text}.${key}`, f!);
+    }
+}
+
+interface LoopOverCallInput {
+  member: boolean;
+  name: string;
+  args: N[];
+  fn: Fn;
+  recv: string | undefined;
+}
+
+function loopOverCall({ member, name, args, fn, recv }: LoopOverCallInput): void {
+  if (member && LOOP_CALLS.has(name))
+    for (const a of args)
+      if (isFnNode(a)) {
+        const p = fld(a, 'parameters') ?? fld(a, 'parameter');
+        const vars = p ? identsIn(p) : [];
+
+        fn.loops.push({ over: recv!, vars });
+        fn.flows.push(eachFlow(a, recv!, vars));
+      } else if (a === args[0] && REFERENCE_NODE.test(a.type)) fn.flows.push(eachFlow(a, recv!, []));
+}
+
+function lazyUrl(lazy: N | null): N | null {
+  const url =
+    lazy?.type === 'statement_block'
+      ? kids(
+          kids(lazy)
+            .filter((k) => k.type === 'return_statement')
+            .at(-1),
+        )[0]
+      : lazy;
+
+  return url;
+}
 
 function decorator(n: N): Annotation {
   const e = kids(n)[0];
@@ -360,337 +390,416 @@ function members(t: TypeDecl, body: N | null, abstractMembers: boolean): void {
     pending = [];
     const name = fld(m, 'name')?.text ?? '';
 
-    if (METHOD_NODE.test(m.type)) {
-      const ctor = name === 'constructor';
-      const fn = fill(emptyFn(ctor ? t.name : name, ctor ? 'constructor' : 'method', m), m);
-
-      fn.annotations = annos;
-      fn.visibility = visOf(m);
-      fn.isStatic = has(m, 'static');
-      // Dans une classe, une method_signature est une surcharge : l'implémentation suit.
-      if (m.type === 'method_signature' && !abstractMembers) continue;
-      fn.isAbstract = m.type !== 'method_definition';
-      t.methods.push(fn);
-      if (ctor)
-        for (const p of kids(fld(m, 'parameters')))
-          if (kids(p).some((k) => k.type === 'accessibility_modifier') || has(p, 'readonly'))
-            t.fields.push(
-              mkField(fld(p, 'pattern')!.text, typeText(fld(p, 'type')), p, {
-                visibility: visOf(p),
-                readonly: has(p, 'readonly'),
-              }),
-            );
-    } else if (m.type === 'public_field_definition' || m.type === 'property_signature') {
-      const v = fld(m, 'value');
-      const ty = typeText(fld(m, 'type'));
-      const fnType = ARROW.test(ty) && !COLLECTION_TYPE.test(ty);
-
-      if (isFnNode(v) || (abstractMembers && fnType)) {
-        const fn = isFnNode(v) ? fill(emptyFn(name, 'method', m), v!) : emptyFn(name, 'method', m);
-
-        fn.annotations = annos;
-        fn.visibility = visOf(m);
-        fn.isStatic = has(m, 'static');
-        fn.isAbstract = !v;
-        t.methods.push(fn);
-        continue;
-      }
-
-      let type =
-        ty ||
-        (v?.type === 'new_expression'
-          ? compact(fld(v, 'constructor')) + (kids(v).find((k) => k.type === 'type_arguments')?.text ?? '')
-          : injected(v));
-
-      if (has(m, '?')) type += '?';
-
-      t.fields.push(
-        mkField(name, type, m, {
-          visibility: visOf(m),
-          isStatic: has(m, 'static'),
-          readonly: has(m, 'readonly'),
-          annotations: annos,
-          value: v ? str(v) : undefined,
-          init: v ? compact(v, 6000) : undefined,
-        }),
-      );
-
-      if (v && init) collect(v, init, hooks);
-    }
+    readMember({ m, name, t, annos, abstractMembers, init });
   }
 
   if (init && (init.calls.length || init.refs.length)) t.methods.push(init);
 }
 
-export function extractTypeScript(path: string, root: N): FileFacts {
-  const f = emptyFile(path, 'typescript', root);
-  const exportedNames = new Set<string>();
-  const tools = { fill, arg };
+interface ReadMemberInput {
+  m: N;
+  name: string;
+  t: TypeDecl;
+  annos: Annotation[];
+  abstractMembers: boolean;
+  init: Fn | null;
+}
 
-  const store = (name: string, v: N | null, at: N, exported: boolean, owner?: N) => {
-    const t = signalStore(name, v, path, at, root, tools, owner);
+function readMember(input: ReadMemberInput): void {
+  const { type } = input.m;
+
+  if (METHOD_NODE.test(type)) readMethod(input);
+  else if (type === 'public_field_definition' || type === 'property_signature') readField(input);
+}
+
+function readMethod({ m, name, t, annos, abstractMembers }: ReadMemberInput): void {
+  const ctor = name === 'constructor';
+  const fn = fill(emptyFn(ctor ? t.name : name, ctor ? 'constructor' : 'method', m), m);
+
+  fn.annotations = annos;
+  fn.visibility = visOf(m);
+  fn.isStatic = has(m, 'static');
+  // Dans une classe, une method_signature est une surcharge : l'implémentation suit.
+  if (m.type === 'method_signature' && !abstractMembers) return;
+  fn.isAbstract = m.type !== 'method_definition';
+  t.methods.push(fn);
+  if (ctor)
+    for (const p of kids(fld(m, 'parameters')))
+      if (kids(p).some((k) => k.type === 'accessibility_modifier') || has(p, 'readonly'))
+        t.fields.push(
+          mkField(fld(p, 'pattern')!.text, typeText(fld(p, 'type')), p, {
+            visibility: visOf(p),
+            readonly: has(p, 'readonly'),
+          }),
+        );
+}
+
+function readField({ m, name, t, annos, abstractMembers, init }: ReadMemberInput): void {
+  const v = fld(m, 'value');
+  const ty = typeText(fld(m, 'type'));
+  const fnType = ARROW.test(ty) && !COLLECTION_TYPE.test(ty);
+
+  if (isFnNode(v) || (abstractMembers && fnType)) {
+    const fn = isFnNode(v) ? fill(emptyFn(name, 'method', m), v!) : emptyFn(name, 'method', m);
+
+    fn.annotations = annos;
+    fn.visibility = visOf(m);
+    fn.isStatic = has(m, 'static');
+    fn.isAbstract = !v;
+    t.methods.push(fn);
+
+    return;
+  }
+
+  let type =
+    ty ||
+    (v?.type === 'new_expression'
+      ? compact(fld(v, 'constructor')) + (kids(v).find((k) => k.type === 'type_arguments')?.text ?? '')
+      : injected(v));
+
+  if (has(m, '?')) type += '?';
+
+  t.fields.push(
+    mkField(name, type, m, {
+      visibility: visOf(m),
+      isStatic: has(m, 'static'),
+      readonly: has(m, 'readonly'),
+      annotations: annos,
+      value: v ? str(v) : undefined,
+      init: v ? compact(v, 6000) : undefined,
+    }),
+  );
+
+  if (v && init) collect(v, init, hooks);
+}
+
+export function extractTypeScript(path: string, root: N): FileFacts {
+  return new TypeScriptFile(path, root).run();
+}
+
+class TypeScriptFile {
+  private readonly path: string;
+  private readonly root: N;
+  private readonly f: FileFacts;
+  private readonly exportedNames = new Set<string>();
+  private readonly tools = { fill, arg };
+
+  constructor(path: string, root: N) {
+    this.path = path;
+    this.root = root;
+    this.f = emptyFile(this.path, 'typescript', this.root);
+  }
+
+  run(): FileFacts {
+    this.readStatements();
+    this.readRouters();
+    for (const t of this.f.types) if (this.exportedNames.has(t.name)) t.isExported = true;
+
+    return this.f;
+  }
+
+  private readStatements(): void {
+    for (const n of kids(this.root)) {
+      if (n.type === 'import_statement') {
+        this.readImport(n);
+      } else if (n.type === 'export_statement') {
+        this.readExport(n);
+      } else if (!this.decl(n, false, [], false)) collect(n, this.f.top, hooks);
+    }
+  }
+
+  private readExport(n: N): void {
+    const src = fld(n, 'source')?.text.slice(1, -1);
+    const d = fld(n, 'declaration');
+    const isDefault = has(n, 'default');
+
+    if (src !== undefined) {
+      const clause = kids(n).find((k) => k.type === 'export_clause');
+
+      if (!clause) this.f.reexports.push({ source: src, name: '*', local: '*' });
+      for (const s of kids(clause))
+        this.f.reexports.push({
+          source: src,
+          name: fld(s, 'name')!.text,
+          local: (fld(s, 'alias') ?? fld(s, 'name'))!.text,
+        });
+    } else if (d) {
+      if (!this.decl(d, true, decorators(n), isDefault)) collect(d, this.f.top, hooks);
+    } else {
+      const v = fld(n, 'value');
+
+      if (v?.type === 'identifier') this.f.reexports.push({ source: '', name: v.text, local: 'default' });
+      else if (v && this.inReact('default', v, n, true))
+        this.f.reexports.push({ source: '', name: 'default', local: 'default' });
+      else if (v) {
+        this.table('default', '', v);
+        collect(v, this.f.top, hooks);
+      }
+
+      for (const s of kids(kids(n).find((k) => k.type === 'export_clause'))) {
+        const name = fld(s, 'name')!.text;
+
+        this.exportedNames.add(name);
+        this.f.reexports.push({ source: '', name, local: (fld(s, 'alias') ?? fld(s, 'name'))!.text });
+      }
+    }
+  }
+
+  private readImport(n: N): void {
+    const src = fld(n, 'source')?.text.slice(1, -1) ?? '';
+    const clause = kids(n).find((k) => k.type === 'import_clause');
+
+    if (!clause) this.f.imports.push({ source: src, name: '', local: '' });
+
+    for (const c of kids(clause)) {
+      if (c.type === 'identifier') this.f.imports.push({ source: src, name: 'default', local: c.text });
+      else if (c.type === 'namespace_import')
+        this.f.imports.push({ source: src, name: '*', local: kids(c)[0].text });
+      else
+        for (const s of kids(c))
+          this.f.imports.push({
+            source: src,
+            name: fld(s, 'name')!.text,
+            local: (fld(s, 'alias') ?? fld(s, 'name'))!.text,
+          });
+    }
+  }
+
+  private readRouters(): void {
+    if (this.f.imports.some((i) => ROUTER_PACKAGE.test(i.source)))
+      for (const c of this.root.descendantsOfType(['call_expression', 'jsx_element'])) {
+        if (!c) continue;
+
+        const name =
+          c.type === 'call_expression' ? (fld(c, 'function')?.text.replace(TYPE_ARGUMENTS, '') ?? '') : '';
+
+        const r = c.type === 'jsx_element' ? routesIn(c, this.tools) : routesOf(c, name, this.tools);
+
+        if (!r) continue;
+
+        const owner =
+          c.parent?.type === 'variable_declarator'
+            ? fld(c.parent, 'name')!.text
+            : `routes@${c.startPosition.row + 1}`;
+
+        (this.f.routes ??= dict())[owner] = { ...r, text: 'react' };
+      }
+  }
+
+  private store(name: string, v: N | null, at: N, exported: boolean, owner?: N): void {
+    const t = signalStore(name, v, this.path, at, this.root, this.tools, owner);
 
     if (t) {
       t.isExported = exported;
-      f.types = f.types.filter((x) => x.name !== name);
-      f.types.push(t);
+      this.f.types = this.f.types.filter((x) => x.name !== name);
+      this.f.types.push(t);
     }
-  };
+  }
 
   /** Un composant React ou un magasin Zustand remplace la fonction ou la constante qui le déclare. */
-  const inReact = (name: string, v: N | null, at: N, exported: boolean): boolean => {
+  private inReact(name: string, v: N | null, at: N, exported: boolean): boolean {
     const t =
-      (TSX_FILE.test(path) ? component(name, v, path, at, tools) : undefined) ??
-      (f.imports.some((i) => ZUSTAND_PACKAGE.test(i.source)) ? zustand(name, v, path, at, tools) : undefined);
+      (TSX_FILE.test(this.path) ? component(name, v, this.path, at, this.tools) : undefined) ??
+      (this.f.imports.some((i) => ZUSTAND_PACKAGE.test(i.source))
+        ? zustand(name, v, this.path, at, this.tools)
+        : undefined);
 
     if (!t) return false;
     t.isExported = exported;
-    f.types.push(t);
+    this.f.types.push(t);
 
     return true;
-  };
+  }
 
-  const table = (name: string, type: string, v: N | null) => {
+  private table(name: string, type: string, v: N | null): void {
     if (v && isRoutes(type, v))
-      (f.routes ??= dict())[name] = arg(v.type === 'satisfies_expression' ? kids(v)[0] : v);
-  };
+      (this.f.routes ??= dict())[name] = arg(v.type === 'satisfies_expression' ? kids(v)[0] : v);
+  }
 
-  const decl = (n: N, exported: boolean, annos: Annotation[], isDefault: boolean) => {
+  private decl(n: N, exported: boolean, annos: Annotation[], isDefault: boolean): boolean {
     switch (n.type) {
       case 'class_declaration':
       case 'abstract_class_declaration':
       case 'class': {
-        const t = emptyType(fld(n, 'name')?.text ?? 'default', 'class', 'typescript', path, n);
-
-        t.isAbstract = n.type === 'abstract_class_declaration';
-        t.isExported = exported;
-        t.annotations = [...annos, ...decorators(n)];
-        t.typeParams = typeParams(n);
-
-        for (const h of kids(kids(n).find((k) => k.type === 'class_heritage'))) {
-          if (h.type === 'extends_clause')
-            t.extends = [compact(fld(h, 'value')) + (fld(h, 'type_arguments')?.text ?? '')];
-          if (h.type === 'implements_clause') t.implements = kids(h).map((k) => compact(k));
-        }
-
-        members(t, fld(n, 'body'), false);
-        for (const fd of t.fields)
-          if (fd.isStatic && fd.value) f.constants[`${t.name}.${fd.name}`] = fd.value;
-        if (isDefault) f.reexports.push({ source: '', name: t.name, local: 'default' });
-        f.types.push(t);
-
-        return true;
+        return this.readClass(n, exported, annos, isDefault);
       }
       case 'interface_declaration': {
-        const t = emptyType(fld(n, 'name')!.text, 'interface', 'typescript', path, n);
-
-        t.isAbstract = true;
-        t.isExported = exported;
-        t.typeParams = typeParams(n);
-        t.extends = kids(kids(n).find((k) => k.type === 'extends_type_clause')).map((k) => compact(k));
-        members(t, fld(n, 'body'), true);
-        f.types.push(t);
-
-        return true;
+        return this.readInterface(n, exported);
       }
       case 'type_alias_declaration': {
-        // `type UserStore = InstanceType<typeof UserStore>` : c'est le magasin.
-        if (f.types.some((x) => x.name === fld(n, 'name')!.text && x.annotations[0]?.name === 'signalStore'))
-          return true;
-        const v = fld(n, 'value')!;
-        const t = emptyType(fld(n, 'name')!.text, 'alias', 'typescript', path, n);
-
-        t.isExported = exported;
-        t.typeParams = typeParams(n);
-        if (v.type === 'object_type') members(t, v, true);
-        else t.fields.push(mkField('=', compact(v), n));
-        f.types.push(t);
-
-        return true;
+        return this.readAlias(n, exported);
       }
       case 'enum_declaration': {
-        const t = emptyType(fld(n, 'name')!.text, 'enum', 'typescript', path, n);
-
-        t.isExported = exported;
-
-        for (const m of kids(fld(n, 'body'))) {
-          const name = (fld(m, 'name') ?? m).text;
-
-          t.variants.push(name);
-          const v = fld(m, 'value');
-          const s = v && str(v);
-
-          if (s) f.constants[`${t.name}.${name}`] = s;
-        }
-
-        f.types.push(t);
-
-        return true;
+        return this.readEnum(n, exported);
       }
       case 'function_declaration':
       case 'generator_function_declaration': {
-        {
-          const name = fld(n, 'name')?.text ?? 'default';
-
-          if (inReact(name, n, n, exported)) {
-            if (isDefault) f.reexports.push({ source: '', name, local: 'default' });
-
-            return true;
-          }
-        }
-
-        const fn = fill(emptyFn(fld(n, 'name')?.text ?? 'default', 'function', n), n);
-
-        fn.visibility = exported ? 'public' : 'private';
-        f.functions.push(fn);
-        for (const r of kids(fld(n, 'body')).filter((k) => k.type === 'return_statement'))
-          store(fn.name, kids(r)[0], n, exported, n);
-        if (isDefault) f.reexports.push({ source: '', name: fn.name, local: 'default' });
-
-        return true;
+        return this.readFunction(n, exported, isDefault);
       }
       case 'lexical_declaration':
       case 'variable_declaration':
         for (const d of kids(n).filter((k) => k.type === 'variable_declarator')) {
-          const v = fld(d, 'value');
-          const name = fld(d, 'name')!.text;
-
-          if (exported) exportedNames.add(name);
-          store(name, v, d, exported);
-          if (inReact(name, v, d, exported)) continue;
-          table(name, typeText(fld(d, 'type')), v);
-
-          if (isFnNode(v)) {
-            const fn = fill(emptyFn(name, 'function', d), v!);
-
-            fn.visibility = exported ? 'public' : 'private';
-            f.functions.push(fn);
-            store(name, fld(v!, 'body'), d, exported, v!);
-            continue;
-          }
-
-          collect(d, f.top, hooks);
-          let o = v;
-
-          while (o && TYPE_ASSERTION.test(o.type)) o = kids(o)[0] ?? null;
-          const s = o && str(o);
-
-          if (s) f.constants[name] = s;
-
-          // const TOPICS = { created: 'orders.created' } : chaque entrée devient une constante qualifiée.
-          const addProps = (a: Arg, prefix: string) => {
-            for (const [k, p] of Object.entries(a.props ?? {})) {
-              const s = p.str ?? p.gives;
-
-              if (s) f.constants[`${prefix}.${k}`] = s;
-              if (p.props) addProps(p, `${prefix}.${k}`);
-            }
-          };
-
-          const said =
-            typeText(fld(d, 'type')) || (v?.type === 'satisfies_expression' ? compact(kids(v)[1]) : '');
-
-          // Au-delà, ce sont des données, pas du code.
-          if (o && OBJECT_OR_ARRAY.test(o.type) && o.text.length < 40_000)
-            (f.objects ??= dict())[name] = { type: said, value: arg(o), line: line(d) };
-          if (o?.type === 'object') addProps(arg(o), name);
-          if (o?.type === 'call_expression' && fld(o, 'function')?.text === 'Object.freeze')
-            addProps(arg(kids(fld(o, 'arguments'))[0]), name);
-          const ty = typeText(fld(d, 'type'));
-
-          f.statics.push(
-            mkField(name, ty || (v?.type === 'new_expression' ? compact(fld(v, 'constructor')) : ''), d, {
-              visibility: exported ? 'public' : 'private',
-              isStatic: true,
-              readonly: true,
-              init: v ? compact(v) : undefined,
-            }),
-          );
+          this.readVariable(d, exported);
         }
 
         return true;
     }
 
     return false;
-  };
-
-  for (const n of kids(root)) {
-    if (n.type === 'import_statement') {
-      const src = fld(n, 'source')?.text.slice(1, -1) ?? '';
-      const clause = kids(n).find((k) => k.type === 'import_clause');
-
-      if (!clause) f.imports.push({ source: src, name: '', local: '' });
-
-      for (const c of kids(clause)) {
-        if (c.type === 'identifier') f.imports.push({ source: src, name: 'default', local: c.text });
-        else if (c.type === 'namespace_import')
-          f.imports.push({ source: src, name: '*', local: kids(c)[0].text });
-        else
-          for (const s of kids(c))
-            f.imports.push({
-              source: src,
-              name: fld(s, 'name')!.text,
-              local: (fld(s, 'alias') ?? fld(s, 'name'))!.text,
-            });
-      }
-    } else if (n.type === 'export_statement') {
-      const src = fld(n, 'source')?.text.slice(1, -1);
-      const d = fld(n, 'declaration');
-      const isDefault = has(n, 'default');
-
-      if (src !== undefined) {
-        const clause = kids(n).find((k) => k.type === 'export_clause');
-
-        if (!clause) f.reexports.push({ source: src, name: '*', local: '*' });
-        for (const s of kids(clause))
-          f.reexports.push({
-            source: src,
-            name: fld(s, 'name')!.text,
-            local: (fld(s, 'alias') ?? fld(s, 'name'))!.text,
-          });
-      } else if (d) {
-        if (!decl(d, true, decorators(n), isDefault)) collect(d, f.top, hooks);
-      } else {
-        const v = fld(n, 'value');
-
-        if (v?.type === 'identifier') f.reexports.push({ source: '', name: v.text, local: 'default' });
-        else if (v && inReact('default', v, n, true))
-          f.reexports.push({ source: '', name: 'default', local: 'default' });
-        else if (v) {
-          table('default', '', v);
-          collect(v, f.top, hooks);
-        }
-
-        for (const s of kids(kids(n).find((k) => k.type === 'export_clause'))) {
-          const name = fld(s, 'name')!.text;
-
-          exportedNames.add(name);
-          f.reexports.push({ source: '', name, local: (fld(s, 'alias') ?? fld(s, 'name'))!.text });
-        }
-      }
-    } else if (!decl(n, false, [], false)) collect(n, f.top, hooks);
   }
 
-  if (f.imports.some((i) => ROUTER_PACKAGE.test(i.source)))
-    for (const c of root.descendantsOfType(['call_expression', 'jsx_element'])) {
-      if (!c) continue;
+  private readClass(n: N, exported: boolean, annos: Annotation[], isDefault: boolean): boolean {
+    const t = emptyType(fld(n, 'name')?.text ?? 'default', 'class', 'typescript', this.path, n);
 
-      const name =
-        c.type === 'call_expression' ? (fld(c, 'function')?.text.replace(TYPE_ARGUMENTS, '') ?? '') : '';
+    t.isAbstract = n.type === 'abstract_class_declaration';
+    t.isExported = exported;
+    t.annotations = [...annos, ...decorators(n)];
+    t.typeParams = typeParams(n);
 
-      const r = c.type === 'jsx_element' ? routesIn(c, tools) : routesOf(c, name, tools);
-
-      if (!r) continue;
-
-      const owner =
-        c.parent?.type === 'variable_declarator'
-          ? fld(c.parent, 'name')!.text
-          : `routes@${c.startPosition.row + 1}`;
-
-      (f.routes ??= dict())[owner] = { ...r, text: 'react' };
+    for (const h of kids(kids(n).find((k) => k.type === 'class_heritage'))) {
+      if (h.type === 'extends_clause')
+        t.extends = [compact(fld(h, 'value')) + (fld(h, 'type_arguments')?.text ?? '')];
+      if (h.type === 'implements_clause') t.implements = kids(h).map((k) => compact(k));
     }
 
-  for (const t of f.types) if (exportedNames.has(t.name)) t.isExported = true;
+    members(t, fld(n, 'body'), false);
+    for (const fd of t.fields)
+      if (fd.isStatic && fd.value) this.f.constants[`${t.name}.${fd.name}`] = fd.value;
+    if (isDefault) this.f.reexports.push({ source: '', name: t.name, local: 'default' });
+    this.f.types.push(t);
 
-  return f;
+    return true;
+  }
+
+  private readFunction(n: N, exported: boolean, isDefault: boolean): boolean {
+    {
+      const name = fld(n, 'name')?.text ?? 'default';
+
+      if (this.inReact(name, n, n, exported)) {
+        if (isDefault) this.f.reexports.push({ source: '', name, local: 'default' });
+
+        return true;
+      }
+    }
+
+    const fn = fill(emptyFn(fld(n, 'name')?.text ?? 'default', 'function', n), n);
+
+    fn.visibility = exported ? 'public' : 'private';
+    this.f.functions.push(fn);
+    for (const r of kids(fld(n, 'body')).filter((k) => k.type === 'return_statement'))
+      this.store(fn.name, kids(r)[0], n, exported, n);
+    if (isDefault) this.f.reexports.push({ source: '', name: fn.name, local: 'default' });
+
+    return true;
+  }
+
+  private readAlias(n: N, exported: boolean): boolean {
+    // `type UserStore = InstanceType<typeof UserStore>` : c'est le magasin.
+    if (this.f.types.some((x) => x.name === fld(n, 'name')!.text && x.annotations[0]?.name === 'signalStore'))
+      return true;
+    const v = fld(n, 'value')!;
+    const t = emptyType(fld(n, 'name')!.text, 'alias', 'typescript', this.path, n);
+
+    t.isExported = exported;
+    t.typeParams = typeParams(n);
+    if (v.type === 'object_type') members(t, v, true);
+    else t.fields.push(mkField('=', compact(v), n));
+    this.f.types.push(t);
+
+    return true;
+  }
+
+  private readEnum(n: N, exported: boolean): boolean {
+    const t = emptyType(fld(n, 'name')!.text, 'enum', 'typescript', this.path, n);
+
+    t.isExported = exported;
+
+    for (const m of kids(fld(n, 'body'))) {
+      const name = (fld(m, 'name') ?? m).text;
+
+      t.variants.push(name);
+      const v = fld(m, 'value');
+      const s = v && str(v);
+
+      if (s) this.f.constants[`${t.name}.${name}`] = s;
+    }
+
+    this.f.types.push(t);
+
+    return true;
+  }
+
+  private readInterface(n: N, exported: boolean): boolean {
+    const t = emptyType(fld(n, 'name')!.text, 'interface', 'typescript', this.path, n);
+
+    t.isAbstract = true;
+    t.isExported = exported;
+    t.typeParams = typeParams(n);
+    t.extends = kids(kids(n).find((k) => k.type === 'extends_type_clause')).map((k) => compact(k));
+    members(t, fld(n, 'body'), true);
+    this.f.types.push(t);
+
+    return true;
+  }
+
+  private readVariable(d: N, exported: boolean): void {
+    const v = fld(d, 'value');
+    const name = fld(d, 'name')!.text;
+
+    if (exported) this.exportedNames.add(name);
+    this.store(name, v, d, exported);
+    if (this.inReact(name, v, d, exported)) return;
+    this.table(name, typeText(fld(d, 'type')), v);
+
+    if (isFnNode(v)) {
+      this.addFunction(name, d, v, exported);
+
+      return;
+    }
+
+    collect(d, this.f.top, hooks);
+    let o = v;
+
+    while (o && TYPE_ASSERTION.test(o.type)) o = kids(o)[0] ?? null;
+    const s = o && str(o);
+
+    if (s) this.f.constants[name] = s;
+
+    // const TOPICS = { created: 'orders.created' } : chaque entrée devient une constante qualifiée.
+    const addProps = (a: Arg, prefix: string) => {
+      for (const [k, p] of Object.entries(a.props ?? {})) {
+        const s = p.str ?? p.gives;
+
+        if (s) this.f.constants[`${prefix}.${k}`] = s;
+        if (p.props) addProps(p, `${prefix}.${k}`);
+      }
+    };
+
+    const said = typeText(fld(d, 'type')) || (v?.type === 'satisfies_expression' ? compact(kids(v)[1]) : '');
+
+    // Au-delà, ce sont des données, pas du code.
+    if (o && OBJECT_OR_ARRAY.test(o.type) && o.text.length < 40_000)
+      (this.f.objects ??= dict())[name] = { type: said, value: arg(o), line: line(d) };
+    if (o?.type === 'object') addProps(arg(o), name);
+    if (o?.type === 'call_expression' && fld(o, 'function')?.text === 'Object.freeze')
+      addProps(arg(kids(fld(o, 'arguments'))[0]), name);
+    const ty = typeText(fld(d, 'type'));
+
+    this.f.statics.push(
+      mkField(name, ty || (v?.type === 'new_expression' ? compact(fld(v, 'constructor')) : ''), d, {
+        visibility: exported ? 'public' : 'private',
+        isStatic: true,
+        readonly: true,
+        init: v ? compact(v) : undefined,
+      }),
+    );
+  }
+
+  private addFunction(name: string, d: N, v: N | null, exported: boolean): void {
+    const fn = fill(emptyFn(name, 'function', d), v!);
+
+    fn.visibility = exported ? 'public' : 'private';
+    this.f.functions.push(fn);
+    this.store(name, fld(v!, 'body'), d, exported, v!);
+  }
 }

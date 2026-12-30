@@ -138,38 +138,178 @@ export function signalStore(
   tools: Tools,
   owner?: N,
 ): TypeDecl | undefined {
-  const kind = callee(v);
+  return new SignalStoreReader(root, tools, owner).run(name, v, file, at);
+}
 
-  if (kind !== 'signalStore' && kind !== 'signalStoreFeature') return undefined;
-  const t = emptyType(name, 'class', 'typescript', file, at);
-
-  t.annotations = [annotation(kind, kind)];
-
-  const add = (f: ReturnType<typeof mkField>) => {
-    if (!t.fields.some((x) => x.name === f.name)) t.fields.push(f);
-  };
-
-  const params = (f: N) => kids(fld(f, 'parameters') ?? fld(f, 'parameter'));
-
+class SignalStoreReader {
+  private readonly tools: Tools;
+  private readonly owner: N | undefined;
+  private readonly root: N;
+  private t!: TypeDecl;
   // `withX(config)` : ses appels à `config.load()` visent la fonction que donne le magasin.
-  let config: Names['config'];
+  private config: Names['config'] | undefined;
 
-  if (owner) {
-    const p = params(owner)[0];
-    const pat = p && (fld(p, 'pattern') ?? p);
-
-    if (pat)
-      config = {
-        name: pat.type === 'identifier' ? pat.text : undefined,
-        members: new Set(pat.type === 'object_pattern' ? kids(pat).map((k) => k.text.split(KEY_END)[0]) : []),
-        prefix: `$${name}$`,
-      };
+  constructor(root: N, tools: Tools, owner?: N) {
+    this.tools = tools;
+    this.owner = owner;
+    this.root = root;
   }
 
-  const names = (f: N, block: N | null): Names => {
-    const n: Names = { self: [], members: new Set(), config };
+  run(name: string, v: N | null, file: string, at: N): TypeDecl | undefined {
+    const kind = callee(v);
 
-    params(f).forEach((p, i) => {
+    if (kind !== 'signalStore' && kind !== 'signalStoreFeature') return undefined;
+
+    this.t = emptyType(name, 'class', 'typescript', file, at);
+
+    this.t.annotations = [annotation(kind, kind)];
+
+    if (this.owner) {
+      const p = this.params(this.owner)[0];
+      const pat = p && (fld(p, 'pattern') ?? p);
+
+      if (pat)
+        this.config = {
+          name: pat.type === 'identifier' ? pat.text : undefined,
+          members: new Set(
+            pat.type === 'object_pattern' ? kids(pat).map((k) => k.text.split(KEY_END)[0]) : [],
+          ),
+          prefix: `$${name}$`,
+        };
+    }
+
+    kids(fld(v!, 'arguments')).forEach(this.feature);
+
+    return this.t;
+  }
+
+  private readonly feature = (x: N | null): void => {
+    const f = bare(x);
+    const kind = callee(f);
+
+    if (!f || !kind) return;
+    const a = kids(fld(f, 'arguments'));
+    const first = bare(a[0]);
+
+    if (kind === 'withFeature') {
+      if (isFn(first)) {
+        const r = returned(first);
+        const n = this.names(first, r.block);
+
+        this.custom(r.obj, n);
+      }
+
+      return;
+    }
+
+    if (kind === 'withState') {
+      this.readState(first);
+
+      return;
+    }
+
+    if (kind === 'withEntities') {
+      for (const k of ['entities', 'entityMap', 'ids'])
+        this.add(mkField(k, '', f, { annotations: [annotation('état', '')] }));
+
+      return;
+    }
+
+    if (!STORE_FEATURE_WITH_MEMBERS.test(kind)) {
+      this.custom(f, { self: [], members: new Set() });
+
+      return;
+    }
+
+    const r = isFn(first) ? returned(first) : { obj: first, block: null };
+
+    const n: Names = isFn(first)
+      ? this.names(first, r.block)
+      : { self: [], members: new Set(), config: this.config };
+
+    this.readBlock(r, n);
+
+    for (const p of kids(r.obj)) {
+      this.readProperty(p, kind, first, n);
+    }
+  };
+
+  private readProperty(p: N, kind: string, first: N | null, n: Names): void {
+    const key =
+      (fld(p, 'key') ?? fld(p, 'name'))?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : '');
+
+    const val = p.type === 'method_definition' ? p : bare(fld(p, 'value'));
+
+    if (!key) return;
+
+    if (p.type === 'shorthand_property_identifier') {
+      const m = this.t.methods.find((q) => q.name === key);
+
+      if (m) m.visibility = 'public';
+
+      return;
+    }
+
+    if (STORE_FEATURE_WITH_FUNCTIONS.test(kind) && isFn(val)) {
+      const own =
+        kind === 'withHooks' && !isFn(first)
+          ? { ...n, self: this.params(val).map((q) => (fld(q, 'pattern') ?? q).text) }
+          : n;
+
+      this.method(key, p, val, own);
+    } else if (val)
+      this.add(
+        mkField(key, injected(val), p, {
+          init: swap(compact(val, 6000), n),
+          visibility: key.startsWith('_') ? 'private' : 'public',
+          annotations: kind === 'withComputed' ? [annotation('computed', '')] : [],
+        }),
+      );
+  }
+
+  private readBlock(r: { obj: N | null; block: N | null }, n: Names): void {
+    for (const k of kids(r.block)) {
+      if (isFn(k)) this.method(fld(k, 'name')!.text, k, k, n, true);
+
+      for (const d of kids(k).filter((q) => q.type === 'variable_declarator')) {
+        const v = bare(fld(d, 'value'));
+
+        if (isFn(v)) this.method(fld(d, 'name')!.text, d, v, n, true);
+        else if (injected(v))
+          this.add(
+            mkField(fld(d, 'name')!.text, injected(v), d, { visibility: 'private', init: compact(v) }),
+          );
+      }
+    }
+  }
+
+  private readState(first: N | null): void {
+    let o = isFn(first) ? returned(first).obj : first;
+
+    if (o?.type === 'identifier') o = this.objectNamed(o.text);
+
+    for (const p of kids(o)) {
+      const k = fld(p, 'key')?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : '');
+
+      if (k)
+        this.add(
+          mkField(k, '', p, { init: compact(fld(p, 'value')), annotations: [annotation('état', '')] }),
+        );
+    }
+  }
+
+  private add(f: ReturnType<typeof mkField>): void {
+    if (!this.t.fields.some((x) => x.name === f.name)) this.t.fields.push(f);
+  }
+
+  private params(f: N): N[] {
+    return kids(fld(f, 'parameters') ?? fld(f, 'parameter'));
+  }
+
+  private names(f: N, block: N | null): Names {
+    const n: Names = { self: [], members: new Set(), config: this.config };
+
+    this.params(f).forEach((p, i) => {
       const pat = fld(p, 'pattern') ?? (p.type === 'identifier' ? p : null);
       // `(store, http = inject(Http))` : un service donné par défaut est un champ comme un autre.
       const type = injected(fld(p, 'value'));
@@ -177,7 +317,7 @@ export function signalStore(
       if (pat?.type === 'identifier' && i > 0) {
         n.members.add(pat.text);
 
-        add(
+        this.add(
           mkField(pat.text, type || (fld(p, 'type')?.text.replace(TYPE_COLON, '') ?? ''), p, {
             visibility: 'private',
             init: compact(fld(p, 'value')),
@@ -196,135 +336,36 @@ export function signalStore(
     }
 
     return n;
-  };
+  }
 
-  const method = (key: string, at: N, f: N, n: Names, hidden = false) => {
-    const m = asMethod(tools.fill(emptyFn(key, 'method', at), f), n);
+  private method(key: string, at: N, f: N, n: Names, hidden = false): void {
+    const m = asMethod(this.tools.fill(emptyFn(key, 'method', at), f), n);
 
     if (hidden || key.startsWith('_') || key.startsWith('$')) m.visibility = 'private';
-    if (!t.methods.some((x) => x.name === key)) t.methods.push(m);
-  };
+    if (!this.t.methods.some((x) => x.name === key)) this.t.methods.push(m);
+  }
 
-  const objectNamed = (id: string): N | null => {
-    for (const scope of [owner, root])
+  private objectNamed(id: string): N | null {
+    for (const scope of [this.owner, this.root])
       for (const d of scope?.descendantsOfType('variable_declarator') ?? [])
         if (d && fld(d, 'name')?.text === id) return bare(fld(d, 'value'));
 
     return null;
-  };
-
-  const feature = (x: N | null): void => {
-    const f = bare(x);
-    const kind = callee(f);
-
-    if (!f || !kind) return;
-    const a = kids(fld(f, 'arguments'));
-    const first = bare(a[0]);
-
-    if (kind === 'withFeature') {
-      if (isFn(first)) {
-        const r = returned(first);
-        const n = names(first, r.block);
-
-        custom(r.obj, n);
-      }
-
-      return;
-    }
-
-    if (kind === 'withState') {
-      let o = isFn(first) ? returned(first).obj : first;
-
-      if (o?.type === 'identifier') o = objectNamed(o.text);
-
-      for (const p of kids(o)) {
-        const k = fld(p, 'key')?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : '');
-
-        if (k)
-          add(mkField(k, '', p, { init: compact(fld(p, 'value')), annotations: [annotation('état', '')] }));
-      }
-
-      return;
-    }
-
-    if (kind === 'withEntities') {
-      for (const k of ['entities', 'entityMap', 'ids'])
-        add(mkField(k, '', f, { annotations: [annotation('état', '')] }));
-
-      return;
-    }
-
-    if (!STORE_FEATURE_WITH_MEMBERS.test(kind)) {
-      custom(f, { self: [], members: new Set() });
-
-      return;
-    }
-
-    const r = isFn(first) ? returned(first) : { obj: first, block: null };
-    const n: Names = isFn(first) ? names(first, r.block) : { self: [], members: new Set(), config };
-
-    for (const k of kids(r.block)) {
-      if (isFn(k)) method(fld(k, 'name')!.text, k, k, n, true);
-
-      for (const d of kids(k).filter((q) => q.type === 'variable_declarator')) {
-        const v = bare(fld(d, 'value'));
-
-        if (isFn(v)) method(fld(d, 'name')!.text, d, v, n, true);
-        else if (injected(v))
-          add(mkField(fld(d, 'name')!.text, injected(v), d, { visibility: 'private', init: compact(v) }));
-      }
-    }
-
-    for (const p of kids(r.obj)) {
-      const key =
-        (fld(p, 'key') ?? fld(p, 'name'))?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : '');
-
-      const val = p.type === 'method_definition' ? p : bare(fld(p, 'value'));
-
-      if (!key) continue;
-
-      if (p.type === 'shorthand_property_identifier') {
-        const m = t.methods.find((q) => q.name === key);
-
-        if (m) m.visibility = 'public';
-        continue;
-      }
-
-      if (STORE_FEATURE_WITH_FUNCTIONS.test(kind) && isFn(val)) {
-        const own =
-          kind === 'withHooks' && !isFn(first)
-            ? { ...n, self: params(val).map((q) => (fld(q, 'pattern') ?? q).text) }
-            : n;
-
-        method(key, p, val, own);
-      } else if (val)
-        add(
-          mkField(key, injected(val), p, {
-            init: swap(compact(val, 6000), n),
-            visibility: key.startsWith('_') ? 'private' : 'public',
-            annotations: kind === 'withComputed' ? [annotation('computed', '')] : [],
-          }),
-        );
-    }
-  };
+  }
 
   /** `withServerResource({ load: () => … })` : un parent, et les fonctions qu'on lui confie. */
-  const custom = (f: N | null, n: Names): void => {
+  private custom(f: N | null, n: Names): void {
     const name = callee(f);
 
     if (!STORE_FEATURE.test(name)) return;
-    if (!t.extends.includes(name)) t.extends.push(name);
+    if (!this.t.extends.includes(name)) this.t.extends.push(name);
 
     for (const a of kids(fld(f!, 'arguments')))
       for (const p of kids(bare(a))) {
         const v = p.type === 'method_definition' ? p : bare(fld(p, 'value'));
         const k = (fld(p, 'key') ?? fld(p, 'name'))?.text;
 
-        if (k && isFn(v)) method(`$${name}$${k}`, p, v, { ...n, config }, true);
+        if (k && isFn(v)) this.method(`$${name}$${k}`, p, v, { ...n, config: this.config }, true);
       }
-  };
-
-  kids(fld(v!, 'arguments')).forEach(feature);
-
-  return t;
+  }
 }

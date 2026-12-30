@@ -1,4 +1,4 @@
-import type { Loc, Snapshot } from '../model.ts';
+import type { Loc, Snapshot, EdgeKind, TypeDecl } from '../model.ts';
 import type { Diagram } from './parse.ts';
 
 const NON_ALPHANUMERIC = /[^a-z0-9]/g;
@@ -29,229 +29,297 @@ export function conform(s: Snapshot, d: Diagram): Conformity {
 }
 
 function modules(s: Snapshot, d: Diagram): Conformity {
-  const res: Conformity = { matched: [], deviations: [], respected: 0 };
+  return new ModuleCheck(s, d).run();
+}
+
+class ModuleCheck {
+  private readonly s: Snapshot;
+  private readonly d: Diagram;
+  private readonly res: Conformity = { matched: [], deviations: [], respected: 0 };
   // Un nœud désigne un module (nom, chemin, alias réseau), un package ou un canal.
-  const elements = new Map<string, string>();
+  private readonly elements = new Map<string, string>();
+  private readonly map = new Map<string, string>();
+  private readonly label = new Map<string, string>();
+  private readonly real = new Map<string, { locs: Loc[]; how: string }>();
+  private readonly wanted = new Set<string>();
+  private known!: Set<string>;
 
-  const put = (k: string, v: string) => {
-    if (k && !elements.has(k)) elements.set(k, v);
-  };
+  constructor(s: Snapshot, d: Diagram) {
+    this.s = s;
+    this.d = d;
+  }
 
-  for (const p of s.projects)
-    if (p.files || !s.projects.some((q) => q.files && q.name === p.name)) {
-      put(norm(p.name), `p:${p.id}`);
-      put(norm(p.id), `p:${p.id}`);
+  run(): Conformity {
+    this.indexElements();
+
+    this.matchNodes();
+
+    this.readLinks();
+
+    this.checkWanted();
+    this.known = new Set(this.map.values());
+
+    this.findUndrawn();
+
+    return this.res;
+  }
+
+  private indexElements(): void {
+    for (const p of this.s.projects)
+      if (p.files || !this.s.projects.some((q) => q.files && q.name === p.name)) {
+        this.put(norm(p.name), `p:${p.id}`);
+        this.put(norm(p.id), `p:${p.id}`);
+      }
+
+    for (const l of this.s.links)
+      if (l.channel) {
+        this.put(norm(l.label), `c:${l.channel}`);
+        this.put(norm(l.channel), `c:${l.channel}`);
+      }
+
+    for (const i of this.s.interfaces)
+      if (i.kind === 'message' && i.resolved) this.put(norm(i.channel!), `c:${i.tech}:${i.channel}`);
+
+    for (const p of this.s.projects) p.aliases.forEach((a) => this.put(norm(a), `p:${p.id}`));
+
+    for (const m of this.s.modules) this.put(norm(m.name), `m:${m.id}`);
+  }
+
+  private matchNodes(): void {
+    for (const n of [...this.d.nodes, ...this.d.groups]) {
+      const first = n.label.split('\n')[0].replace(MARKUP_TAG, '').trim();
+
+      this.label.set(n.id, first);
+      const e = this.elements.get(norm(first)) ?? this.elements.get(norm(n.id));
+
+      if (e) {
+        this.map.set(n.id, e);
+        this.res.matched.push({ node: first, element: e });
+      }
     }
 
-  for (const l of s.links)
-    if (l.channel) {
-      put(norm(l.label), `c:${l.channel}`);
-      put(norm(l.channel), `c:${l.channel}`);
+    for (const n of this.d.nodes)
+      if (!this.map.has(n.id))
+        this.res.deviations.push({
+          key: `inconnu|${n.id}`,
+          kind: 'inconnu',
+          title: `« ${this.label.get(n.id)} » du diagramme n’existe pas dans le code`,
+          detail: 'Aucun module, package ou canal ne porte ce nom.',
+          locs: [],
+        });
+  }
+
+  private readLinks(): void {
+    for (const l of this.s.links) {
+      if (l.kind === 'library' && !this.s.refs.some((r) => r.from === l.from && r.to === l.to && r.uses))
+        continue;
+
+      this.link(
+        `p:${l.from}`,
+        `p:${l.to}`,
+        l.evidence,
+        l.kind === 'library' ? 'bibliothèque' : `${l.kind} ${l.label}`,
+      );
     }
 
-  for (const i of s.interfaces)
-    if (i.kind === 'message' && i.resolved) put(norm(i.channel!), `c:${i.tech}:${i.channel}`);
-  for (const p of s.projects) p.aliases.forEach((a) => put(norm(a), `p:${p.id}`));
-  for (const m of s.modules) put(norm(m.name), `m:${m.id}`);
+    for (const i of this.s.interfaces)
+      if (i.kind === 'message' && i.resolved) {
+        const c = `c:${i.tech}:${i.channel}`;
 
-  const map = new Map<string, string>();
-  const label = new Map<string, string>();
+        if (i.role === 'publish') this.link(`p:${i.project}`, c, [i.loc], 'émission');
+        else this.link(c, `p:${i.project}`, [i.loc], 'abonnement');
+      }
 
-  for (const n of [...d.nodes, ...d.groups]) {
-    const first = n.label.split('\n')[0].replace(MARKUP_TAG, '').trim();
+    for (const e of this.s.moduleEdges) this.link(`m:${e.from}`, `m:${e.to}`, [], `${e.weight} fichier(s)`);
+  }
 
-    label.set(n.id, first);
-    const e = elements.get(norm(first)) ?? elements.get(norm(n.id));
+  private checkWanted(): void {
+    for (const e of this.d.edges)
+      for (const a of this.expand(e.from))
+        for (const b of this.expand(e.to)) {
+          const [x, y] = [this.map.get(a), this.map.get(b)];
 
-    if (e) {
-      map.set(n.id, e);
-      res.matched.push({ node: first, element: e });
+          if (!x || !y) continue;
+          this.wanted.add(`${x}>${y}`);
+          if (this.real.has(`${x}>${y}`)) this.res.respected++;
+          // Un lien entre groupes autorise sans exiger chaque combinaison.
+          else if (a === e.from && b === e.to)
+            this.res.deviations.push({
+              key: `manquant|${x}>${y}`,
+              kind: 'manquant',
+              title: `Lien prévu mais absent : ${this.label.get(a)} → ${this.label.get(b)}`,
+              detail: `Présent dans le diagramme${e.label ? ` (« ${e.label} »)` : ''}, introuvable dans le code.`,
+              locs: [],
+            });
+        }
+  }
+
+  private findUndrawn(): void {
+    for (const [k, v] of this.real) {
+      const [a, b] = k.split('>');
+
+      if (!this.known.has(a) || !this.known.has(b) || this.wanted.has(k) || a === b) continue;
+      // Un lien par message direct est couvert si le canal intermédiaire est dessiné.
+      if (
+        MESSAGE_PREFIX.test(v.how) &&
+        !v.how.includes(', ') &&
+        this.s.links.some(
+          (l) =>
+            l.kind === 'message' &&
+            `p:${l.from}` === a &&
+            `p:${l.to}` === b &&
+            this.known.has(`c:${l.channel}`),
+        )
+      )
+        continue;
+      const nm = (e: string) => [...this.map].find(([, x]) => x === e)?.[0];
+
+      this.res.deviations.push({
+        key: `imprévu|${k}`,
+        kind: 'imprévu',
+        title: `Lien non prévu : ${this.label.get(nm(a)!)} → ${this.label.get(nm(b)!)}`,
+        detail: `Présent dans le code (${v.how}), absent du diagramme.`,
+        locs: v.locs.slice(0, 3),
+      });
     }
   }
 
-  for (const n of d.nodes)
-    if (!map.has(n.id))
-      res.deviations.push({
-        key: `inconnu|${n.id}`,
-        kind: 'inconnu',
-        title: `« ${label.get(n.id)} » du diagramme n’existe pas dans le code`,
-        detail: 'Aucun module, package ou canal ne porte ce nom.',
-        locs: [],
-      });
+  private put(k: string, v: string): void {
+    if (k && !this.elements.has(k)) this.elements.set(k, v);
+  }
 
-  const real = new Map<string, { locs: Loc[]; how: string }>();
-
-  const link = (a: string, b: string, locs: Loc[], how: string) => {
+  private link(a: string, b: string, locs: Loc[], how: string): void {
     const k = `${a}>${b}`;
-    const o = real.get(k);
+    const o = this.real.get(k);
 
     if (o) {
       if (!o.how.includes(how)) o.how += `, ${how}`;
-    } else real.set(k, { locs, how });
-  };
-
-  for (const l of s.links) {
-    if (l.kind === 'library' && !s.refs.some((r) => r.from === l.from && r.to === l.to && r.uses)) continue;
-
-    link(
-      `p:${l.from}`,
-      `p:${l.to}`,
-      l.evidence,
-      l.kind === 'library' ? 'bibliothèque' : `${l.kind} ${l.label}`,
-    );
+    } else this.real.set(k, { locs, how });
   }
 
-  for (const i of s.interfaces)
-    if (i.kind === 'message' && i.resolved) {
-      const c = `c:${i.tech}:${i.channel}`;
-
-      if (i.role === 'publish') link(`p:${i.project}`, c, [i.loc], 'émission');
-      else link(c, `p:${i.project}`, [i.loc], 'abonnement');
-    }
-
-  for (const e of s.moduleEdges) link(`m:${e.from}`, `m:${e.to}`, [], `${e.weight} fichier(s)`);
-
-  const members = (g: string): string[] => [
-    ...d.nodes.filter((n) => n.group === g).map((n) => n.id),
-    ...d.groups.filter((x) => x.parent === g).flatMap((x) => members(x.id)),
-  ];
-
-  const expand = (id: string) => (map.has(id) || !d.groups.some((g) => g.id === id) ? [id] : members(id));
-  const wanted = new Set<string>();
-
-  for (const e of d.edges)
-    for (const a of expand(e.from))
-      for (const b of expand(e.to)) {
-        const [x, y] = [map.get(a), map.get(b)];
-
-        if (!x || !y) continue;
-        wanted.add(`${x}>${y}`);
-        if (real.has(`${x}>${y}`)) res.respected++;
-        // Un lien entre groupes autorise sans exiger chaque combinaison.
-        else if (a === e.from && b === e.to)
-          res.deviations.push({
-            key: `manquant|${x}>${y}`,
-            kind: 'manquant',
-            title: `Lien prévu mais absent : ${label.get(a)} → ${label.get(b)}`,
-            detail: `Présent dans le diagramme${e.label ? ` (« ${e.label} »)` : ''}, introuvable dans le code.`,
-            locs: [],
-          });
-      }
-
-  const known = new Set(map.values());
-
-  for (const [k, v] of real) {
-    const [a, b] = k.split('>');
-
-    if (!known.has(a) || !known.has(b) || wanted.has(k) || a === b) continue;
-    // Un lien par message direct est couvert si le canal intermédiaire est dessiné.
-    if (
-      MESSAGE_PREFIX.test(v.how) &&
-      !v.how.includes(', ') &&
-      s.links.some(
-        (l) =>
-          l.kind === 'message' && `p:${l.from}` === a && `p:${l.to}` === b && known.has(`c:${l.channel}`),
-      )
-    )
-      continue;
-    const nm = (e: string) => [...map].find(([, x]) => x === e)?.[0];
-
-    res.deviations.push({
-      key: `imprévu|${k}`,
-      kind: 'imprévu',
-      title: `Lien non prévu : ${label.get(nm(a)!)} → ${label.get(nm(b)!)}`,
-      detail: `Présent dans le code (${v.how}), absent du diagramme.`,
-      locs: v.locs.slice(0, 3),
-    });
+  private members(g: string): string[] {
+    return [
+      ...this.d.nodes.filter((n) => n.group === g).map((n) => n.id),
+      ...this.d.groups.filter((x) => x.parent === g).flatMap((x) => this.members(x.id)),
+    ];
   }
 
-  return res;
+  private expand(id: string): string[] {
+    return this.map.has(id) || !this.d.groups.some((g) => g.id === id) ? [id] : this.members(id);
+  }
 }
 
 function classes(s: Snapshot, d: Diagram): Conformity {
-  const res: Conformity = { matched: [], deviations: [], respected: 0 };
-  const map = new Map<string, string>();
+  return new ClassCheck(s, d).run();
+}
 
-  for (const n of d.nodes) {
-    const t =
-      s.types.find((x) => x.name === n.label) ??
-      s.types.find((x) => x.name === n.id) ??
-      s.types.find((x) => norm(x.name) === norm(n.label));
+class ClassCheck {
+  private readonly d: Diagram;
+  private readonly s: Snapshot;
+  private readonly res: Conformity = { matched: [], deviations: [], respected: 0 };
+  private readonly map = new Map<string, string>();
+  private has!: Map<string, EdgeKind>;
+  private by!: Map<string, TypeDecl>;
+  private readonly wanted = new Set<string>();
+  private known!: Set<string>;
 
-    if (!t) {
-      res.deviations.push({
-        key: `inconnu|${n.id}`,
-        kind: 'inconnu',
-        title: `Type prévu mais absent : ${n.label}`,
-        detail: 'Aucun type du code ne porte ce nom.',
-        locs: [],
-      });
+  constructor(s: Snapshot, d: Diagram) {
+    this.d = d;
+    this.s = s;
+  }
 
-      continue;
+  run(): Conformity {
+    this.matchNodes();
+    this.has = new Map(this.s.typeEdges.map((e) => [`${e.from}>${e.to}`, e.kind]));
+
+    this.by = new Map(this.s.types.map((t) => [t.id, t]));
+
+    this.checkEdges();
+    this.known = new Set(this.map.values());
+
+    this.findUndrawn();
+
+    return this.res;
+  }
+
+  private matchNodes(): void {
+    for (const n of this.d.nodes) {
+      const t =
+        this.s.types.find((x) => x.name === n.label) ??
+        this.s.types.find((x) => x.name === n.id) ??
+        this.s.types.find((x) => norm(x.name) === norm(n.label));
+
+      if (!t) {
+        this.res.deviations.push({
+          key: `inconnu|${n.id}`,
+          kind: 'inconnu',
+          title: `Type prévu mais absent : ${n.label}`,
+          detail: 'Aucun type du code ne porte ce nom.',
+          locs: [],
+        });
+
+        continue;
+      }
+
+      this.map.set(n.id, t.id);
+      this.res.matched.push({ node: n.label, element: t.id });
+
+      for (const m of n.members) {
+        const name = METHOD_NAME.exec(m)?.[1] ?? LAST_NAME.exec(m.replace(TYPE_SUFFIX, ''))?.[1];
+
+        if (!name || m.startsWith('…') || t.variants.includes(name)) continue;
+        if (
+          !t.methods.some((x) => x.name === name) &&
+          !t.fields.some((x) => x.name === name) &&
+          !m.includes('…')
+        )
+          this.res.deviations.push({
+            key: `membre|${t.id}.${name}`,
+            kind: 'manquant',
+            title: `Membre prévu mais absent : ${t.name}.${name}`,
+            detail: `Déclaré dans le diagramme : \`${m}\`.`,
+            locs: [{ file: t.file, line: t.line }],
+          });
+      }
     }
+  }
 
-    map.set(n.id, t.id);
-    res.matched.push({ node: n.label, element: t.id });
+  private checkEdges(): void {
+    for (const e of this.d.edges) {
+      const [a, b] = [this.map.get(e.from), this.map.get(e.to)];
 
-    for (const m of n.members) {
-      const name = METHOD_NAME.exec(m)?.[1] ?? LAST_NAME.exec(m.replace(TYPE_SUFFIX, ''))?.[1];
+      if (!a || !b) continue;
+      const k = `${a}>${b}`;
 
-      if (!name || m.startsWith('…') || t.variants.includes(name)) continue;
-      if (
-        !t.methods.some((x) => x.name === name) &&
-        !t.fields.some((x) => x.name === name) &&
-        !m.includes('…')
-      )
-        res.deviations.push({
-          key: `membre|${t.id}.${name}`,
+      this.wanted.add(k);
+      const got = this.has.get(k);
+      const inherit = (x?: string) => x === 'extends' || x === 'implements';
+
+      if (got && (!inherit(e.kind) || inherit(got))) this.res.respected++;
+      else
+        this.res.deviations.push({
+          key: `manquant|${k}`,
           kind: 'manquant',
-          title: `Membre prévu mais absent : ${t.name}.${name}`,
-          detail: `Déclaré dans le diagramme : \`${m}\`.`,
-          locs: [{ file: t.file, line: t.line }],
+          title: `Relation prévue mais absente : ${this.by.get(a)!.name} → ${this.by.get(b)!.name}`,
+          detail: `Le diagramme attend « ${e.kind} »${got ? `, le code a « ${got} »` : ''}.`,
+          locs: [{ file: this.by.get(a)!.file, line: this.by.get(a)!.line }],
         });
     }
   }
 
-  const has = new Map(s.typeEdges.map((e) => [`${e.from}>${e.to}`, e.kind]));
-  const by = new Map(s.types.map((t) => [t.id, t]));
-  const wanted = new Set<string>();
+  private findUndrawn(): void {
+    for (const [k, kind] of this.has) {
+      const i = k.indexOf('>');
+      const [a, b] = [k.slice(0, i), k.slice(i + 1)];
 
-  for (const e of d.edges) {
-    const [a, b] = [map.get(e.from), map.get(e.to)];
-
-    if (!a || !b) continue;
-    const k = `${a}>${b}`;
-
-    wanted.add(k);
-    const got = has.get(k);
-    const inherit = (x?: string) => x === 'extends' || x === 'implements';
-
-    if (got && (!inherit(e.kind) || inherit(got))) res.respected++;
-    else
-      res.deviations.push({
-        key: `manquant|${k}`,
-        kind: 'manquant',
-        title: `Relation prévue mais absente : ${by.get(a)!.name} → ${by.get(b)!.name}`,
-        detail: `Le diagramme attend « ${e.kind} »${got ? `, le code a « ${got} »` : ''}.`,
-        locs: [{ file: by.get(a)!.file, line: by.get(a)!.line }],
-      });
+      if (this.known.has(a) && this.known.has(b) && !this.wanted.has(k))
+        this.res.deviations.push({
+          key: `imprévu|${k}`,
+          kind: 'imprévu',
+          title: `Relation non prévue : ${this.by.get(a)!.name} → ${this.by.get(b)!.name}`,
+          detail: `Le code a « ${kind} », absent du diagramme.`,
+          locs: [{ file: this.by.get(a)!.file, line: this.by.get(a)!.line }],
+        });
+    }
   }
-
-  const known = new Set(map.values());
-
-  for (const [k, kind] of has) {
-    const i = k.indexOf('>');
-    const [a, b] = [k.slice(0, i), k.slice(i + 1)];
-
-    if (known.has(a) && known.has(b) && !wanted.has(k))
-      res.deviations.push({
-        key: `imprévu|${k}`,
-        kind: 'imprévu',
-        title: `Relation non prévue : ${by.get(a)!.name} → ${by.get(b)!.name}`,
-        detail: `Le code a « ${kind} », absent du diagramme.`,
-        locs: [{ file: by.get(a)!.file, line: by.get(a)!.line }],
-      });
-  }
-
-  return res;
 }

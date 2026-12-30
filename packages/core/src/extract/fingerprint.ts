@@ -69,29 +69,8 @@ function mask(text: string, spans: number[][]): string {
 
 /** Pose une empreinte sur chaque déclaration, pour savoir plus tard laquelle a vraiment changé. */
 export function fingerprint(f: FileFacts, source: string, root: N): void {
-  const aside = root
-    .descendantsOfType(ASIDE)
-    .filter((n) => n !== null)
-    .map((n) => [n.startIndex, n.endIndex]);
+  const bare = mask(source, asideSpans(f, root));
 
-  // `export … from` et `mod x;` ne font que relayer.
-  for (const n of root.descendantsOfType(['export_statement', 'mod_item']))
-    if (n && (n.type === 'mod_item' ? !n.childForFieldName('body') : n.childForFieldName('source')))
-      aside.push([n.startIndex, n.endIndex]);
-
-  // Les tests écrits à côté du code Rust ne changent pas ce que fait le programme.
-  if (f.lang === 'rust')
-    for (const m of root.descendantsOfType('mod_item')) {
-      if (!m) continue;
-      let p = m.previousNamedSibling;
-
-      while (p?.type === 'attribute_item' && !RUST_TEST_CONFIG.test(p.text)) p = p.previousNamedSibling;
-      if (p?.type === 'attribute_item') aside.push([p.startIndex, m.endIndex]);
-    }
-
-  const bare = mask(source, aside);
-
-  type Part = { span?: Span; code?: string };
   const whole: Part = { span: [0, source.length] };
 
   const sign = (p: Part, inner: Part[] = []) => {
@@ -131,3 +110,30 @@ export function fingerprint(f: FileFacts, source: string, root: N): void {
   for (const p of [...parts, ...f.types, ...f.types.flatMap((t) => [...t.methods, ...t.fields]), f.top])
     delete p.span;
 }
+
+/** Ce qui ne compte pas dans l'empreinte : commentaires, relais, tests écrits à côté du code. */
+function asideSpans(f: FileFacts, root: N) {
+  const aside = root
+    .descendantsOfType(ASIDE)
+    .filter((n) => n !== null)
+    .map((n) => [n.startIndex, n.endIndex]);
+
+  // `export … from` et `mod x;` ne font que relayer.
+  for (const n of root.descendantsOfType(['export_statement', 'mod_item']))
+    if (n && (n.type === 'mod_item' ? !n.childForFieldName('body') : n.childForFieldName('source')))
+      aside.push([n.startIndex, n.endIndex]);
+
+  // Les tests écrits à côté du code Rust ne changent pas ce que fait le programme.
+  if (f.lang === 'rust')
+    for (const m of root.descendantsOfType('mod_item')) {
+      if (!m) continue;
+      let p = m.previousNamedSibling;
+
+      while (p?.type === 'attribute_item' && !RUST_TEST_CONFIG.test(p.text)) p = p.previousNamedSibling;
+      if (p?.type === 'attribute_item') aside.push([p.startIndex, m.endIndex]);
+    }
+
+  return aside;
+}
+
+type Part = { span?: Span; code?: string };

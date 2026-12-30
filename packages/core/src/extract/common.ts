@@ -187,49 +187,12 @@ function flow(n: N, fn: Fn): void {
   switch (n.type) {
     case 'if_statement':
     case 'if_expression':
-    case 'ternary_expression': {
-      // `else if` : une branche de plus du même choix, pas un choix dans le choix.
-      const up = n.parent?.type === 'else_clause' ? n.parent.parent : n.parent;
-
-      if (up?.type === n.type && inner(fld(up, 'alternative'))?.id === n.id) return;
-
-      for (let x: N | null = n; x;) {
-        add('si', n.startIndex, short(fld(x, 'condition')), fld(x, 'consequence'));
-        const other: N | null = inner(fld(x, 'alternative'));
-
-        if (other?.type !== n.type) {
-          add('si', n.startIndex, '', other);
-
-          return;
-        }
-
-        x = other;
-      }
-
-      return;
-    }
+    case 'ternary_expression':
+      return ifFlow(n, inner, add);
     case 'switch_statement':
     case 'switch_expression':
-    case 'match_expression': {
-      const on = short(fld(n, 'value') ?? fld(n, 'condition'));
-
-      for (const c of kids(fld(n, 'body'))) {
-        if (!SWITCH_BRANCH.test(c.type)) continue;
-
-        const mark =
-          c.type === 'switch_case'
-            ? fld(c, 'value')
-            : c.type === 'match_arm'
-              ? fld(c, 'pattern')
-              : kids(c).find((k) => k.type === 'switch_label');
-
-        const text = short(mark).replace(CASE_KEYWORD, '');
-
-        add('si', n.startIndex, !text || DEFAULT_CASE.test(text) ? '' : `${on} : ${text}`, c);
-      }
-
-      return;
-    }
+    case 'match_expression':
+      return matchFlow(n, add);
     case 'for_in_statement':
     case 'enhanced_for_statement':
     case 'for_expression':
@@ -250,6 +213,52 @@ function flow(n: N, fn: Fn): void {
     }
     case 'catch_clause':
       return add('erreur', n.startIndex, 'en cas d’erreur', fld(n, 'body'));
+  }
+}
+
+function ifFlow(
+  n: N,
+  inner: (x: N | null) => N | null,
+  add: (kind: Flow['kind'], group: number, label: string, x: N | null | undefined) => void,
+): void {
+  // `else if` : une branche de plus du même choix, pas un choix dans le choix.
+  const up = n.parent?.type === 'else_clause' ? n.parent.parent : n.parent;
+
+  if (up?.type === n.type && inner(fld(up, 'alternative'))?.id === n.id) return;
+
+  for (let x: N | null = n; x;) {
+    add('si', n.startIndex, short(fld(x, 'condition')), fld(x, 'consequence'));
+    const other: N | null = inner(fld(x, 'alternative'));
+
+    if (other?.type !== n.type) {
+      add('si', n.startIndex, '', other);
+
+      return;
+    }
+
+    x = other;
+  }
+}
+
+function matchFlow(
+  n: N,
+  add: (kind: Flow['kind'], group: number, label: string, x: N | null | undefined) => void,
+): void {
+  const on = short(fld(n, 'value') ?? fld(n, 'condition'));
+
+  for (const c of kids(fld(n, 'body'))) {
+    if (!SWITCH_BRANCH.test(c.type)) continue;
+
+    const mark =
+      c.type === 'switch_case'
+        ? fld(c, 'value')
+        : c.type === 'match_arm'
+          ? fld(c, 'pattern')
+          : kids(c).find((k) => k.type === 'switch_label');
+
+    const text = short(mark).replace(CASE_KEYWORD, '');
+
+    add('si', n.startIndex, !text || DEFAULT_CASE.test(text) ? '' : `${on} : ${text}`, c);
   }
 }
 

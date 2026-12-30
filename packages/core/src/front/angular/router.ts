@@ -86,143 +86,7 @@ function table(
 export const angularRouter: RouterAdapter = {
   tech: 'Angular',
   find(cx: Ctx): Routing {
-    const out: Route[] = [];
-    const moves = new Map<string, string>();
-
-    const tables = cx.ix.files.flatMap((f) =>
-      Object.entries(f.routes ?? {})
-        .filter(([, a]) => a.items)
-        .map(([name]) => ({ file: f, name })),
-    );
-
-    const mounted = new Set<string>();
-
-    const scan = (a: Arg, f: FileFacts): void => {
-      for (const r of a.items ?? [])
-        for (const k of ['loadChildren', 'children']) {
-          const c = r.props?.[k];
-
-          if (!c) continue;
-          if (c.items) scan(c, f);
-          const t = c.items ? undefined : table(refOf(c.text, f, cx), cx);
-
-          if (t) mounted.add(`${t.file.path}|${t.name}`);
-        }
-
-      for (const r of a.items ?? [])
-        if (r.text.startsWith('...')) {
-          const t = table(refOf(r.text.slice(3), f, cx), cx);
-
-          if (t) mounted.add(`${t.file.path}|${t.name}`);
-        }
-    };
-
-    for (const t of tables) scan(t.file.routes![t.name], t.file);
-
-    const fn = (text: string, file: FileFacts): Target | undefined => {
-      const f = cx.rs.ref(text.trim(), { file, fn: file.top });
-
-      if (f) return f;
-      const t = cx.ix.resolve(text.trim(), file.path);
-
-      return t && (cx.rs.method(t, 'canActivate') ?? cx.rs.method(t, 'resolve'));
-    };
-
-    interface In {
-      app: string;
-      path: string;
-      title?: string;
-      before: Target[];
-      feeds: Route['feeds'];
-    }
-
-    const walk = (rows: Arg, file: FileFacts, up: In, depth: number): void => {
-      if (depth > 12) return;
-
-      for (const r of rows.items ?? []) {
-        if (r.text.startsWith('...')) {
-          const t = table(refOf(r.text.slice(3), file, cx), cx);
-
-          if (t) walk(t.rows, t.file, up, depth + 1);
-          continue;
-        }
-
-        const p = r.props;
-
-        if (!p) continue;
-
-        const path = joined(
-          up.path,
-          unquote(p.path?.text ?? '') ?? (p.path ? cx.ix.str(p.path.str, file).value : ''),
-        );
-
-        if (p.redirectTo) {
-          const to = unquote(p.redirectTo.text);
-
-          if (to !== undefined) moves.set(`${up.app}|${path}`, to.startsWith('/') ? to : joined(up.path, to));
-          continue;
-        }
-
-        const guards = ['canMatch', 'canActivate', 'canActivateChild'].flatMap((k) =>
-          (p[k]?.items ?? [])
-            .map((g) => fn(g.text.replace(CALL_ARGUMENTS, ''), file))
-            .filter((x) => x !== undefined),
-        );
-
-        const feeds = Object.entries(p.resolve?.props ?? {})
-          .map(([name, a]) => ({ name, does: fn(a.text, file) }))
-          .filter((x): x is Route['feeds'][number] => !!x.does);
-
-        // `resources: orderResources` : une fonction rend un objet, une entrée par ressource.
-        const res = p.resources && fn(p.resources.text, file);
-
-        if (res) for (const [name, does] of split(res)) feeds.push({ name, does });
-
-        const here: In = {
-          app: up.app,
-          path,
-          title: unquote(p.title?.text ?? '') ?? up.title,
-          before: [...up.before, ...guards],
-          feeds: [...up.feeds, ...feeds],
-        };
-
-        const kids = p.children?.items
-          ? { rows: p.children, file }
-          : (p.children ?? p.loadChildren)
-            ? table(refOf((p.children ?? p.loadChildren).text, file, cx), cx)
-            : undefined;
-
-        const view = p.component ?? p.loadComponent;
-
-        // Une route qui a des enfants n'est qu'un cadre autour de leurs écrans.
-        if (kids) {
-          walk(kids.rows, kids.file, { ...here, title: up.title }, depth + 1);
-          continue;
-        }
-
-        const ref = view && refOf(view.text, file, cx);
-
-        const t =
-          ref && (cx.ix.exported(ref.file, ref.name) ?? ref.file.types.find((x) => x.name === ref.name));
-
-        if (t && component(t)) out.push({ ...here, view: t, at: { file: t.file, line: t.line } });
-      }
-    };
-
-    for (const t of tables)
-      if (!mounted.has(`${t.file.path}|${t.name}`))
-        walk(t.file.routes![t.name], t.file, { app: t.file.project, path: '', before: [], feeds: [] }, 0);
-    // Deux adresses pour un même écran restent deux écrans, sauf si l'adresse est la même.
-    const seen = new Set<string>();
-
-    return {
-      routes: out.filter((r) => {
-        const k = `${r.app}|${r.path}|${r.view.id}`;
-
-        return !seen.has(k) && seen.add(k);
-      }),
-      moves,
-    };
+    return new RouteReader(cx).run();
   },
   opens(c: Call, at: Target) {
     const r = c.recv ?? '';
@@ -242,6 +106,171 @@ export const angularRouter: RouterAdapter = {
     return found.filter((p) => p !== ':x' && p !== '/:x');
   },
 };
+
+class RouteReader {
+  private readonly cx: Ctx;
+  private readonly out: Route[] = [];
+  private readonly moves = new Map<string, string>();
+  private readonly mounted = new Set<string>();
+
+  constructor(cx: Ctx) {
+    this.cx = cx;
+  }
+
+  run(): Routing {
+    const tables = this.cx.ix.files.flatMap((f) =>
+      Object.entries(f.routes ?? {})
+        .filter(([, a]) => a.items)
+        .map(([name]) => ({ file: f, name })),
+    );
+
+    for (const t of tables) this.scan(t.file.routes![t.name], t.file);
+
+    for (const t of tables)
+      if (!this.mounted.has(`${t.file.path}|${t.name}`))
+        this.walk(
+          t.file.routes![t.name],
+          t.file,
+          { app: t.file.project, path: '', before: [], feeds: [] },
+          0,
+        );
+
+    // Deux adresses pour un même écran restent deux écrans, sauf si l'adresse est la même.
+    const seen = new Set<string>();
+
+    return {
+      routes: this.out.filter((r) => {
+        const k = `${r.app}|${r.path}|${r.view.id}`;
+
+        return !seen.has(k) && seen.add(k);
+      }),
+      moves: this.moves,
+    };
+  }
+
+  private scan(a: Arg, f: FileFacts): void {
+    for (const r of a.items ?? [])
+      for (const k of ['loadChildren', 'children']) {
+        const c = r.props?.[k];
+
+        if (!c) continue;
+        if (c.items) this.scan(c, f);
+        const t = c.items ? undefined : table(refOf(c.text, f, this.cx), this.cx);
+
+        if (t) this.mounted.add(`${t.file.path}|${t.name}`);
+      }
+
+    for (const r of a.items ?? [])
+      if (r.text.startsWith('...')) {
+        const t = table(refOf(r.text.slice(3), f, this.cx), this.cx);
+
+        if (t) this.mounted.add(`${t.file.path}|${t.name}`);
+      }
+  }
+
+  private fn(text: string, file: FileFacts): Target | undefined {
+    const f = this.cx.rs.ref(text.trim(), { file, fn: file.top });
+
+    if (f) return f;
+    const t = this.cx.ix.resolve(text.trim(), file.path);
+
+    return t && (this.cx.rs.method(t, 'canActivate') ?? this.cx.rs.method(t, 'resolve'));
+  }
+
+  private walk(rows: Arg, file: FileFacts, up: In, depth: number): void {
+    if (depth > 12) return;
+
+    for (const r of rows.items ?? []) {
+      this.readRoute(r, file, up, depth);
+    }
+  }
+
+  private redirect(target: Arg, up: In, path: string): void {
+    const to = unquote(target.text);
+
+    if (to !== undefined) this.moves.set(`${up.app}|${path}`, to.startsWith('/') ? to : joined(up.path, to));
+  }
+
+  /** Le tableau des routes enfants, écrit sur place ou importé. */
+  private childrenOf(p: NonNullable<Arg['props']>, file: FileFacts) {
+    if (p.children?.items) return { rows: p.children, file };
+    const far = p.children ?? p.loadChildren;
+
+    return far ? table(refOf(far.text, file, this.cx), this.cx) : undefined;
+  }
+
+  private readRoute(r: Arg, file: FileFacts, up: In, depth: number): void {
+    if (r.text.startsWith('...')) {
+      const t = table(refOf(r.text.slice(3), file, this.cx), this.cx);
+
+      if (t) this.walk(t.rows, t.file, up, depth + 1);
+
+      return;
+    }
+
+    const p = r.props;
+
+    if (!p) return;
+
+    const path = joined(
+      up.path,
+      unquote(p.path?.text ?? '') ?? (p.path ? this.cx.ix.str(p.path.str, file).value : ''),
+    );
+
+    if (p.redirectTo) {
+      this.redirect(p.redirectTo, up, path);
+
+      return;
+    }
+
+    const guards = ['canMatch', 'canActivate', 'canActivateChild'].flatMap((k) =>
+      (p[k]?.items ?? [])
+        .map((g) => this.fn(g.text.replace(CALL_ARGUMENTS, ''), file))
+        .filter((x) => x !== undefined),
+    );
+
+    const feeds = this.feedsOf(p, file);
+
+    const here: In = {
+      app: up.app,
+      path,
+      title: unquote(p.title?.text ?? '') ?? up.title,
+      before: [...up.before, ...guards],
+      feeds: [...up.feeds, ...feeds],
+    };
+
+    const kids = this.childrenOf(p, file);
+
+    const view = p.component ?? p.loadComponent;
+
+    // Une route qui a des enfants n'est qu'un cadre autour de leurs écrans.
+    if (kids) {
+      this.walk(kids.rows, kids.file, { ...here, title: up.title }, depth + 1);
+
+      return;
+    }
+
+    const ref = view && refOf(view.text, file, this.cx);
+
+    const t =
+      ref && (this.cx.ix.exported(ref.file, ref.name) ?? ref.file.types.find((x) => x.name === ref.name));
+
+    if (t && component(t)) this.out.push({ ...here, view: t, at: { file: t.file, line: t.line } });
+  }
+
+  private feedsOf(p: Record<string, Arg>, file: FileFacts): { name: string; does: Target }[] {
+    const feeds = Object.entries(p.resolve?.props ?? {})
+      .map(([name, a]) => ({ name, does: this.fn(a.text, file) }))
+      .filter((x): x is Route['feeds'][number] => !!x.does);
+
+    // `resources: orderResources` : une fonction rend un objet, une entrée par ressource.
+    const res = p.resources && this.fn(p.resources.text, file);
+
+    if (res) for (const [name, does] of split(res)) feeds.push({ name, does });
+
+    return feeds;
+  }
+}
 
 /** Sépare `{ a: …, b: … }`, rendu par une fonction, en autant de fonctions : chacune ne garde que ses appels. */
 function split(t: Target): [string, Target][] {
@@ -303,33 +332,7 @@ export function written(text: string, at: Target, rs?: Resolver, depth = 0): str
     return [lit.replace(TEMPLATE_HOLE, ':x').replace(QUERY_OR_FRAGMENT, '')];
 
   if (t[0] === '[') {
-    const parts: string[] = [];
-    let d = 0;
-    let cur = '';
-    let q = '';
-
-    for (const c of t.slice(1, -1)) {
-      if (q) {
-        if (c === q) q = '';
-      } else if (ANY_QUOTE.test(c)) q = c;
-      else if ('([{'.includes(c)) d++;
-      else if (')]}'.includes(c)) d--;
-      if (c === ',' && !d && !q) {
-        parts.push(cur);
-        cur = '';
-      } else cur += c;
-    }
-
-    parts.push(cur);
-
-    const segs = parts
-      .map((x) => x.trim())
-      .filter(Boolean)
-      .map((x) => written(x, at, rs, depth + 1)[0]);
-
-    const s = segs.join('/').replace(SLASHES, '/');
-
-    return [s];
+    return listOf(t, at, rs, depth);
   }
 
   const or = TERNARY.exec(t);
@@ -347,4 +350,42 @@ export function written(text: string, at: Target, rs?: Resolver, depth = 0): str
   }
 
   return [':x'];
+}
+
+function listOf(t: string, at: Target, rs: Resolver | undefined, depth: number): string[] {
+  const parts: string[] = [];
+  let d = 0;
+  let cur = '';
+  let q = '';
+
+  for (const c of t.slice(1, -1)) {
+    if (q) {
+      if (c === q) q = '';
+    } else if (ANY_QUOTE.test(c)) q = c;
+    else if ('([{'.includes(c)) d++;
+    else if (')]}'.includes(c)) d--;
+    if (c === ',' && !d && !q) {
+      parts.push(cur);
+      cur = '';
+    } else cur += c;
+  }
+
+  parts.push(cur);
+
+  const segs = parts
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .map((x) => written(x, at, rs, depth + 1)[0]);
+
+  const s = segs.join('/').replace(SLASHES, '/');
+
+  return [s];
+}
+
+interface In {
+  app: string;
+  path: string;
+  title?: string;
+  before: Target[];
+  feeds: Route['feeds'];
 }

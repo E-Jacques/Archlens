@@ -7,7 +7,7 @@ export interface Grammars {
 }
 let current: Grammars | undefined;
 
-/** Chaque hôte (Node, WebView, extension) dit une fois où sont les grammaires, avant la première analyse. */
+/** Chaque hôte (N, WebView, extension) dit une fois où sont les grammaires, avant la première analyse. */
 export const setGrammars = (g: Grammars): void => {
   current = g;
 };
