@@ -320,7 +320,7 @@ class Reviewer {
         ? `${this.rankOf('critique')} rupture${this.rankOf('critique') > 1 ? 's' : ''} à régler avant fusion.`
         : level === 'à discuter'
           ? `${this.rankOf('haute') + this.rankOf('moyenne')} point${this.rankOf('haute') + this.rankOf('moyenne') > 1 ? 's' : ''} d’architecture à trancher.`
-          : 'Aucun point d’architecture bloquant détecté.';
+          : 'Aucune alerte relevée.';
 
     return { level, text };
   }
