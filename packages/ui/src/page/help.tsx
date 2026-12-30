@@ -5,6 +5,7 @@ import { store } from '../lib/actions.ts';
 import { Icon, type IconName } from '../lib/icons.tsx';
 import { capital } from '../lib/text.ts';
 import { IS_MAC, REVIEW } from './data.ts';
+import { TABS } from './tabs.ts';
 import { GLOSSARY } from '../lib/glossary.ts';
 import { Modal, SIGNS, Statistic, TONES, type Children } from './parts.tsx';
 import { repaint, ui } from './state.ts';
@@ -126,7 +127,7 @@ function RepoTips() {
 
 const KEYS: [string[], string][] = [
   [[IS_MAC ? '⌘' : 'Ctrl', 'K'], 'Rechercher'],
-  [['1', 'à', '7'], 'Changer d’écran'],
+  [['1', 'à', String(TABS.length)], 'Changer d’écran'],
   [['c'], 'Commenter : un clic, ou un cadre'],
   [['r'], 'Lancer la revue guidée'],
   [['v'], 'Relief ou vue du dessus'],

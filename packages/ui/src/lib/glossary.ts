@@ -59,10 +59,6 @@ export const GLOSSARY: Record<string, [string, string]> = {
     'Abstraction',
     'Part d’interfaces et de classes abstraites. Un package très utilisé gagne à être abstrait.',
   ],
-  ADR: [
-    'ADR',
-    'Architecture Decision Record : une page qui garde la question, les options, le choix et ses raisons.',
-  ],
   mermaid: ['Mermaid', 'Un format texte pour décrire des diagrammes, lu par GitHub et GitLab.'],
   structure: [
     'À lire',

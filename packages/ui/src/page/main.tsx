@@ -8,7 +8,6 @@ import { PHONE } from '../lib/nav.ts';
 import { closePop } from '../lib/pop.tsx';
 import { installTypo } from '../lib/text.ts';
 import { IS_MAC, points, REVIEW, VIEW } from './data.ts';
-import { Decisions } from './decisions.tsx';
 import { startMermaid } from './diagram.ts';
 import { Exchanges } from './exchanges.tsx';
 import { Help, Welcome } from './help.tsx';
@@ -279,8 +278,6 @@ function CurrentScreen({ at, focus }: { at: string; focus: string | undefined })
     <UseCases focus={focus} />
   ) : at === 'patterns' ? (
     <Patterns focus={focus} />
-  ) : at === 'decisions' ? (
-    <Decisions key={focus} focus={focus} />
   ) : at === 'mermaid' ? (
     <Workshop />
   ) : (
@@ -373,7 +370,7 @@ addEventListener('keydown', (event) => {
     setView(ui.view === 'relief' ? 'plan' : 'relief');
   else if (open) return;
   else if (screen() === 'revue') onVisitKey(key);
-  else if (TAB_KEY.test(key)) go(TABS[Number(key) - 1].id);
+  else if (TAB_KEY.test(key) && TABS[Number(key) - 1]) go(TABS[Number(key) - 1].id);
   else if (VISIT_KEY.test(key) && points.length) openVisit();
 });
 

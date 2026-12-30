@@ -75,9 +75,6 @@ function Opinion({ finding, verdict, at, many }: OpinionProps) {
           />
         ))}
       </div>
-      {finding.decision ? (
-        <Link onClick={() => go('decisions', finding.decision!.question)}>Comparer les options</Link>
-      ) : null}
       <div class="entre">
         <button class="fant" onClick={() => step(at - 1)} disabled={!at}>
           Précédent

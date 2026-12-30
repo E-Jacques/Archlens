@@ -41,7 +41,6 @@ Hors d'un terminal (CI, script), `archlens` écrit une page HTML autonome, qui s
 | Échanges | Routes HTTP, messages, gRPC : qui fournit, qui consomme, avec quel contrat |
 | Cas d'usage | À partir de chaque point d'entrée : les écrans d'une application Angular ou React et ce qui s'y passe ; pour chaque route et chaque message d'une API, et chaque commande d'un terminal, qui appelle qui, dans l'ordre |
 | Patterns | Ceux qui sont reconnus, comment s'en servir ici, la question à poser en revue |
-| Décisions | Options à noter, critères et poids modifiables, export en ADR |
 | Diagrammes | Import et export Mermaid |
 
 La carte des changements ne montre que ce que la branche touche : modules, classes, fonctions, routes, messages, et les liens entre eux.

@@ -2,7 +2,7 @@ import type { IconName } from '../lib/icons.tsx';
 import { REVIEW } from './data.ts';
 
 export type ScreenId =
-  'synthese' | 'modules' | 'echanges' | 'sequences' | 'patterns' | 'decisions' | 'mermaid';
+  'synthese' | 'modules' | 'echanges' | 'sequences' | 'patterns' | 'mermaid';
 
 /** Un onglet, ou la visite guidée. */
 export type Place = ScreenId | 'revue';
@@ -20,6 +20,5 @@ export const TABS: Tab[] = [
   { id: 'echanges', label: 'Échanges', icon: 'swap' },
   { id: 'sequences', label: 'Cas d’usage', icon: 'sequences', short: 'Usages' },
   { id: 'patterns', label: 'Patterns', icon: 'moyenne' },
-  { id: 'decisions', label: 'Décisions', icon: 'talk' },
   { id: 'mermaid', label: 'Diagrammes', icon: 'copy' },
 ];

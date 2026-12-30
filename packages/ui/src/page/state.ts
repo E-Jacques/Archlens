@@ -68,23 +68,9 @@ export const repaint = (): void => paint();
 
 // ---------------------------------------------------------------- Avis et lectures, gardés d'une visite à l'autre
 export type Verdict = 'fix' | 'talk' | 'ok';
-export interface Option {
-  name: string;
-  pros: string[];
-  cons: string[];
-  scores: Record<string, number>;
-}
-export interface Draft {
-  q: string;
-  title: string;
-  context: string;
-  criteria: { name: string; weight: number }[];
-  options: Option[];
-}
 interface Saved {
   verdicts: Record<string, Verdict>;
   read: Record<string, boolean>;
-  decisions?: Record<string, Draft>;
   remarks?: Remark[];
 }
 const KEY = `archlens:${VIEW.repo}:${VIEW.base ?? ''}:${VIEW.head ?? VIEW.label}`;
