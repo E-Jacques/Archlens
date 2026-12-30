@@ -18,7 +18,7 @@ export function initMermaid(): void {
       secondaryColor: slab, tertiaryColor: slab, tertiaryBorderColor: slab, tertiaryTextColor: ink, clusterBkg: slab, clusterBorder: slab, titleColor: ink,
       edgeLabelBackground: panel, classText: ink, actorBkg: box, actorBorder: ink, actorTextColor: ink, actorLineColor: soft, signalColor: ink, signalTextColor: ink, noteBkgColor: slab, noteTextColor: ink, noteBorderColor: bg, strokeWidth: '1.6px',
     },
-    flowchart: { htmlLabels: true, useMaxWidth: false, nodeSpacing: 30, rankSpacing: 46, wrappingWidth: 320, padding: 12 } as object, class: { useMaxWidth: false, hideEmptyMembersBox: true }, sequence: { useMaxWidth: false },
+    flowchart: { useMaxWidth: false, nodeSpacing: 30, rankSpacing: 46, wrappingWidth: 320, padding: 12 }, class: { useMaxWidth: false, hideEmptyMembersBox: true }, sequence: { useMaxWidth: false },
   });
 }
 /** Les couleurs écrites dans l'export Mermaid visent un fond clair : on les adapte à l'écran seulement. */
