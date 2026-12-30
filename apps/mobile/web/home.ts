@@ -6,46 +6,104 @@ import { native, syncTheme } from './native.ts';
 import { shelf } from './shelf.ts';
 
 const MAX_ARCHIVE = 250e6;
-const gh = gitHub((path, signal) => fetch(`/gh/${path}`, { signal, cache: 'no-store' }), () => native.hasToken());
-const keyOf = (q: Request) => { if (q.kind !== 'distant') throw new Trouble('Ce téléphone ne lit que GitHub.'); return q.number ? `${q.repo}#${q.number}` : q.repo; };
+
+const relay = gitHub(
+  (path, signal) => fetch(`/gh/${path}`, { signal, cache: 'no-store' }),
+  () => native.hasToken(),
+);
+
+const keyOf = (request: Request) => {
+  if (request.kind !== 'distant') throw new Trouble('Ce téléphone ne lit que GitHub.');
+
+  return request.number ? `${request.repo}#${request.number}` : request.repo;
+};
+
 const pageOf = (key: string) => `revue.html?${encodeURIComponent(key)}`;
 
-const compute = (job: Loaded, signal: AbortSignal, on: (detail: string) => void) => new Promise<string>((ok, no) => {
-  const w = new Worker('engine.js');
-  const stop = () => { w.terminate(); no(new Error('annulé')); };
-  signal.addEventListener('abort', stop);
-  const end = () => { signal.removeEventListener('abort', stop); w.terminate(); };
-  w.onerror = (e) => { end(); no(new Trouble(`L’analyse a échoué : ${e.message || 'moteur introuvable'}`)); };
-  w.onmessage = ({ data }: MessageEvent<{ view?: string; error?: string; step?: string }>) => { if (data.view) { end(); ok(data.view); } else if (data.error) { end(); no(new Trouble(data.error)); } else on(data.step!); };
-  w.postMessage(job);
-});
+const compute = (job: Loaded, signal: AbortSignal, on: (detail: string) => void) =>
+  new Promise<string>((ok, no) => {
+    const worker = new Worker('engine.js');
 
-syncTheme(); native.busy(false);
+    const stop = () => {
+      worker.terminate();
+      no(new Error('annulé'));
+    };
+
+    signal.addEventListener('abort', stop);
+
+    const end = () => {
+      signal.removeEventListener('abort', stop);
+      worker.terminate();
+    };
+
+    worker.onerror = (error) => {
+      end();
+      no(new Trouble(`L’analyse a échoué : ${error.message || 'moteur introuvable'}`));
+    };
+
+    worker.onmessage = ({ data }: MessageEvent<{ view?: string; error?: string; step?: string }>) => {
+      if (data.view) {
+        end();
+        ok(data.view);
+      } else if (data.error) {
+        end();
+        no(new Trouble(data.error));
+      } else on(data.step!);
+    };
+
+    worker.postMessage(job);
+  });
+
+syncTheme();
+native.busy(false);
+
 startHome({
-  gh,
+  gitHub: relay,
   here: 'ce téléphone',
   connected: () => native.hasToken(),
   canDisconnect: () => native.hasToken(),
-  connect: async (t) => native.setToken(t),
-  disconnect: async () => { native.clearToken(); localStorage.removeItem('archlens:seen'); await shelf.clear(); },
+  connect: async (text) => native.setToken(text),
+  disconnect: async () => {
+    native.clearToken();
+    localStorage.removeItem('archlens:seen');
+    await shelf.clear();
+  },
   tokenNote: 'Le jeton est chiffré sur ce téléphone et n’est envoyé qu’à GitHub.',
   recents: () => shelf.list(),
-  kept: async (q) => { const key = keyOf(q); const m = await shelf.meta(key); return m && { at: m.at, url: pageOf(key) }; },
+  kept: async (request) => {
+    const key = keyOf(request);
+    const meta = await shelf.meta(key);
+
+    return meta && { at: meta.at, url: pageOf(key) };
+  },
   onTheme: syncTheme,
-  async open(q, on, signal) {
-    const key = keyOf(q);
-    const { repo, number } = q as Extract<Request, { kind: 'distant' }>;
+  async open(request, on, signal) {
+    const key = keyOf(request);
+    const { repo, number } = request as Extract<Request, { kind: 'distant' }>;
+
     native.busy(true);
+
     try {
       on({ step: 0 });
-      const t = await gh.target(repo, number, native.version(), signal);
-      if ((await shelf.meta(key).catch(() => undefined))?.id === t.id) return pageOf(key);
-      on({ step: 1, title: t.title });
-      const job = await gh.load(t, { signal, max: MAX_ARCHIVE, onBytes: (bytes) => on({ step: 1, bytes }) });
+      const target = await relay.target(repo, number, native.version(), signal);
+
+      if ((await shelf.meta(key).catch(() => undefined))?.id === target.id) return pageOf(key);
+      on({ step: 1, title: target.title });
+
+      const job = await relay.load(target, {
+        signal,
+        max: MAX_ARCHIVE,
+        onBytes: (bytes) => on({ step: 1, bytes }),
+      });
+
       on({ step: 2 });
       const view = await compute(job, signal, (detail) => on({ step: 2, detail }));
-      await shelf.put({ key, repo, number, id: t.id, title: t.title, at: Date.now() }, view);
+
+      await shelf.put({ key, repo, number, id: target.id, title: target.title, at: Date.now() }, view);
+
       return pageOf(key);
-    } finally { native.busy(false); }
+    } finally {
+      native.busy(false);
+    }
   },
 });

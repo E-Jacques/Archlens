@@ -1,551 +1,2709 @@
-import type { Call, Field, Fn, Loc, PatternInstance, PatternRole, TypeDecl, TypeEdge } from '../model.ts';
-import { head, idents, type Index } from '../analysis/index.ts';
+import type { PatternName } from './catalog.ts';
+import type {
+  Call,
+  Field,
+  Callable,
+  SourceLocation,
+  PatternInstance,
+  PatternRole,
+  TypeDeclaration,
+  TypeEdge,
+  FileFacts,
+} from '../model.ts';
+import { head, identifiers, type Index } from '../analysis/index.ts';
 import { isDouble } from '../analysis/resolver.ts';
 import { lacking } from './clues.ts';
-import { Shapes } from './shapes.ts';
+import { Shapes, type Kit, type Variant, type User, type Front } from './shapes.ts';
+import { CLUE, confidenceOf, MAX_INCOMPLETE_SCORE, MAX_SCORE, MIN_SCORE, SHOWN, START } from './scale.ts';
 
-const MANY = /\[\]|\b(List|ArrayList|LinkedList|Set|HashSet|Map|HashMap|BTreeMap|Vec|VecDeque|Array|ReadonlyArray|Collection|Queue|Deque|Iterable|CopyOnWriteArrayList|ConcurrentHashMap|Stack|EnumMap|TreeMap|DashMap)\b/;
+const MAX_COMPONENT_METHODS = 5;
+/** Une méthode plus longue ne se contente pas de traduire un appel. */
+const THIN_METHOD_LINES = 12;
+const MIN_FOLDERS = 3;
+/** Sans le nom pour le dire, il faut coordonner au moins autant de types. */
+const MIN_UNNAMED_PARTS = 4;
+const MAX_CHAIN_DEPTH = 4;
+
+const WRAPPED_VALUE = /^(?:Some|Ok|Rc::clone|Arc::clone)\(/;
+const REFERENCE_SIGILS = /^[(&*!]+(mut\s+)?/;
+const OWN_FIELD = /^(?:this|self)\.(#?\w+)/;
+const LEADING_IDENTIFIER = /^[A-Za-z_$][\w$]*/;
+const EMPTY_RETURN = /^(void|\(\))$/;
+const INSTANCE_CONSTANT = /^INSTANCE$/i;
+const LAZY_INITIALIZATION = /if\s*\(|\?\?=|\|\|=/;
+const SYNCHRONIZED_OR_VOLATILE = /synchronized|volatile/;
+const SYNCHRONIZED = /synchronized/;
+const RUST_LAZY_CELL = /\b(OnceLock|OnceCell|Lazy|LazyLock|LazyStatic)\s*<([\s\S]*)>/;
+const BUILDER_WORD = /\bBuilder\b/;
+const RETURNS_THIS = /return this\b/;
+const BUILD_METHOD = /^(build|create|finish|toQuery|getResult|construct|make)\w*$/;
+const NO_RETURN = /^(void|\(\)|)$/;
+const BUILDER_NAME = /Builder$/;
+const VALIDATION = /throw |Err\(|requireNonNull|ok_or|Result</;
+const CLONE_METHOD = /^(clone|copy|clone_box|box_clone|duplicate)$/;
+const CLONEABLE = /^Cloneable$/;
+
+const ITERATOR_TYPE =
+  /^(Iterator|Iterable|IterableIterator|AsyncIterator|AsyncIterable|ListIterator|Generator|IntoIterator|DoubleEndedIterator|Stream)$/;
+
+const ITERATOR_SYMBOL = /Symbol\.(async)?[iI]terator/;
+const TYPE_ARGUMENT = /<([\s\S]+)>/;
+const ITERABLE_TYPE = /Iterable|IntoIterator/;
+const VISIT_METHOD = /^(visit|on|enter)([A-Z_]\w*)?$/;
+const ACCEPT_METHOD = /^(accept|visit|walk)/;
+const INTERPRET_METHOD = /^(interpret|evaluate|eval|solve)$/;
+const CACHE_HINT = /cach/i;
+const LAZY_HINT = /lazy/i;
+const REMOTE_HINT = /remote/i;
+const NEXT_FIELD = /^_?(next|successor|nextHandler|suivant|next_handler)/i;
+const PROXY_NAME = /(Proxy|Cach(ing|ed)|Lazy|Remote|Secured?|Protected|Guard|Authoriz)/i;
+const DECORATOR_NAME = /Decorator|Logging|Metric|Retry|With/i;
+const SUCCESSOR_NAME = /next|successor|suivant/i;
+const SET_NEXT_METHOD = /^set_?next/i;
+const COMMAND_METHOD = /^(execute|run|undo|redo|call|perform|apply|invoke)$/;
+const UNDO_METHOD = /^(undo|unexecute|rollback|revert)$/;
+const COMMAND_NAME = /(Command|Action|Task|Job|Operation)$/;
+const UNDO_WORD = /undo/;
+const ADD_METHOD = /^(add|push|set|append|insert|push_back|addLast|computeIfAbsent|offer|entry)$/;
+const SPREAD = /\.\.\./;
+const CALLBACK_CALL = /^(accept|run|apply|call|handle)$/;
+const OPENING_PARENTHESIS = /^\(/;
+const REMOVE_METHOD = /^(un|remove|detach|off|dispose)/i;
+const RETURNS_FUNCTION = /\breturn\s*(\(\)|function)/;
+const OBSERVER_NAME = /(Listener|Observer|Subscriber|Handler|Callback|Sink|Watcher)/i;
+const NOTIFY_METHOD = /^(notify|emit|publish|fire|dispatch|broadcast)/i;
+const SUBSCRIBE_METHOD = /^(subscribe|on|attach|register|listen)/i;
+const EVENT_EMITTER = /^EventEmitter2?$/;
+const EVENT_LISTENER_ANNOTATION = /^(Transactional)?EventListener$/;
+const RESTORE_METHOD = /restore|rollback|load/i;
+const MEMENTO_NAME = /(Memento|Snapshot|SavedState|Checkpoint)/i;
+const SAVE_METHOD = /^(save|snapshot|createMemento|checkpoint|capture)/i;
+const ROLLBACK_METHOD = /^(restore|rollback|undo)/i;
+const MEDIATOR_NAME = /(Mediator|ChatRoom|Coordinator|Hub|Dialog)/i;
+const CREATOR_NAME = /Factory|Creator/;
+const BRANCHING = /\b(if|switch|match|case|\?)\b|\?/;
+const FACTORY_CALL = /Factory|create|make|^from|^for|^of/i;
+const TRANSITION_CALL = /set_?state|transition|change_?state|goTo/i;
+const STATE_NAME_OR_STATUS = /State|Status|Phase|Etat/;
+const STATE_NAME = /State|Etat|Phase/;
+
+const STRATEGY_NAME =
+  /(Strategy|Policy|Algorithm|Calculator|Comparator|Rule|Provider|Formatter|Parser|Encoder|Serializer|Validator|Matcher)$/i;
+
+const PORT_NAME = /(Repository|Dao|Store|Gateway|Port|Service|Client|Factory|Listener|Handler)$/i;
+const SELF_WORD = /^(this|self)$/;
+
+const VALUE_TYPE =
+  /^(string|number|boolean|String|Integer|Long|Double|BigDecimal|Boolean|int|long|double|float|char|byte|short|bool|str|u\d+|i\d+|f\d+|usize|isize|Date|Instant|Duration|UUID|Logger|any|unknown|Clock|PhantomData|Object|Uuid|DateTime|LocalDate|LocalDateTime|AtomicU64|AtomicUsize)$/;
+
+const ADAPTER_NAME = /(Adapter|Adaptor|Wrapper|Bridge)$/;
+const CONTROLLER_ANNOTATION = /^(Rest)?Controller$/;
+const FACADE_NAME = /(Facade|Orchestrator|Gateway)$/;
+const CACHE_LOOKUP = /^(get|has|containsKey|contains_key|computeIfAbsent|entry|putIfAbsent)$/;
+const SETTER = /^set[A-Z_]/;
+const FLYWEIGHT_NAME = /(Factory|Pool|Cache|Registry|Flyweight)/;
+
+const MANY =
+  /\[\]|\b(List|ArrayList|LinkedList|Set|HashSet|Map|HashMap|BTreeMap|Vec|VecDeque|Array|ReadonlyArray|Collection|Queue|Deque|Iterable|CopyOnWriteArrayList|ConcurrentHashMap|Stack|EnumMap|TreeMap|DashMap)\b/;
+
 const KEYED = /\b(Map|HashMap|BTreeMap|ConcurrentHashMap|WeakMap|Record|DashMap|TreeMap|EnumMap)\b/;
-const CALLBACK = /=>|\bFn(Mut|Once)?\s*\(|\b(Function|Consumer|BiConsumer|Runnable|Callback|EventHandler|Listener)\b/;
 
-interface RField { f: Field; type?: TypeDecl; many: boolean }
-interface Origin { field?: string; param?: string; each: boolean }
+const CALLBACK =
+  /=>|\bFn(Mut|Once)?\s*\(|\b(Function|Consumer|BiConsumer|Runnable|Callback|EventHandler|Listener)\b/;
 
-export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] {
-  const out: PatternInstance[] = [];
-  const shapes = new Shapes(ix);
+interface ResolvedField {
+  field: Field;
+  type?: TypeDeclaration;
+  many: boolean;
+}
+interface Origin {
+  field?: string;
+  parameter?: string;
+  each: boolean;
+}
+
+export function detectPatterns(index: Index, edges: TypeEdge[]): PatternInstance[] {
+  return new PatternDetector(index, edges).run();
+}
+
+/** Une méthode ou une fonction qui choisit quoi construire. */
+interface Chooser {
+  name: string;
+  callable: Callable;
+  file: string;
+  type?: TypeDeclaration;
+}
+
+/** Un type qui se sert d'une abstraction, par un champ ou un paramètre. */
+interface Consumer {
+  type: TypeDeclaration;
+  field?: ResolvedField;
+  call?: string;
+  reassign?: Callable;
+  hasSubtypes: boolean;
+}
+
+interface EmitCompositeInput {
+  subject: TypeDeclaration;
+  composite: TypeDeclaration;
+  childrenField: ResolvedField;
+  recursive: Callable[];
+  add: Callable | undefined;
+}
+
+interface EmitObserverInput {
+  subject: TypeDeclaration;
+  hasEvents: boolean;
+  observers: TypeDeclaration[];
+  observer: TypeDeclaration | undefined;
+  notifiers: Callable[];
+  field: ResolvedField;
+  adders: Callable[];
+  off: Callable | undefined;
+  usesCallbacks: boolean;
+}
+
+interface DetectAbstractFactoryInput {
+  subtypes: TypeDeclaration[];
+  type: TypeDeclaration;
+  products: TypeDeclaration[];
+  concreteTypes: TypeDeclaration[];
+  slots: { method: Callable; product: TypeDeclaration | undefined; by: TypeDeclaration[] }[];
+}
+
+interface EmitAbstractFactoryInput {
+  subtypes: TypeDeclaration[];
+  type: TypeDeclaration;
+  chooser: { file: FileFacts; callable: Callable; type?: TypeDeclaration } | undefined;
+  products: TypeDeclaration[];
+  concreteTypes: TypeDeclaration[];
+  slots: { method: Callable; product: TypeDeclaration | undefined; by: TypeDeclaration[] }[];
+}
+
+interface EmitAlternativesInput {
+  subject: TypeDeclaration;
+  contexts: Consumer[];
+  implementations: TypeDeclaration[];
+  objects: Variant[];
+  users: User[];
+}
+
+interface EmitStrategyInput {
+  contexts: Consumer[];
+  users: User[];
+  objects: Variant[];
+  subject: TypeDeclaration;
+  isAlgorithm: boolean;
+  real: (TypeDeclaration | Variant)[];
+  implementations: TypeDeclaration[];
+  registry: Consumer | undefined;
+}
+
+interface StrategyDetailsInput {
+  real: (TypeDeclaration | Variant)[];
+  implementations: TypeDeclaration[];
+  mixed: number | boolean;
+  uses: PatternRole[];
+  subject: TypeDeclaration;
+  objects: Variant[];
+}
+
+interface EmitAdapterInput {
+  target: TypeDeclaration;
+  adapter: TypeDeclaration;
+  candidates: { field: ResolvedField; methods: Callable[]; renamed: boolean }[];
+  named: boolean;
+  isExternal: boolean;
+  thin: boolean;
+}
+
+class PatternDetector {
+  private readonly index: Index;
+  private readonly edges: TypeEdge[];
+  private readonly out: PatternInstance[] = [];
+  private readonly shapes: Shapes;
   /** Types déjà expliqués par un pattern plus spécifique (évite de tout appeler Strategy). */
-  const taken = new Map<string, string>();
-  const types = ix.types.filter((t) => t.kind !== 'alias' || t.methods.length);
-
-  const creations = new Map<string, (Loc & { what: string; owner?: string })[]>();
-  for (const u of ix.units())
-    for (const c of ix.creates(u.fn, u.file.path))
-      (creations.get(c.type.id) ?? creations.set(c.type.id, []).get(c.type.id)!).push({
-        file: u.file.path, line: c.line, owner: u.type?.id,
-        what: `${u.type ? `${u.type.name}.` : ''}${u.fn.name === '<init>' ? 'initialisation' : u.fn.name} crée ${c.type.name}`,
-      });
-
-  // ---- Aides
-  const pub = (t: TypeDecl) => t.methods.filter((m) => m.kind === 'method' && !m.isStatic);
-  const fieldCache = new Map<string, RField[]>();
-  const fieldsOf = (t: TypeDecl): RField[] => {
-    let r = fieldCache.get(t.id);
-    if (!r) {
-      r = t.fields.filter((f) => f.name !== '=').map((f) => {
-        const many = MANY.test(f.type);
-        const all = idents(f.type).map((i) => ix.typeIn(i, t)).filter((x): x is TypeDecl => !!x);
-        // Map<Clé, Valeur> : c'est la valeur qui porte le rôle.
-        return { f, many, type: many ? all[all.length - 1] : all[0] };
-      });
-      fieldCache.set(t.id, r);
+  private readonly taken = new Map<string, string>();
+  private readonly types: TypeDeclaration[];
+  private readonly creations = new Map<string, (SourceLocation & { what: string; owner?: string })[]>();
+  private readonly fieldCache = new Map<string, ResolvedField[]>();
+  private readonly wrap = new Map<
+    TypeDeclaration,
+    {
+      decorators: TypeDeclaration[];
+      proxy: { type: TypeDeclaration; why: string; control?: string }[];
+      evidence: string[];
     }
-    return r;
-  };
-  /** D'où vient l'objet désigné par cette expression : champ, paramètre, élément d'une collection ? */
-  const origin = (expr: string, fn: Fn, t: TypeDecl, depth = 0): Origin | undefined => {
-    const e = expr.replace(/^(?:Some|Ok|Rc::clone|Arc::clone)\(/, '').replace(/^[(&*!]+(mut\s+)?/, '');
-    const m = /^(?:this|self)\.(#?\w+)/.exec(e);
-    if (m) return { field: m[1], each: false };
-    const id = /^[A-Za-z_$][\w$]*/.exec(e)?.[0];
-    if (!id || depth > 4) return undefined;
-    for (const l of fn.loops) if (l.vars.includes(id) && l.over !== id) {
-      const o = origin(l.over, fn, t, depth + 1);
-      if (o) return { ...o, each: true };
-    }
-    if (fn.locals[id] && fn.locals[id].text !== expr) {
-      const o = origin(fn.locals[id].text, fn, t, depth + 1);
-      if (o) return o;
-    }
-    if (fn.params.some((p) => p.name === id)) return { param: id, each: false };
-    if (t.fields.some((f) => f.name === id)) return { field: id, each: false };
-    return undefined;
-  };
-  const callsOn = (fn: Fn, t: TypeDecl, field: string, each?: boolean): Call[] =>
-    fn.calls.filter((c) => {
-      const o = origin(c.recv ?? c.name, fn, t);
-      return o?.field === field && (each === undefined || o.each === each);
-    });
-  const supers = (t: TypeDecl): TypeDecl[] => {
-    const seen = new Set<TypeDecl>();
-    const walk = (x: TypeDecl) => ix.supers(x).forEach((s) => { if (s !== t && !seen.has(s)) { seen.add(s); walk(s); } });
-    walk(t);
-    return [...seen];
-  };
-  const concrete = (t: TypeDecl) => ix.allSubs(t).filter((s) => !s.isAbstract);
-  const own = (t: TypeDecl) => pub(t).filter((m) => m.visibility !== 'private');
-  const sig = (m: Fn) => `${m.name}(${m.params.map((p) => p.type || p.name).join(', ')})${m.ret && !/^(void|\(\))$/.test(m.ret) ? ` → ${m.ret}` : ''}`;
-  const sigs = (t: TypeDecl, n = 3) => own(t).slice(0, n).map((m) => `\`${sig(m)}\``).join(', ');
-  const role = (r: string, t: TypeDecl, m?: Fn): PatternRole => ({ role: r, typeId: t.id, name: m ? `${t.name}.${m.name}` : t.name, loc: { file: t.file, line: m?.line ?? t.line } });
-  const names = (ts: TypeDecl[], n = 4) => ts.slice(0, n).map((t) => `\`${t.name}\``).join(', ') + (ts.length > n ? ` (+${ts.length - n})` : '');
-  const implVerb = (t: TypeDecl) => (t.kind === 'trait' ? 'implémenter le trait' : t.kind === 'interface' ? 'implémenter' : 'étendre');
+  >();
+  private readonly VALUE_TYPE = VALUE_TYPE;
 
-  const emit = (pattern: string, subject: Pick<TypeDecl, 'name' | 'project'> & { id?: string }, sure: number, roles: PatternRole[], evidence: string[], usage: string[], variant?: string, more: Pick<PatternInstance, 'missing' | 'relations'> = {}) => {
-    const score = more.missing?.length ? Math.min(sure, 0.6) : sure;
-    if (score < 0.5) return;
-    const seen = new Set<string>();
-    const rs = roles.filter((r) => { const k = r.role + r.name; return !seen.has(k) && seen.add(k); });
-    const inside = new Set(rs.map((r) => r.typeId));
-    const sites: PatternInstance['usageSites'] = [];
-    for (const id of new Set(rs.map((r) => r.typeId).filter(Boolean) as string[]))
-      for (const c of creations.get(id) ?? []) if (!c.owner || !inside.has(c.owner)) sites.push({ file: c.file, line: c.line, what: c.what });
-    for (const e of edges)
-      if (e.to === subject.id && !inside.has(e.from)) {
-        const from = ix.byId.get(e.from)!;
-        if (!sites.some((s) => s.file === from.file)) sites.push({ file: from.file, line: from.line, what: `${from.name} ${e.kind === 'holds' ? 'détient' : e.kind === 'creates' ? 'crée' : 'utilise'} ${subject.name}` });
+  constructor(index: Index, edges: TypeEdge[]) {
+    this.index = index;
+    this.edges = edges;
+    this.shapes = new Shapes(this.index);
+    this.types = this.index.types.filter((type) => type.kind !== 'alias' || type.methods.length);
+  }
+
+  run(): PatternInstance[] {
+    this.collectCreations();
+
+    this.detectSingletons();
+    this.detectHolderSingletons();
+    this.detectRustSingletons();
+    this.detectBuilders();
+    this.detectPrototypes();
+    this.detectIterators();
+    this.detectVisitors();
+    this.detectInterpreters();
+
+    this.detectWrappers();
+    this.reportWrappers();
+    this.detectAbstractChains();
+    this.detectCommands();
+    this.detectObservers();
+    this.detectSpringEvents();
+    this.detectMementos();
+    this.detectMediators();
+    this.detectFactories();
+    this.detectParameterizedFactories();
+    this.detectObjectFamilies();
+    this.detectAlternatives();
+    this.detectTemplateMethods();
+
+    this.detectAdapters();
+    this.detectFacades();
+    this.detectFlyweights();
+    // Une même abstraction peut ressortir par deux chemins : on garde la détection la plus sûre.
+    const best = new Map<string, PatternInstance>();
+
+    for (const pattern of this.out) {
+      const key = `${pattern.key}|${pattern.variant ?? ''}`;
+
+      if (!best.has(key) || best.get(key)!.score < pattern.score) best.set(key, pattern);
+    }
+
+    return [...best.values()].sort(
+      (first, second) => second.score - first.score || first.key.localeCompare(second.key),
+    );
+  }
+
+  private collectCreations(): void {
+    for (const unit of this.index.units())
+      for (const create of this.index.creates(unit.callable, unit.file.path))
+        (
+          this.creations.get(create.type.id) ?? this.creations.set(create.type.id, []).get(create.type.id)!
+        ).push({
+          file: unit.file.path,
+          line: create.line,
+          owner: unit.type?.id,
+          what: `${unit.type ? `${unit.type.name}.` : ''}${unit.callable.name === '<init>' ? 'initialisation' : unit.callable.name} crée ${create.type.name}`,
+        });
+  }
+
+  private detectSingletons(): void {
+    // ================================================================ Création
+
+    for (const type of this.types) {
+      if (
+        type.kind === 'enum' &&
+        type.lang === 'java' &&
+        type.variants.length === 1 &&
+        INSTANCE_CONSTANT.test(type.variants[0])
+      )
+        this.emit(
+          'Singleton',
+          type,
+          START.certain,
+          [this.role('Singleton', type)],
+          ['enum à constante unique INSTANCE'],
+          [`Accès : \`${type.name}.${type.variants[0]}\`.`],
+          'enum',
+        );
+      this.emitStaticSingleton(type);
+    }
+  }
+
+  private emitStaticSingleton(type: TypeDeclaration): void {
+    const fields = type.fields.filter((field) => field.isStatic && head(field.type) === type.name);
+
+    if (type.kind !== 'class' || fields.length !== 1) return;
+
+    const constructors = type.methods.filter(
+      (callable) => callable.kind === 'constructor' && callable.name !== '<init>',
+    );
+
+    const locked =
+      constructors.length > 0 && constructors.every((callable) => callable.visibility === 'private');
+
+    const access = findAccess(type, fields);
+
+    if (!access && !(fields[0].visibility === 'public' && fields[0].readonly)) return;
+    const lazy = access && LAZY_INITIALIZATION.test(access.body);
+
+    const sync =
+      type.lang !== 'java' ||
+      !lazy ||
+      SYNCHRONIZED_OR_VOLATILE.test(access!.body + fields[0].type) ||
+      SYNCHRONIZED.test(access!.body);
+
+    this.emit(
+      'Singleton',
+      type,
+      (locked ? START.solid : START.unlockedSingleton) + (access ? CLUE.strong : CLUE.light),
+      [this.role('Singleton', type), ...(access ? [this.role("point d'accès", type, access)] : [])],
+      [
+        `champ statique \`${fields[0].name}\` de type ${type.name}`,
+        ...(locked
+          ? ['constructeur privé']
+          : ['constructeur non privé : rien n’empêche une seconde instance']),
+        ...(lazy ? ['initialisation paresseuse'] : []),
+      ],
+      [
+        `Accès : \`${type.name}.${access ? `${access.name}()` : fields[0].name}\`.`,
+        ...(sync
+          ? []
+          : [
+              'Initialisation paresseuse sans synchronisation apparente : à vérifier si plusieurs threads y accèdent.',
+            ]),
+      ],
+    );
+  }
+
+  private detectHolderSingletons(): void {
+    // Classe interne « Holder » (Java)
+    for (const type of this.types.filter((type) => type.lang === 'java' && type.kind === 'class')) {
+      const holder = this.index.byPath
+        .get(type.file)!
+        .types.find(
+          (otherType) =>
+            otherType !== type &&
+            otherType.line > type.line &&
+            otherType.endLine < type.endLine &&
+            otherType.fields.some((field) => field.isStatic && head(field.type) === type.name),
+        );
+
+      const accessor =
+        holder &&
+        type.methods.find((callable) => callable.isStatic && callable.body.includes(`${holder.name}.`));
+
+      if (holder && accessor)
+        this.emit(
+          'Singleton',
+          type,
+          START.sure,
+          [
+            this.role('Singleton', type),
+            this.role('holder', holder),
+            this.role("point d'accès", type, accessor),
+          ],
+          ['instance portée par une classe interne chargée à la demande'],
+          [`Accès : \`${type.name}.${accessor.name}()\`. Paresseux et sûr entre threads.`],
+          'holder',
+        );
+    }
+  }
+
+  private detectRustSingletons(): void {
+    for (const file of this.index.files.filter((file) => file.lang === 'rust'))
+      for (const field of file.statics) {
+        const match = RUST_LAZY_CELL.exec(field.type);
+        const type = match && this.index.typeIn(match[2], { file: file.path });
+
+        if (type)
+          this.emit(
+            'Singleton',
+            type,
+            START.strong,
+            [
+              this.role('Singleton', type),
+              { role: "point d'accès", name: field.name, loc: { file: file.path, line: field.line } },
+            ],
+            [`static \`${field.name}: ${field.type}\``],
+            [
+              `Accès par le static \`${field.name}\`. Le constructeur reste appelable ailleurs : l’unicité est une convention.`,
+            ],
+            match![1],
+          );
       }
-    const s = Math.min(score, 0.98);
-    out.push({
-      key: `${pattern}|${subject.project}|${subject.name}`, pattern, variant, project: subject.project, subject: subject.name, score: Math.round(s * 100) / 100,
-      confidence: s >= 0.8 ? 'haute' : s >= 0.65 ? 'moyenne' : 'faible', roles: rs, evidence, usage,
-      ...lacking(pattern, s, more.missing), ...(more.relations ? { relations: more.relations } : {}),
-      usageSites: sites.slice(0, 15),
+  }
+
+  private detectBuilders(): void {
+    for (const type of this.types) {
+      this.detectBuilder(type);
+    }
+  }
+
+  private detectBuilder(type: TypeDeclaration): void {
+    if (type.kind === 'interface' && type.lang === 'typescript') return;
+
+    this.detectGeneratedBuilder(type);
+
+    const fluent = this.own(type).filter((callable) => {
+      const text = head(callable.returnType ?? '');
+
+      return (
+        callable.parameters.length > 0 &&
+        (text === type.name ||
+          callable.returnType === 'this' ||
+          (type.lang === 'typescript' && !callable.returnType && RETURNS_THIS.test(callable.body)))
+      );
     });
-  };
-  const take = (p: string, ...ts: TypeDecl[]) => ts.forEach((t) => taken.has(t.id) || taken.set(t.id, p));
 
-  // ================================================================ Création
+    const make = this.own(type).filter(
+      (callable) =>
+        BUILD_METHOD.test(callable.name) &&
+        !fluent.includes(callable) &&
+        !NO_RETURN.test(callable.returnType ?? (type.lang === 'typescript' ? '?' : '')),
+    );
 
-  for (const t of types) {
-    if (t.kind === 'enum' && t.lang === 'java' && t.variants.length === 1 && /^INSTANCE$/i.test(t.variants[0]))
-      emit('Singleton', t, 0.95, [role('Singleton', t)], ['enum à constante unique INSTANCE'], [`Accès : \`${t.name}.${t.variants[0]}\`.`], 'enum');
-    const st = t.fields.filter((f) => f.isStatic && head(f.type) === t.name);
-    if (t.kind !== 'class' || st.length !== 1) continue;
-    const ctors = t.methods.filter((m) => m.kind === 'constructor' && m.name !== '<init>');
-    const locked = ctors.length > 0 && ctors.every((c) => c.visibility === 'private');
-    const access = t.methods.find((m) => m.isStatic && head(m.ret ?? '') === t.name && new RegExp(`\\b${st[0].name.replace('#', '')}\\b`).test(m.body))
-      // Variante « holder » : l'accès passe par une classe interne.
-      ?? undefined;
-    if (!access && !(st[0].visibility === 'public' && st[0].readonly)) continue;
-    const lazy = access && /if\s*\(|\?\?=|\|\|=/.test(access.body);
-    const sync = t.lang !== 'java' || !lazy || /synchronized|volatile/.test(access!.body + st[0].type) || /synchronized/.test(access!.body);
-    emit('Singleton', t, (locked ? 0.75 : 0.35) + (access ? 0.2 : 0.1), [role('Singleton', t), ...(access ? [role("point d'accès", t, access)] : [])],
-      [`champ statique \`${st[0].name}\` de type ${t.name}`, ...(locked ? ['constructeur privé'] : ['constructeur non privé : rien n’empêche une seconde instance']), ...(lazy ? ['initialisation paresseuse'] : [])],
-      [`Accès : \`${t.name}.${access ? `${access.name}()` : st[0].name}\`.`, ...(sync ? [] : ['Initialisation paresseuse sans synchronisation apparente : à vérifier si plusieurs threads y accèdent.'])]);
+    if (fluent.length < 2 || !make.length) return;
+    this.emitBuilder(type, make, fluent);
+
+    this.take('Builder', type);
   }
-  // Classe interne « Holder » (Java)
-  for (const t of types.filter((x) => x.lang === 'java' && x.kind === 'class')) {
-    const holder = ix.byPath.get(t.file)!.types.find((h) => h !== t && h.line > t.line && h.endLine < t.endLine && h.fields.some((f) => f.isStatic && head(f.type) === t.name));
-    const acc = holder && t.methods.find((m) => m.isStatic && m.body.includes(`${holder.name}.`));
-    if (holder && acc) emit('Singleton', t, 0.9, [role('Singleton', t), role('holder', holder), role("point d'accès", t, acc)], ['instance portée par une classe interne chargée à la demande'], [`Accès : \`${t.name}.${acc.name}()\`. Paresseux et sûr entre threads.`], 'holder');
+
+  private emitBuilder(type: TypeDeclaration, make: Callable[], fluent: Callable[]): void {
+    const named = BUILDER_NAME.test(type.name);
+
+    const product =
+      this.index.typeIn(make[0].returnType, type) ??
+      this.index.creates(make[0], type.file).map((create) => create.type)[0];
+
+    const checks = VALIDATION.test(make[0].body + (make[0].returnType ?? ''));
+
+    this.emit(
+      'Builder',
+      type,
+      START.likely + (named ? CLUE.heavy : 0) + (product ? CLUE.faint : 0),
+      [
+        this.role('Builder', type),
+        ...(product && product !== type ? [this.role('Produit', product)] : []),
+        this.role('construction', type, make[0]),
+      ],
+      [
+        `${fluent.length} étapes fluides (${fluent
+          .slice(0, SHOWN.some)
+          .map((callable) => callable.name)
+          .join(', ')})`,
+        `méthode terminale \`${this.signatureOf(make[0])}\``,
+      ],
+      [
+        `Enchaîner ${fluent
+          .slice(0, SHOWN.few)
+          .map((callable) => `\`.${callable.name}(…)\``)
+          .join('')} puis \`.${make[0].name}()\`.`,
+        checks
+          ? '`' + make[0].name + '()` valide les champs et peut échouer.'
+          : 'Aucune validation visible dans `' + make[0].name + '()` : un champ oublié passera inaperçu.',
+      ],
+    );
   }
-  for (const f of ix.files.filter((x) => x.lang === 'rust'))
-    for (const s of f.statics) {
-      const m = /\b(OnceLock|OnceCell|Lazy|LazyLock|LazyStatic)\s*<([\s\S]*)>/.exec(s.type);
-      const t = m && ix.typeIn(m[2], { file: f.path });
-      if (t) emit('Singleton', t, 0.8, [role('Singleton', t), { role: "point d'accès", name: s.name, loc: { file: f.path, line: s.line } }], [`static \`${s.name}: ${s.type}\``], [`Accès par le static \`${s.name}\`. Le constructeur reste appelable ailleurs : l’unicité est une convention.`], m![1]);
+
+  private detectGeneratedBuilder(type: TypeDeclaration): void {
+    const lombok = type.annotations.find(
+      (annotation) =>
+        annotation.name === 'Builder' ||
+        annotation.name === 'SuperBuilder' ||
+        (annotation.name === 'derive' && BUILDER_WORD.test(annotation.text)),
+    );
+
+    if (lombok)
+      this.emit(
+        'Builder',
+        type,
+        START.sure,
+        [this.role('Produit', type)],
+        [`généré par \`${lombok.text}\``],
+        [`\`${type.name}.builder()…build()\`.`],
+        'généré',
+      );
+  }
+
+  private detectPrototypes(): void {
+    for (const type of this.types) {
+      const callable = this.own(type).find(
+        (callable) => CLONE_METHOD.test(callable.name) && callable.parameters.length === 0,
+      );
+
+      if (!callable) continue;
+      const cloneable = type.implements.some((contractName) => CLONEABLE.test(head(contractName)));
+
+      const subtypes = this.index
+        .allSubtypes(type)
+        .filter((type) => this.own(type).some((otherCallable) => otherCallable.name === callable.name));
+
+      if (
+        this.supers(type).some((type) =>
+          this.own(type).some((otherCallable) => otherCallable.name === callable.name),
+        )
+      )
+        continue;
+      if (!cloneable && !(type.isAbstract && subtypes.length)) continue;
+
+      this.emit(
+        'Prototype',
+        type,
+        START.likely + (subtypes.length ? CLUE.strong : 0),
+        [this.role('Prototype', type), ...subtypes.map((type) => this.role('Prototype concret', type))],
+        [
+          `\`${this.signatureOf(callable)}\` renvoie une copie`,
+          ...(cloneable ? ['implémente Cloneable'] : []),
+        ],
+        [`Copier avec \`.${callable.name}()\` plutôt que de reconstruire.`],
+      );
+
+      this.take('Prototype', type);
+    }
+  }
+
+  private detectIterators(): void {
+    // ================================================================ Comportements à signature forte
+
+    const iterables: { type: TypeDeclaration; role: string; evidence: string; use: string }[] = [];
+
+    this.collectIterables(iterables);
+
+    // Une bibliothèque en contient des dizaines : une seule fiche par module au-delà de deux.
+    for (const project of new Set(iterables.map((iterable) => iterable.type.project))) {
+      const group = iterables.filter((iterable) => iterable.type.project === project);
+
+      if (group.length > 2)
+        this.emit(
+          'Iterator',
+          group[0].type,
+          START.sure,
+          group.map((iterable) => this.role(iterable.role, iterable.type)),
+          [
+            `${group.length} types parcourables`,
+            ...group.slice(0, SHOWN.few).map((iterable) => iterable.evidence),
+          ],
+          [group[0].use],
+          `${group.length} types`,
+        );
+      else
+        for (const iterable of group)
+          this.emit(
+            'Iterator',
+            iterable.type,
+            START.sure,
+            [this.role(iterable.role, iterable.type)],
+            [iterable.evidence],
+            [iterable.use],
+          );
+    }
+  }
+
+  private collectIterables(
+    iterables: { type: TypeDeclaration; role: string; evidence: string; use: string }[],
+  ): void {
+    for (const type of this.types) {
+      const it = [...type.implements, ...type.extends].find((contractName) =>
+        ITERATOR_TYPE.test(head(contractName)),
+      );
+
+      const iteratorMethod = type.methods.find((callable) => ITERATOR_SYMBOL.test(callable.name));
+
+      if (!it && !iteratorMethod) continue;
+      if (it && head(it) === 'Stream' && type.lang !== 'rust') continue;
+      const item = it ? TYPE_ARGUMENT.exec(it)?.[1] : undefined;
+
+      iterables.push({
+        type,
+        role: ITERABLE_TYPE.test(it ?? '') || iteratorMethod ? 'Agrégat' : 'Itérateur',
+        evidence: it ? `\`${type.name}\` implémente \`${it}\`` : `\`${type.name}\` définit [Symbol.iterator]`,
+        use:
+          type.lang === 'java'
+            ? `\`for (${item ?? 'var'} x : …)\`.`
+            : type.lang === 'rust'
+              ? '`for x in …` et adaptateurs (map, filter…).'
+              : '`for (const x of …)` ou `[...x]`.',
+      });
+
+      this.take('Iterator', type);
+    }
+  }
+
+  private detectVisitors(): void {
+    for (const type of this.types.filter((type) => type.isAbstract || this.index.subtypesOf(type).length)) {
+      this.detectVisitor(type);
+    }
+  }
+
+  private detectVisitor(type: TypeDeclaration): void {
+    const visits = this.publicMethods(type).filter(
+      (callable) => VISIT_METHOD.test(callable.name) && callable.parameters.length > 0,
+    );
+
+    if (visits.length < 2) return;
+
+    const elements = this.elementsVisitedBy(type);
+
+    const concreteTypes = elements.filter((type) => !type.isAbstract);
+
+    if (!concreteTypes.length) return;
+    const root = elements.find((type) => type.isAbstract);
+    const types = this.concrete(type);
+
+    this.emit(
+      'Visitor',
+      type,
+      START.strong + (types.length ? CLUE.solid : 0),
+      [
+        this.role('Visiteur', type),
+        ...types.map((type) => this.role('Visiteur concret', type)),
+        ...(root ? [this.role('Élément', root)] : []),
+        ...concreteTypes.map((type) => this.role('Élément concret', type)),
+      ],
+      [
+        `${visits.length} méthodes visit* (${visits
+          .slice(0, SHOWN.few)
+          .map((callable) => callable.name)
+          .join(', ')})`,
+        `double dispatch par accept() dans ${this.names(concreteTypes)}`,
+      ],
+      [
+        `Nouvelle opération : ${this.implementationVerb(type)} \`${type.name}\`, puis \`element.accept(visiteur)\`.`,
+        `Nouvel élément : ajouter une méthode à \`${type.name}\` et l’implémenter dans ${types.length} visiteur(s).`,
+      ],
+    );
+
+    this.take('Visitor', type, ...elements, ...types);
+  }
+
+  private elementsVisitedBy(type: TypeDeclaration) {
+    return this.types.filter(
+      (otherType) =>
+        otherType !== type &&
+        this.publicMethods(otherType).some(
+          (callable) =>
+            ACCEPT_METHOD.test(callable.name) &&
+            callable.parameters.some((parameter) => this.index.typeIn(parameter.type, otherType) === type),
+        ),
+    );
+  }
+
+  private detectInterpreters(): void {
+    for (const type of this.types.filter((type) => type.isAbstract)) {
+      const callable = this.publicMethods(type).find((callable) => INTERPRET_METHOD.test(callable.name));
+
+      if (!callable) continue;
+      const subtypes = this.concrete(type);
+
+      const non = subtypes.filter((otherType) =>
+        this.fieldsOf(otherType).some(
+          (field) =>
+            field.type === type &&
+            otherType.methods.some(
+              (otherCallable) =>
+                otherCallable.name === callable.name &&
+                this.callsOn(otherCallable, otherType, field.field.name).some(
+                  (call) => call.name === callable.name,
+                ),
+            ),
+        ),
+      );
+
+      if (!non.length || non.length === subtypes.length) continue;
+
+      this.emit(
+        'Interpreter',
+        type,
+        START.clear,
+        [
+          this.role('Expression', type),
+          ...non.map((type) => this.role('Expression composée', type)),
+          ...subtypes
+            .filter((type) => !non.includes(type))
+            .map((type) => this.role('Expression terminale', type)),
+        ],
+        [`\`${callable.name}()\` récursif dans ${this.names(non)}`],
+        [
+          `Assembler l’arbre d’expressions puis appeler \`${callable.name}(…)\` à la racine.`,
+          `Nouvelle règle : ${this.implementationVerb(type)} \`${type.name}\`.`,
+        ],
+      );
+
+      this.take('Interpreter', type, ...subtypes);
+    }
+  }
+
+  private detectWrappers(): void {
+    for (const type of this.types) {
+      for (const otherType of this.supers(type)) {
+        this.detectWrapper(otherType, type);
+      }
+    }
+  }
+
+  private detectWrapper(type: TypeDeclaration, otherType: TypeDeclaration): void {
+    if (!this.own(type).length || this.taken.get(type.id) === 'Interpreter') return;
+
+    const same = this.fieldsOf(otherType).filter(
+      (resolved) =>
+        resolved.type &&
+        (resolved.type === type ||
+          (this.index.isSubtype(resolved.type, type) && resolved.type !== otherType)),
+    );
+
+    if (!same.length) return;
+    // Composite : collection d'enfants du même type
+    const childrenField = same.find((resolved) => resolved.many && resolved.type === type);
+
+    if (childrenField) {
+      this.detectComposite(otherType, type, childrenField);
+
+      return;
     }
 
-  for (const t of types) {
-    if (t.kind === 'interface' && t.lang === 'typescript') continue;
-    const lombok = t.annotations.find((a) => a.name === 'Builder' || a.name === 'SuperBuilder' || (a.name === 'derive' && /\bBuilder\b/.test(a.text)));
-    if (lombok) emit('Builder', t, 0.9, [role('Produit', t)], [`généré par \`${lombok.text}\``], [`\`${t.name}.builder()…build()\`.`], 'généré');
-    const fluent = own(t).filter((m) => {
-      const r = head(m.ret ?? '');
-      return m.params.length > 0 && (r === t.name || m.ret === 'this' || (t.lang === 'typescript' && !m.ret && /return this\b/.test(m.body)));
+    const one = same.find((resolved) => !resolved.many);
+
+    if (!one) return;
+
+    const delegated = this.publicMethods(otherType).filter(this.isDelegated(type, otherType, one));
+
+    if (!delegated.length) return;
+
+    if (NEXT_FIELD.test(one.field.name)) {
+      this.chain(type, otherType, one.field.name, delegated[0]);
+
+      return;
+    }
+
+    this.recordWrapper(type, otherType, one, delegated);
+  }
+
+  private recordWrapper(
+    type: TypeDeclaration,
+    otherType: TypeDeclaration,
+    one: ResolvedField,
+    delegated: Callable[],
+  ): void {
+    const wrapper =
+      this.wrap.get(type) ?? this.wrap.set(type, { decorators: [], proxy: [], evidence: [] }).get(type)!;
+
+    const creates = otherType.methods.some((callable) =>
+      this.index
+        .creates(callable, otherType.file)
+        .some(
+          (create) =>
+            create.type !== otherType &&
+            (create.type === one.type || this.index.isSubtype(create.type, type)),
+        ),
+    );
+
+    const hint = PROXY_NAME.exec(otherType.name)?.[1];
+
+    if (hint || creates || (!one.type!.isAbstract && one.type !== type))
+      wrapper.proxy.push({
+        type: otherType,
+        control: this.controls(otherType, delegated, one.field.name, hint, creates),
+        why: hint
+          ? `nom « ${otherType.name} »`
+          : creates
+            ? 'instancie lui-même le sujet'
+            : `cible le type concret ${one.type!.name}`,
+      });
+    else wrapper.decorators.push(otherType);
+
+    wrapper.evidence.push(
+      `\`${otherType.name}.${delegated[0].name}()\` délègue à \`${one.field.name}\` (${one.type!.name})`,
+    );
+  }
+
+  private detectComposite(
+    type: TypeDeclaration,
+    otherType: TypeDeclaration,
+    childrenField: ResolvedField,
+  ): void {
+    const recursive = this.publicMethods(type).filter(
+      (callable) =>
+        this.own(otherType).some((otherCallable) => otherCallable.name === callable.name) &&
+        this.callsOn(callable, type, childrenField.field.name).some(
+          (call) =>
+            call.name === callable.name && this.origin(call.receiver ?? '', callable, type)?.each !== false,
+        ),
+    );
+
+    const add = type.methods.find(
+      (callable) =>
+        callable.kind === 'method' &&
+        callable.parameters.some((parameter) => this.index.typeIn(parameter.type, type) === otherType),
+    );
+
+    if (recursive.length) {
+      this.emitComposite({ subject: otherType, composite: type, childrenField, recursive, add });
+    }
+  }
+
+  private emitComposite({
+    subject: type,
+    composite: otherType,
+    childrenField,
+    recursive,
+    add,
+  }: EmitCompositeInput): void {
+    const leaves = this.concrete(type).filter((type) => type !== otherType);
+
+    this.emit(
+      'Composite',
+      type,
+      START.clear + (leaves.length ? CLUE.light : 0),
+      [
+        this.role('Composant', type),
+        this.role('Composite', otherType),
+        ...leaves.map((type) => this.role('Feuille', type)),
+      ],
+      [
+        `\`${otherType.name}.${childrenField.field.name}\` : collection de ${type.name}`,
+        `\`${recursive[0].name}()\` délègue à chaque enfant`,
+      ],
+      [
+        ...(add
+          ? [`Composer l’arbre avec \`${otherType.name}.${add.name}(…)\`.`]
+          : [`Fournir les enfants à la construction de \`${otherType.name}\`.`]),
+        `Appeler \`${recursive[0].name}()\` à la racine : feuille et groupe s’utilisent de la même façon.`,
+      ],
+    );
+
+    this.take('Composite', type, otherType);
+  }
+
+  private isDelegated(
+    type: TypeDeclaration,
+    otherType: TypeDeclaration,
+    one: ResolvedField,
+  ): (callable: Callable) => boolean {
+    return (callable) =>
+      this.own(type).some((otherCallable) => otherCallable.name === callable.name) &&
+      this.callsOn(callable, otherType, one.field.name).some((call) => call.name === callable.name);
+  }
+
+  private reportWrappers(): void {
+    for (const [type, wrapper] of this.wrap) {
+      const subjects = this.concrete(type).filter(
+        (otherType) =>
+          !wrapper.decorators.includes(otherType) &&
+          !wrapper.proxy.some((proxy) => proxy.type === otherType) &&
+          !wrapper.decorators.some((type) => this.index.isSubtype(otherType, type)),
+      );
+
+      if (wrapper.decorators.length) {
+        this.reportDecorator(wrapper, type, subjects);
+      }
+
+      if (wrapper.proxy.length) {
+        this.reportProxy(type, wrapper, subjects);
+      }
+    }
+  }
+
+  private reportProxy(
+    type: TypeDeclaration,
+    wrapper: {
+      decorators: TypeDeclaration[];
+      proxy: { type: TypeDeclaration; why: string; control?: string }[];
+      evidence: string[];
+    },
+    subjects: TypeDeclaration[],
+  ): void {
+    this.emit(
+      'Proxy',
+      type,
+      START.good + (wrapper.proxy.some((proxy) => proxy.why.startsWith('nom')) ? CLUE.strong : 0),
+      [
+        this.role('Sujet', type),
+        ...subjects.map((type) => this.role('Sujet réel', type)),
+        ...wrapper.proxy.map((proxy) => this.role('Proxy', proxy.type)),
+      ],
+      [
+        ...wrapper.proxy.map((proxy) => `${proxy.type.name} : ${proxy.control ?? proxy.why}`),
+        ...wrapper.evidence.slice(0, 2),
+      ],
+      [
+        `Injecter \`${wrapper.proxy[0].type.name}\` partout où \`${type.name}\` est attendu.`,
+        'Le contrôle (cache, droits, chargement) est invisible pour l’appelant.',
+      ],
+      wrapper.proxy.some((proxy) => proxy.control === 'cache') ? 'cache' : undefined,
+      wrapper.proxy.some((proxy) => proxy.control)
+        ? {}
+        : {
+            missing: [
+              `Un contrôle ajouté (droits, cache, chargement à la demande) : ${this.names(wrapper.proxy.map((proxy) => proxy.type))} ne fait que transmettre.`,
+            ],
+          },
+    );
+
+    this.take('Proxy', type, ...wrapper.proxy.map((proxy) => proxy.type));
+  }
+
+  private reportDecorator(
+    wrapper: {
+      decorators: TypeDeclaration[];
+      proxy: { type: TypeDeclaration; why: string; control?: string }[];
+      evidence: string[];
+    },
+    type: TypeDeclaration,
+    subjects: TypeDeclaration[],
+  ): void {
+    const all = [...new Set(wrapper.decorators.flatMap((type) => [type, ...this.index.allSubtypes(type)]))];
+
+    this.emit(
+      'Decorator',
+      type,
+      START.solid +
+        (subjects.length ? CLUE.light : 0) +
+        (all.length > 1 || all.some((type) => DECORATOR_NAME.test(type.name)) ? CLUE.light : 0),
+      [
+        this.role('Composant', type),
+        ...subjects.map((type) => this.role('Composant concret', type)),
+        ...all.map((type) => this.role(type.isAbstract ? 'Décorateur abstrait' : 'Décorateur', type)),
+      ],
+      wrapper.evidence.slice(0, SHOWN.some),
+      [
+        `Envelopper à la construction : \`${all.find((type) => !type.isAbstract)?.name ?? all[0].name}(${subjects[0]?.name ?? type.name})\` ; le résultat reste un \`${type.name}\`.`,
+        `Nouveau décorateur : ${this.implementationVerb(type)} \`${type.name}\`, garder une référence et déléguer ${this.signatures(type, 2)}.`,
+      ],
+    );
+
+    this.take('Decorator', type, ...all);
+  }
+
+  /** Variante classique : le champ « suivant » est dans la classe abstraite elle-même. */
+  private detectAbstractChains(): void {
+    // Variante classique : le champ « suivant » est dans la classe abstraite elle-même.
+    for (const type of this.types.filter((type) => this.index.subtypesOf(type).length)) {
+      const field = this.fieldsOf(type).find((field) => field.type === type && !field.many);
+
+      if (!field || this.taken.has(type.id)) continue;
+
+      const found = [type, ...this.index.allSubtypes(type)]
+        .flatMap((type) => this.publicMethods(type).map((callable) => ({ x: type, fn: callable })))
+        .find(
+          ({ x: otherType, fn: callable }) =>
+            this.callsOn(callable, otherType, field.field.name).some((call) =>
+              this.own(type).some((callable) => callable.name === call.name),
+            ) ||
+            (otherType !== type &&
+              callable.calls.some((call) => call.receiver === 'super' && call.name === callable.name) &&
+              this.publicMethods(type).some(
+                (otherCallable) =>
+                  otherCallable.name === callable.name &&
+                  this.callsOn(otherCallable, type, field.field.name).length,
+              )),
+        );
+
+      if (
+        found &&
+        (SUCCESSOR_NAME.test(field.field.name) ||
+          this.publicMethods(type).some((callable) => SET_NEXT_METHOD.test(callable.name)))
+      )
+        this.chain(type, type, field.field.name, found.fn);
+    }
+  }
+
+  private detectCommands(): void {
+    // ================================================================ Command, Observer, Memento, Mediator
+
+    for (const type of this.types.filter(
+      (type) =>
+        type.isAbstract && this.own(type).length > 0 && this.own(type).length <= MAX_COMPONENT_METHODS,
+    )) {
+      this.detectCommand(type);
+    }
+  }
+
+  private detectCommand(type: TypeDeclaration): void {
+    const callable = this.own(type).find((callable) => COMMAND_METHOD.test(callable.name));
+
+    if (!callable || this.taken.has(type.id)) return;
+    const undo = this.own(type).some((callable) => UNDO_METHOD.test(callable.name));
+    const named = COMMAND_NAME.test(type.name);
+    const types = this.concrete(type);
+
+    if (!types.length || !(undo || (named && callable.parameters.length <= 1))) return;
+
+    const invokers = this.invokersOf(type, types);
+
+    const caller = invokers.filter((type) =>
+      type.methods.some((otherCallable) =>
+        otherCallable.calls.some((call) => call.name === callable.name || UNDO_WORD.test(call.name)),
+      ),
+    );
+
+    if (!caller.length && !undo) return;
+
+    this.emit(
+      'Command',
+      type,
+      START.possible +
+        (undo ? CLUE.strong : 0) +
+        (named ? CLUE.light : 0) +
+        (types.length > 1 ? CLUE.small : 0),
+      [
+        this.role('Commande', type),
+        ...types.map((type) => this.role('Commande concrète', type)),
+        ...caller.map((type) => this.role('Invocateur', type)),
+      ],
+      [
+        `\`${this.signatureOf(callable)}\` implémenté par ${this.names(types)}`,
+        ...(undo ? ['annulation prise en charge'] : []),
+      ],
+      [
+        `Nouvelle action : ${this.implementationVerb(type)} \`${type.name}\` (${this.signatures(type)}).`,
+        ...(caller[0] ? [`La soumettre à \`${caller[0].name}\`.`] : []),
+      ],
+      undo ? 'avec annulation' : undefined,
+    );
+
+    this.take('Command', type, ...types);
+  }
+
+  private invokersOf(type: TypeDeclaration, types: TypeDeclaration[]) {
+    return this.types.filter(
+      (otherType) =>
+        otherType !== type &&
+        !types.includes(otherType) &&
+        (this.fieldsOf(otherType).some((field) => field.type === type) ||
+          otherType.methods.some((callable) =>
+            callable.parameters.some((parameter) => this.index.typeIn(parameter.type, otherType) === type),
+          )),
+    );
+  }
+
+  private detectObservers(): void {
+    for (const type of this.types) {
+      for (const field of this.fieldsOf(type)) {
+        if (this.detectObserver(type, field)) break;
+      }
+
+      if (
+        type.lang === 'typescript' &&
+        type.extends.some((parentName) => EVENT_EMITTER.test(head(parentName)))
+      ) {
+        this.detectEventEmitter(type);
+      }
+    }
+  }
+
+  /** Cherche des abonnés dans ce champ ; vrai s'il en porte. */
+  private detectObserver(type: TypeDeclaration, field: ResolvedField): boolean {
+    if (!field.many) return false;
+    const otherType = field.type;
+
+    // `List<Listener>` où Listener est une interface du dépôt : des objets, pas des fonctions.
+    const flag =
+      ((!otherType || otherType.kind === 'alias') && CALLBACK.test(field.field.type)) ||
+      (otherType?.kind === 'alias' && CALLBACK.test(otherType.fields[0]?.type ?? ''));
+
+    if (
+      otherType
+        ? otherType === type ||
+          this.index.isSubtype(type, otherType) ||
+          ['Command', 'Composite'].includes(this.taken.get(otherType.id) ?? '') ||
+          !(otherType.isAbstract || flag)
+        : !flag
+    )
+      return false;
+
+    const { adders, notifiers } = this.findSubscriptions(type, field, otherType, flag);
+
+    if (!adders.length || !notifiers.length) return false;
+
+    const off =
+      type.methods.find((callable) => REMOVE_METHOD.test(callable.name)) ??
+      (RETURNS_FUNCTION.test(adders[0].body) ? adders[0] : undefined);
+
+    const observers = otherType && !flag ? this.concrete(otherType) : [];
+
+    const hasEvents =
+      OBSERVER_NAME.test((otherType?.name ?? '') + field.field.name + field.field.type) ||
+      NOTIFY_METHOD.test(notifiers[0].name) ||
+      SUBSCRIBE_METHOD.test(adders[0].name);
+
+    this.emitObserver({
+      subject: type,
+      hasEvents,
+      observers,
+      observer: otherType,
+      notifiers,
+      field,
+      adders,
+      off,
+      usesCallbacks: flag,
     });
-    const make = own(t).filter((m) => /^(build|create|finish|toQuery|getResult|construct|make)\w*$/.test(m.name) && !fluent.includes(m) && !/^(void|\(\)|)$/.test(m.ret ?? (t.lang === 'typescript' ? '?' : '')));
-    if (fluent.length < 2 || !make.length) continue;
-    const named = /Builder$/.test(t.name);
-    const product = ix.typeIn(make[0].ret, t) ?? ix.creates(make[0], t.file).map((c) => c.type)[0];
-    const checks = /throw |Err\(|requireNonNull|ok_or|Result</.test(make[0].body + (make[0].ret ?? ''));
-    emit('Builder', t, 0.65 + (named ? 0.25 : 0) + (product ? 0.05 : 0), [role('Builder', t), ...(product && product !== t ? [role('Produit', product)] : []), role('construction', t, make[0])],
-      [`${fluent.length} étapes fluides (${fluent.slice(0, 4).map((m) => m.name).join(', ')})`, `méthode terminale \`${sig(make[0])}\``],
-      [`Enchaîner ${fluent.slice(0, 3).map((m) => `\`.${m.name}(…)\``).join('')} puis \`.${make[0].name}()\`.`, checks ? '`' + make[0].name + '()` valide les champs et peut échouer.' : 'Aucune validation visible dans `' + make[0].name + '()` : un champ oublié passera inaperçu.']);
-    take('Builder', t);
+
+    if (otherType) this.take('Observer', otherType, ...observers);
+
+    return true;
   }
 
-  for (const t of types) {
-    const cl = own(t).find((m) => /^(clone|copy|clone_box|box_clone|duplicate)$/.test(m.name) && m.params.length === 0);
-    if (!cl) continue;
-    const cloneable = t.implements.some((i) => /^Cloneable$/.test(head(i)));
-    const subs = ix.allSubs(t).filter((s) => own(s).some((m) => m.name === cl.name));
-    if (supers(t).some((s) => own(s).some((m) => m.name === cl.name))) continue;
-    if (!cloneable && !(t.isAbstract && subs.length)) continue;
-    emit('Prototype', t, 0.65 + (subs.length ? 0.2 : 0), [role('Prototype', t), ...subs.map((s) => role('Prototype concret', s))], [`\`${sig(cl)}\` renvoie une copie`, ...(cloneable ? ['implémente Cloneable'] : [])], [`Copier avec \`.${cl.name}()\` plutôt que de reconstruire.`]);
-    take('Prototype', t);
+  private emitObserver({
+    subject: type,
+    hasEvents,
+    observers,
+    observer: otherType,
+    notifiers,
+    field,
+    adders,
+    off,
+    usesCallbacks: flag,
+  }: EmitObserverInput): void {
+    this.emit(
+      'Observer',
+      type,
+      START.possible + (hasEvents ? CLUE.heavy : 0) + (observers.length ? CLUE.light : 0),
+      [
+        this.role('Sujet', type),
+        ...(otherType ? [this.role('Observateur', otherType)] : []),
+        ...observers.map((type) => this.role('Observateur concret', type)),
+        this.role('notification', type, notifiers[0]),
+      ],
+      [
+        `\`${type.name}.${field.field.name}\` conserve les abonnés`,
+        `\`${notifiers[0].name}()\` les parcourt et les appelle`,
+      ],
+      [
+        `S’abonner avec \`${this.signatureOf(adders[0])}\` ; déclenché par \`${notifiers[0].name}()\`.`,
+        off
+          ? `Se désabonner avec \`${off.name}()\`${off === adders[0] ? ' (fonction renvoyée)' : ''}.`
+          : 'Aucun désabonnement trouvé : risque de fuite si les abonnés ont une durée de vie plus courte.',
+      ],
+      flag ? 'callbacks' : undefined,
+    );
   }
 
-  // ================================================================ Comportements à signature forte
+  private findSubscriptions(
+    type: TypeDeclaration,
+    field: ResolvedField,
+    otherType: TypeDeclaration | undefined,
+    flag: boolean,
+  ) {
+    const adders = type.methods.filter(
+      (callable) =>
+        (callable.kind === 'method' &&
+          callable.parameters.length &&
+          this.callsOn(callable, type, field.field.name).some((call) => ADD_METHOD.test(call.name))) ||
+        callable.assigns.some(
+          (assign) =>
+            callable.kind === 'method' && assign.field === field.field.name && SPREAD.test(assign.value),
+        ),
+    );
 
-  const iters: { t: TypeDecl; r: string; ev: string; use: string }[] = [];
-  for (const t of types) {
-    const it = [...t.implements, ...t.extends].find((i) => /^(Iterator|Iterable|IterableIterator|AsyncIterator|AsyncIterable|ListIterator|Generator|IntoIterator|DoubleEndedIterator|Stream)$/.test(head(i)));
-    const sym = t.methods.find((m) => /Symbol\.(async)?[iI]terator/.test(m.name));
-    if (!it && !sym) continue;
-    if (it && head(it) === 'Stream' && t.lang !== 'rust') continue;
-    const item = it ? /<([\s\S]+)>/.exec(it)?.[1] : undefined;
-    iters.push({
-      t, r: /Iterable|IntoIterator/.test(it ?? '') || sym ? 'Agrégat' : 'Itérateur', ev: it ? `\`${t.name}\` implémente \`${it}\`` : `\`${t.name}\` définit [Symbol.iterator]`,
-      use: t.lang === 'java' ? `\`for (${item ?? 'var'} x : …)\`.` : t.lang === 'rust' ? '`for x in …` et adaptateurs (map, filter…).' : '`for (const x of …)` ou `[...x]`.',
+    const notifiers = type.methods.filter(
+      (callable) =>
+        callable.kind === 'method' &&
+        !adders.includes(callable) &&
+        this.callsOn(callable, type, field.field.name, true).some((call) =>
+          otherType && !flag
+            ? this.own(otherType).some((callable) => callable.name === call.name)
+            : !call.receiver ||
+              CALLBACK_CALL.test(call.name) ||
+              OPENING_PARENTHESIS.test(call.receiver ?? ''),
+        ),
+    );
+
+    return { adders, notifiers };
+  }
+
+  private detectEventEmitter(type: TypeDeclaration): void {
+    const evidence = [
+      ...new Set(
+        type.methods.flatMap((callable) =>
+          callable.calls
+            .filter((call) => call.name === 'emit' && call.receiver === 'this')
+            .map((call) => call.argumentList[0]?.text ?? ''),
+        ),
+      ),
+    ].filter(Boolean);
+
+    if (evidence.length)
+      this.emit(
+        'Observer',
+        type,
+        START.clear,
+        [this.role('Sujet', type)],
+        [`étend EventEmitter et émet ${evidence.slice(0, SHOWN.handful).join(', ')}`],
+        [`\`.on(${evidence[0]}, callback)\` ; penser à \`.off(…)\`.`],
+        'EventEmitter',
+      );
+  }
+
+  /** Événements applicatifs Spring : l'événement relie émetteurs et écouteurs. */
+  private detectSpringEvents(): void {
+    // Événements applicatifs Spring : l'événement relie émetteurs et écouteurs.
+    const heard = new Map<TypeDeclaration, { type: TypeDeclaration; method: Callable }[]>();
+
+    for (const type of this.types.filter((type) => type.lang === 'java'))
+      for (const callable of type.methods)
+        if (callable.annotations.some((annotation) => EVENT_LISTENER_ANNOTATION.test(annotation.name))) {
+          const otherType = this.index.typeIn(callable.parameters[0]?.type, type);
+
+          if (otherType)
+            (heard.get(otherType) ?? heard.set(otherType, []).get(otherType)!).push({
+              type,
+              method: callable,
+            });
+        }
+
+    for (const [type, links] of heard) {
+      const publishers = this.types.filter((otherType) =>
+        otherType.methods.some(
+          (callable) =>
+            callable.calls.some((call) => call.name === 'publishEvent') &&
+            this.index.creates(callable, otherType.file).some((create) => create.type === type),
+        ),
+      );
+
+      this.emit(
+        'Observer',
+        type,
+        START.clear,
+        [
+          this.role('Événement', type),
+          ...publishers.map((type) => this.role('Émetteur', type)),
+          ...links.map((link) => this.role('Écouteur', link.type, link.method)),
+        ],
+        [`${links.length} @EventListener sur ${type.name}`],
+        [
+          `Publier : \`applicationEventPublisher.publishEvent(new ${type.name}(…))\`.`,
+          `Écouter : méthode \`@EventListener\` recevant \`${type.name}\`. Synchrone par défaut, dans la transaction de l’émetteur.`,
+        ],
+        'événements Spring',
+      );
+    }
+  }
+
+  private detectMementos(): void {
+    for (const type of this.types) {
+      if (!['class', 'struct'].includes(type.kind)) continue;
+
+      const pairs = this.mementoPairs(type);
+
+      for (const { save: callable, restore: otherCallable, memento: otherType } of pairs) {
+        const hint =
+          MEMENTO_NAME.test(otherType.name) ||
+          SAVE_METHOD.test(callable.name) ||
+          ROLLBACK_METHOD.test(otherCallable.name);
+
+        if (!hint) continue;
+
+        const care = this.types.filter(
+          (innerType) =>
+            innerType !== type && this.fieldsOf(innerType).some((field) => field.type === otherType),
+        );
+
+        this.emit(
+          'Memento',
+          type,
+          START.solid + (care.length ? CLUE.solid : 0),
+          [
+            this.role('Créateur', type),
+            this.role('Memento', otherType),
+            ...care.map((type) => this.role('Gardien', type)),
+          ],
+          [`\`${callable.name}()\` crée ${otherType.name}, \`${otherCallable.name}()\` le relit`],
+          [`Sauver avec \`${callable.name}()\`, restaurer avec \`${otherCallable.name}(…)\`.`],
+        );
+
+        this.take('Memento', otherType);
+      }
+    }
+  }
+
+  private mementoPairs(type: TypeDeclaration) {
+    return this.own(type).flatMap((method) => {
+      const product = this.index.typeIn(method.returnType, type);
+
+      if (
+        !product ||
+        product === type ||
+        method.parameters.length ||
+        !this.index.creates(method, type.file).some((create) => create.type === product)
+      )
+        return [];
+
+      const callee = this.own(type).find(
+        (callable) =>
+          callable !== method &&
+          callable.parameters.length === 1 &&
+          this.index.typeIn(callable.parameters[0].type, type) === product &&
+          (callable.assigns.length || RESTORE_METHOD.test(callable.name)),
+      );
+
+      return callee ? [{ save: method, restore: callee, memento: product }] : [];
     });
-    take('Iterator', t);
-  }
-  // Une bibliothèque en contient des dizaines : une seule fiche par module au-delà de deux.
-  for (const project of new Set(iters.map((i) => i.t.project))) {
-    const g = iters.filter((i) => i.t.project === project);
-    if (g.length > 2) emit('Iterator', g[0].t, 0.9, g.map((i) => role(i.r, i.t)), [`${g.length} types parcourables`, ...g.slice(0, 3).map((i) => i.ev)], [g[0].use], `${g.length} types`);
-    else for (const i of g) emit('Iterator', i.t, 0.9, [role(i.r, i.t)], [i.ev], [i.use]);
   }
 
-  for (const v of types.filter((t) => t.isAbstract || ix.subs(t).length)) {
-    const visits = pub(v).filter((m) => /^(visit|on|enter)([A-Z_]\w*)?$/.test(m.name) && m.params.length > 0);
-    if (visits.length < 2) continue;
-    const elements = types.filter((t) => t !== v && pub(t).some((m) => /^(accept|visit|walk)/.test(m.name) && m.params.some((p) => ix.typeIn(p.type, t) === v)));
-    const conc = elements.filter((e) => !e.isAbstract);
-    if (!conc.length) continue;
-    const root = elements.find((e) => e.isAbstract);
-    const vs = concrete(v);
-    emit('Visitor', v, 0.8 + (vs.length ? 0.15 : 0), [role('Visiteur', v), ...vs.map((x) => role('Visiteur concret', x)), ...(root ? [role('Élément', root)] : []), ...conc.map((x) => role('Élément concret', x))],
-      [`${visits.length} méthodes visit* (${visits.slice(0, 3).map((m) => m.name).join(', ')})`, `double dispatch par accept() dans ${names(conc)}`],
-      [`Nouvelle opération : ${implVerb(v)} \`${v.name}\`, puis \`element.accept(visiteur)\`.`, `Nouvel élément : ajouter une méthode à \`${v.name}\` et l’implémenter dans ${vs.length} visiteur(s).`]);
-    take('Visitor', v, ...elements, ...vs);
+  private detectMediators(): void {
+    for (const type of this.types.filter((type) => !type.isAbstract && type.kind !== 'enum')) {
+      this.detectMediator(type);
+    }
   }
 
-  for (const t of types.filter((x) => x.isAbstract)) {
-    const m = pub(t).find((x) => /^(interpret|evaluate|eval|solve)$/.test(x.name));
-    if (!m) continue;
-    const subs = concrete(t);
-    const non = subs.filter((s) => fieldsOf(s).some((f) => f.type === t && s.methods.some((x) => x.name === m.name && callsOn(x, s, f.f.name).some((c) => c.name === m.name))));
-    if (!non.length || non.length === subs.length) continue;
-    emit('Interpreter', t, 0.85, [role('Expression', t), ...non.map((s) => role('Expression composée', s)), ...subs.filter((s) => !non.includes(s)).map((s) => role('Expression terminale', s))], [`\`${m.name}()\` récursif dans ${names(non)}`], [`Assembler l’arbre d’expressions puis appeler \`${m.name}(…)\` à la racine.`, `Nouvelle règle : ${implVerb(t)} \`${t.name}\`.`]);
-    take('Interpreter', t, ...subs);
+  private detectMediator(type: TypeDeclaration): void {
+    if (this.taken.get(type.id)) return;
+    const ownAndSupers = [type, ...this.supers(type)];
+
+    const knows = this.fieldsOf(type).filter(
+      (field) => field.type && field.type !== type && !ownAndSupers.includes(field.type),
+    );
+
+    const colleagues = [
+      ...new Set(knows.flatMap((field) => [field.type!, ...this.index.allSubtypes(field.type!)])),
+    ].filter((type) =>
+      [type, ...this.supers(type)].some((type) =>
+        this.fieldsOf(type).some((field) => field.type && ownAndSupers.includes(field.type)),
+      ),
+    );
+
+    const back = colleagues.filter((type) =>
+      type.methods.some((callable) =>
+        [type, ...this.supers(type)].some((otherType) =>
+          this.fieldsOf(otherType).some(
+            (field) =>
+              field.type &&
+              ownAndSupers.includes(field.type) &&
+              this.callsOn(
+                callable,
+                otherType === type ? type : { ...type, fields: [...type.fields, ...otherType.fields] },
+                field.field.name,
+              ).length,
+          ),
+        ),
+      ),
+    );
+
+    if (new Set(colleagues.filter((type) => !type.isAbstract)).size < 2 || !back.length) return;
+    if (
+      !type.methods.some((callable) =>
+        knows.some((field) => this.callsOn(callable, type, field.field.name).length),
+      )
+    )
+      return;
+
+    this.reportMediator(type, colleagues);
+  }
+
+  private reportMediator(type: TypeDeclaration, colleagues: TypeDeclaration[]) {
+    const contract = this.supers(type).find((type) =>
+      colleagues.some((otherType) => this.fieldsOf(otherType).some((field) => field.type === type)),
+    );
+
+    this.emit(
+      'Mediator',
+      type,
+      START.mediator + (MEDIATOR_NAME.test(type.name) ? CLUE.heavy : 0) + (contract ? CLUE.light : 0),
+      [
+        ...(contract ? [this.role('Médiateur', contract)] : []),
+        this.role('Médiateur concret', type),
+        ...colleagues.map((type) => this.role('Collègue', type)),
+      ],
+      [`${this.names(colleagues)} passent par ${type.name} et réciproquement`],
+      [
+        `Un collègue s’adresse au médiateur, jamais à un autre collègue.`,
+        `Nouveau collègue : l’enregistrer auprès de \`${type.name}\`.`,
+      ],
+    );
+
+    this.take('Mediator', type, ...(contract ? [contract] : []), ...colleagues);
+  }
+
+  private detectFactories(): void {
+    for (const type of this.types.filter(
+      (type) =>
+        type.isAbstract &&
+        !['Builder', 'Prototype', 'Iterator', 'Visitor'].includes(this.taken.get(type.id) ?? ''),
+    )) {
+      this.detectFactory(type);
+    }
+  }
+
+  private detectFactory(type: TypeDeclaration): void {
+    const subtypes = this.concrete(type);
+
+    const slots = this.publicMethods(type)
+      .filter((callable) => callable.isAbstract)
+      .map((method) => {
+        const product = this.makes(type, method);
+
+        const by = subtypes.filter((type) =>
+          this.publicMethods(type).some(
+            (callable) =>
+              callable.name === method.name &&
+              this.index
+                .creates(callable, type.file)
+                .some(
+                  (create) =>
+                    !product || create.type === product || this.index.isSubtype(create.type, product),
+                ),
+          ),
+        );
+
+        return { method, product, by };
+      })
+      .filter((candidates) => candidates.product && candidates.by.length);
+
+    if (!slots.length) return;
+    const products = [...new Set(slots.map((slot) => slot.product!))];
+
+    const concreteTypes = this.collectProducts(slots);
+
+    if (products.length >= 2) {
+      this.detectAbstractFactory({ subtypes, type, products, concreteTypes, slots });
+    } else {
+      this.emitFactoryMethod(type, slots, products, concreteTypes);
+    }
+  }
+
+  private emitFactoryMethod(
+    type: TypeDeclaration,
+    slots: { method: Callable; product: TypeDeclaration | undefined; by: TypeDeclaration[] }[],
+    products: TypeDeclaration[],
+    concreteTypes: TypeDeclaration[],
+  ): void {
+    const uses = type.methods.find(
+      (callable) => !callable.isAbstract && callable.calls.some((call) => call.name === slots[0].method.name),
+    );
+
+    this.emit(
+      'Factory Method',
+      type,
+      START.likely +
+        (uses ? CLUE.strong : 0) +
+        (slots[0].by.length > 1 ? CLUE.light : 0) +
+        (CREATOR_NAME.test(type.name) ? CLUE.faint : 0),
+      [
+        this.role('Créateur', type),
+        ...slots[0].by.map((type) => this.role('Créateur concret', type)),
+        ...products.map((type) => this.role('Produit', type)),
+        ...concreteTypes.map((type) => this.role('Produit concret', type)),
+      ],
+      [
+        `\`${this.signatureOf(slots[0].method)}\` redéfinie par ${this.names(slots[0].by)}`,
+        ...(uses ? [`utilisée par \`${uses.name}()\``] : []),
+      ],
+      [
+        `Nouveau produit : ${this.implementationVerb(products[0])} \`${products[0].name}\`, puis un créateur qui redéfinit \`${slots[0].method.name}()\`.`,
+      ],
+    );
+
+    this.take('Factory Method', type, ...slots[0].by);
+  }
+
+  private collectProducts(
+    slots: { method: Callable; product: TypeDeclaration | undefined; by: TypeDeclaration[] }[],
+  ): TypeDeclaration[] {
+    const concreteTypes = [
+      ...new Set(
+        slots.flatMap((slot) =>
+          slot.by.flatMap((type) =>
+            type.methods
+              .filter((callable) => callable.name === slot.method.name)
+              .flatMap((callable) =>
+                this.index
+                  .creates(callable, type.file)
+                  .map((create) => create.type)
+                  .filter((type) => this.index.isSubtype(type, slot.product!)),
+              ),
+          ),
+        ),
+      ),
+    ];
+
+    return concreteTypes;
+  }
+
+  private detectAbstractFactory({
+    subtypes,
+    type,
+    products,
+    concreteTypes,
+    slots,
+  }: DetectAbstractFactoryInput): void {
+    const chooser = [...this.index.units()].find(
+      (unit) =>
+        !subtypes.includes(unit.type!) &&
+        new Set(
+          this.index
+            .creates(unit.callable, unit.file.path)
+            .map((create) => create.type)
+            .filter((type) => subtypes.includes(type)),
+        ).size > 1,
+    );
+
+    this.emitAbstractFactory({ subtypes, type, chooser, products, concreteTypes, slots });
+
+    this.take('Abstract Factory', type, ...subtypes);
+  }
+
+  private emitAbstractFactory({
+    subtypes,
+    type,
+    chooser,
+    products,
+    concreteTypes,
+    slots,
+  }: EmitAbstractFactoryInput): void {
+    const missing = this.missingFamilies(subtypes, type, chooser);
+
+    this.emit(
+      'Abstract Factory',
+      type,
+      START.strong + (subtypes.length > 1 ? CLUE.solid : 0),
+      [
+        this.role('Fabrique abstraite', type),
+        ...subtypes.map((type) => this.role('Fabrique concrète', type)),
+        ...products.map((type) => this.role('Produit abstrait', type)),
+        ...concreteTypes.map((type) => this.role('Produit concret', type)),
+        ...(chooser
+          ? [
+              {
+                role: 'Choix de la famille',
+                typeId: chooser.type?.id,
+                name: chooser.type ? `${chooser.type.name}.${chooser.callable.name}` : chooser.callable.name,
+                loc: { file: chooser.file.path, line: chooser.callable.line },
+              },
+            ]
+          : []),
+      ],
+      [
+        `${slots.length} méthodes de création : ${slots.map((slot) => `${slot.method.name}() → ${slot.product!.name}`).join(', ')}`,
+      ],
+      [
+        `Choisir une fabrique (${this.names(subtypes)}) au démarrage et l’injecter sous le type \`${type.name}\`.`,
+        `Nouvelle famille : ${this.implementationVerb(type)} \`${type.name}\` et fournir ${products.length} produits.`,
+      ],
+      undefined,
+      { missing },
+    );
+  }
+
+  private missingFamilies(
+    subtypes: TypeDeclaration[],
+    type: TypeDeclaration,
+    chooser: { file: FileFacts; callable: Callable; type?: TypeDeclaration } | undefined,
+  ): string[] {
+    const missing = [
+      ...(subtypes.length < 2
+        ? [`Une deuxième famille : seule ${this.names(subtypes)} réalise \`${type.name}\`.`]
+        : []),
+      ...(chooser ? [] : ['L’endroit qui choisit la famille : aucun code vu ne crée l’une ou l’autre.']),
+    ];
+
+    return missing;
+  }
+
+  /** Fabrique paramétrée : une fonction choisit parmi plusieurs classes concrètes. */
+  private detectParameterizedFactories(): void {
+    // Fabrique paramétrée : une fonction choisit parmi plusieurs classes concrètes.
+    const choosers: { name: string; callable: Callable; file: string; type?: TypeDeclaration }[] = [];
+
+    for (const unit of this.index.units())
+      if (unit.callable.kind !== 'constructor' && unit.callable.kind !== 'module' && unit.callable.returnType)
+        choosers.push({
+          name: unit.type ? `${unit.type.name}.${unit.callable.name}` : unit.callable.name,
+          callable: unit.callable,
+          file: unit.file.path,
+          type: unit.type,
+        });
+
+    for (const chooser of choosers) {
+      this.detectParameterizedFactory(chooser);
+    }
+  }
+
+  private detectParameterizedFactory(chooser: Chooser): void {
+    const type = this.index.typeIn(chooser.callable.returnType, chooser.type ?? { file: chooser.file });
+
+    if (
+      !type?.isAbstract ||
+      (chooser.type &&
+        ['Abstract Factory', 'Factory Method', 'Builder'].includes(this.taken.get(chooser.type.id) ?? ''))
+    )
+      return;
+
+    const made = [
+      ...new Set(
+        this.index
+          .creates(chooser.callable, chooser.file)
+          .map((type) => type.type)
+          .filter((otherType) => this.index.isSubtype(otherType, type)),
+      ),
+    ];
+
+    if (made.length < 2 || !BRANCHING.test(chooser.callable.body)) return;
+
+    const holder: PatternRole = {
+      role: 'Fabrique',
+      typeId: chooser.type?.id,
+      name: chooser.name,
+      loc: { file: chooser.file, line: chooser.callable.line },
+    };
+
+    this.emit(
+      'Factory Method',
+      type,
+      START.strong + (FACTORY_CALL.test(chooser.name) ? CLUE.light : 0),
+      [holder, this.role('Produit', type), ...made.map((type) => this.role('Produit concret', type))],
+      [`\`${chooser.name}()\` choisit entre ${this.names(made)}`],
+      [
+        `Obtenir l’objet par \`${chooser.name}(${chooser.callable.parameters.map((parameter) => parameter.name).join(', ')})\`, jamais par \`new\`.`,
+        `Nouvelle variante : ${this.implementationVerb(type)} \`${type.name}\` et ajouter un cas dans \`${chooser.name}\`.`,
+      ],
+      'fabrique paramétrée',
+    );
+  }
+
+  /** La même idée que l'Abstract Factory, sans classes : des objets qui réunissent chacun une version de chaque pièce. */
+  private detectObjectFamilies(): void {
+    // La même idée sans classes : des objets qui réunissent chacun une version de chaque pièce.
+    for (const kit of this.shapes.kits()) {
+      this.emitObjectFamily(kit);
+    }
+  }
+
+  private emitObjectFamily(kit: Kit): void {
+    const contracts = kit.families[0].parts.map((part) => part.contract);
+    const subject = kit.subject;
+
+    this.emit(
+      'Abstract Factory',
+      subject,
+      START.clear,
+      this.familyRoles(subject, kit, contracts),
+      [
+        `${kit.families.length} familles (${kit.families.map((family) => `\`${family.name}\``).join(', ')}) fournissent les mêmes ${contracts.length} pièces : ${this.names(contracts)}`,
+        ...(kit.chooser ? [`\`${kit.chooser.name}()\` choisit la famille`] : []),
+      ],
+      [
+        `Nouvelle famille : fournir ${this.names(contracts)}, puis l’ajouter à côté des autres.`,
+        'Ne jamais mélanger les pièces de deux familles.',
+      ],
+      'objets',
+      {
+        ...(kit.chooser ? {} : { missing: ['L’endroit qui choisit la famille.'] }),
+        relations: [
+          ...(kit.chooser ? [{ from: kit.chooser.name, to: subject.name, kind: 'utilise' as const }] : []),
+          ...familyLinks(kit.families, subject.name),
+        ],
+      },
+    );
+
+    this.take('Abstract Factory', ...contracts);
+  }
+
+  private familyRoles(
+    subject: { id?: string; name: string; project: string; loc: SourceLocation },
+    kit: Kit,
+    contracts: TypeDeclaration[],
+  ): { role: string; name: string; loc: SourceLocation }[] {
+    return [
+      { role: 'Famille abstraite', typeId: subject.id, name: subject.name, loc: subject.loc },
+      ...kit.families.map((family) => ({ role: 'Famille', name: family.name, loc: family.loc })),
+      ...contracts.map((type) => this.role('Pièce', type)),
+      ...kit.families.flatMap((family) =>
+        family.parts.map((part) => ({
+          role: 'Pièce concrète',
+          typeId: part.variant.typeId,
+          name: part.variant.name,
+          loc: part.variant.loc,
+        })),
+      ),
+      ...(kit.chooser ? [{ role: 'Choix de la famille', ...kit.chooser }] : []),
+    ];
+  }
+
+  /** State, Bridge et Strategy : une abstraction qui a plusieurs réalisations, et ceux qui s'en servent. */
+  private detectAlternatives(): void {
+    // ================================================================ State / Strategy / Bridge
+
+    for (const type of this.types.filter(
+      (type) => type.isAbstract || this.shapes.objectsOf(type).length > 1,
+    )) {
+      this.detectAlternative(type);
+    }
+  }
+
+  private detectAlternative(type: TypeDeclaration): void {
+    const implementations = this.concrete(type);
+    const objects = this.shapes.objectsOf(type);
+    const busy = this.taken.get(type.id);
+
+    // Deux branches au moins : une chaîne d'héritage unique n'offre pas d'alternatives.
+    if (
+      implementations.length + objects.length < 2 ||
+      this.index.subtypesOf(type).length + objects.length < 2 ||
+      !this.own(type).length ||
+      busy
+    )
+      return;
+    const context = this.findContexts(type);
+
+    const users = this.shapes
+      .usersOf(type)
+      .filter((user) => !context.some((consumer) => consumer.type === user.type));
+
+    if (!context.length && !users.length) return;
+
+    const back = this.transitionsTo(implementations, type, context);
+
+    const state = context.find(
+      (consumer) => consumer.reassign && (back.length || STATE_NAME_OR_STATUS.test(type.name)),
+    );
+
+    if (state) {
+      this.emitState(state, type, back, implementations);
+
+      this.take('State', type, ...implementations);
+
+      return;
+    }
+
+    const bridge = context.find(
+      (consumer) =>
+        consumer.hasSubtypes &&
+        consumer.field &&
+        !consumer.field.many &&
+        (consumer.type.isAbstract || consumer.type.kind === 'class'),
+    );
+
+    if (bridge && this.index.subtypesOf(bridge.type).length && !this.taken.has(bridge.type.id)) {
+      this.emitBridge(bridge, type, implementations);
+
+      this.take('Bridge', type, bridge.type);
+
+      return;
+    }
+
+    this.emitAlternatives({ subject: type, contexts: context, implementations, objects, users });
+  }
+
+  private transitionsTo(implementations: TypeDeclaration[], type: TypeDeclaration, context: Consumer[]) {
+    return implementations.filter((otherType) =>
+      otherType.methods.some(
+        (callable) =>
+          this.index.typeIn(callable.returnType, otherType) === type ||
+          this.index
+            .creates(callable, otherType.file)
+            .some((create) => implementations.includes(create.type)) ||
+          callable.parameters.some(
+            (parameter) =>
+              context.some((consumer) => this.index.typeIn(parameter.type, otherType) === consumer.type) &&
+              callable.calls.some(
+                (call) => call.receiver === parameter.name && TRANSITION_CALL.test(call.name),
+              ),
+          ),
+      ),
+    );
+  }
+
+  private emitAlternatives({
+    subject: type,
+    contexts: context,
+    implementations,
+    objects,
+    users,
+  }: EmitAlternativesInput): void {
+    const isAlgorithm = STRATEGY_NAME.test(type.name);
+
+    const port = PORT_NAME.test(type.name);
+    const registry = context.find((consumer) => consumer.field?.many);
+    const real = [...implementations.filter((type) => !isDouble(type)), ...objects];
+
+    // Une seule vraie variante derrière un port : c'est un port, dit ailleurs. Rien à signaler ici.
+    if (real.length < 2 && port) return;
+
+    this.emitStrategy({
+      contexts: context,
+      users,
+      objects,
+      subject: type,
+      isAlgorithm,
+      real,
+      implementations,
+      registry,
+    });
+
+    this.take('Strategy', type, ...implementations);
+  }
+
+  private emitStrategy({
+    contexts: context,
+    users,
+    objects,
+    subject: type,
+    isAlgorithm,
+    real,
+    implementations,
+    registry,
+  }: EmitStrategyInput): void {
+    const first = context[0] ? { name: context[0].type.name, method: context[0].call } : users[0];
+    const mixed = objects.length || users.some((user) => !user.type);
+
+    const uses = this.strategyUsers(context, users);
+
+    this.emit(
+      'Strategy',
+      type,
+      START.good +
+        (isAlgorithm ? CLUE.solid : 0) +
+        (this.own(type).length <= 2 ? CLUE.faint : 0) +
+        (real.length > 2 ? CLUE.faint : 0),
+      this.strategyRoles(type, implementations, objects, uses),
+      [
+        `${real.length < 2 ? 'une seule vraie variante' : `${real.length} variantes interchangeables`}${objects.length ? `, dont ${objects.length} en objet${objects.length > 1 ? 's' : ''}` : ''}`,
+        `\`${first.name}\` appelle \`${first.method}()\` via l’abstraction`,
+      ],
+      [
+        `Nouvelle variante : ${this.implementationVerb(type)} \`${type.name}\` (${this.signatures(type)}).`,
+        registry
+          ? KEYED.test(registry.field!.field.type)
+            ? `L’enregistrer dans \`${registry.type.name}.${registry.field!.field.name}\`, où se fait le choix par clé.`
+            : `\`${registry.type.name}\` les parcourt toutes : l’ordre peut compter.`
+          : `La fournir à \`${first.name}\`${context[0]?.field ? ' à la construction' : ''}.`,
+      ],
+      registry ? 'registre' : undefined,
+      this.strategyDetails({ real, implementations, mixed, uses, subject: type, objects }),
+    );
+  }
+
+  private strategyRoles(
+    type: TypeDeclaration,
+    implementations: TypeDeclaration[],
+    objects: Variant[],
+    uses: PatternRole[],
+  ): PatternRole[] {
+    return [
+      this.role('Stratégie', type),
+      ...implementations.map((type) =>
+        this.role(isDouble(type) ? 'Double de test' : 'Stratégie concrète', type),
+      ),
+      ...objects.map((variant): PatternRole => ({
+        role: 'Stratégie concrète',
+        name: variant.name,
+        loc: variant.loc,
+      })),
+      ...uses,
+    ];
+  }
+
+  private strategyDetails({
+    real,
+    implementations,
+    mixed,
+    uses,
+    subject: type,
+    objects,
+  }: StrategyDetailsInput) {
+    return {
+      ...(real.length < 2
+        ? {
+            missing: [
+              `Une deuxième vraie variante : ${this.names(implementations.filter(isDouble))} ne sert qu’aux tests.`,
+            ],
+          }
+        : {}),
+      ...(mixed
+        ? {
+            relations: [
+              ...[...new Set(uses.map((role) => role.name))].map((from) => ({
+                from,
+                to: type.name,
+                kind: 'utilise' as const,
+              })),
+              ...[...implementations, ...objects].map((implementation) => ({
+                from: implementation.name,
+                to: type.name,
+                kind: 'réalise' as const,
+              })),
+            ],
+          }
+        : {}),
+    };
+  }
+
+  private strategyUsers(context: Consumer[], users: User[]): PatternRole[] {
+    const uses = [
+      ...context.map((consumer) => this.role('Contexte', consumer.type)),
+      ...users.map((user): PatternRole => ({
+        role: 'Contexte',
+        typeId: user.type?.id,
+        name: user.type?.name ?? user.name,
+        loc: user.loc,
+      })),
+    ];
+
+    return uses;
+  }
+
+  private findContexts(type: TypeDeclaration): Consumer[] {
+    const context: Consumer[] = [];
+
+    for (const otherType of this.types) {
+      if (otherType === type || this.index.isSubtype(otherType, type)) continue;
+      const field = this.fieldsOf(otherType).find((resolved) => resolved.type === type);
+
+      if (field) {
+        this.addContext(otherType, field, type, context);
+      } else {
+        const callable = otherType.methods.find((callable) =>
+          callable.parameters.some(
+            (parameter) =>
+              this.index.typeIn(parameter.type, otherType) === type &&
+              callable.calls.some(
+                (call) =>
+                  call.receiver === parameter.name &&
+                  this.own(type).some((callable) => callable.name === call.name),
+              ),
+          ),
+        );
+
+        if (callable) context.push({ type: otherType, call: callable.name, hasSubtypes: false });
+      }
+    }
+
+    return context;
+  }
+
+  private addContext(
+    otherType: TypeDeclaration,
+    field: ResolvedField,
+    type: TypeDeclaration,
+    context: Consumer[],
+  ) {
+    const all = [otherType, ...this.index.allSubtypes(otherType)];
+
+    const call =
+      all
+        .flatMap((type) => type.methods)
+        .flatMap((callable) => this.callsOn(callable, { ...otherType }, field.field.name))
+        .find((call) => this.own(type).some((callable) => callable.name === call.name)) ??
+      // Map<Type, Strategy>.get(k).apply()
+      otherType.methods
+        .flatMap((callable) => callable.calls)
+        .find(
+          (call) =>
+            this.own(type).some((callable) => callable.name === call.name) &&
+            field.many &&
+            call.receiver?.includes(field.field.name),
+        );
+
+    const reassign = otherType.methods.find(
+      (callable) =>
+        callable.kind === 'method' && callable.assigns.some((assign) => assign.field === field.field.name),
+    );
+
+    if (call)
+      context.push({
+        type: otherType,
+        field,
+        call: call.name,
+        reassign,
+        hasSubtypes: this.index.subtypesOf(otherType).length > 0,
+      });
+  }
+
+  private emitBridge(bridge: Consumer, type: TypeDeclaration, implementations: TypeDeclaration[]): void {
+    const refinements = this.index.allSubtypes(bridge.type);
+
+    this.emit(
+      'Bridge',
+      bridge.type,
+      START.possible + (refinements.length > 1 ? CLUE.solid : 0) + (bridge.type.isAbstract ? CLUE.faint : 0),
+      [
+        this.role('Abstraction', bridge.type),
+        ...refinements.map((type) => this.role('Abstraction raffinée', type)),
+        this.role('Implémentation', type),
+        ...implementations.map((type) => this.role('Implémentation concrète', type)),
+      ],
+      [
+        `\`${bridge.type.name}.${bridge.field!.field.name}\` relie deux hiérarchies (${refinements.length} × ${implementations.length})`,
+      ],
+      [
+        `Combiner librement une abstraction (${this.names(refinements, 2)}) et une implémentation (${this.names(implementations, 2)}).`,
+      ],
+    );
+  }
+
+  private emitState(
+    state: Consumer,
+    type: TypeDeclaration,
+    back: TypeDeclaration[],
+    implementations: TypeDeclaration[],
+  ): void {
+    this.emit(
+      'State',
+      state.type,
+      START.likely + (STATE_NAME.test(type.name) ? CLUE.strong : 0) + (back.length ? CLUE.light : 0),
+      [
+        this.role('Contexte', state.type),
+        this.role('État', type),
+        ...implementations.map((type) => this.role('État concret', type)),
+      ],
+      [
+        `\`${state.reassign!.name}()\` remplace \`${state.field!.field.name}\``,
+        ...(back.length ? [`transitions décidées dans ${this.names(back)}`] : []),
+      ],
+      [
+        `Appeler \`${state.type.name}\` : il délègue à l’état courant.`,
+        `Nouvel état : ${this.implementationVerb(type)} \`${type.name}\` et revoir les transitions entrantes.`,
+      ],
+    );
+  }
+
+  private detectTemplateMethods(): void {
+    // ================================================================ Template Method, Adapter, Facade, Flyweight
+
+    for (const type of this.types.filter(
+      (type) =>
+        type.isAbstract &&
+        (type.kind === 'class' ||
+          type.kind === 'trait' ||
+          (type.kind === 'interface' && type.lang === 'java')),
+    )) {
+      this.detectTemplateMethod(type);
+    }
+  }
+
+  private detectTemplateMethod(type: TypeDeclaration): void {
+    const hooks = new Set(
+      type.methods
+        .filter((callable) => callable.isAbstract && callable.kind === 'method')
+        .map((callable) => callable.name),
+    );
+
+    const factory = this.taken.get(type.id) === 'Factory Method';
+
+    const template = templateMethodOf(type, hooks);
+
+    const subtypes = this.concrete(type);
+
+    if (
+      !template ||
+      !subtypes.length ||
+      (factory && template.homes.length < 2) ||
+      (type.kind !== 'class' && template.homes.length < 2)
+    )
+      return;
+
+    this.emit(
+      'Template Method',
+      type,
+      START.good + (template.homes.length > 1 ? CLUE.solid : 0) + (subtypes.length > 1 ? CLUE.light : 0),
+      [
+        this.role('Modèle', type),
+        this.role('squelette', type, template.memento),
+        ...subtypes.map((type) => this.role('Variante', type)),
+      ],
+      [`\`${template.memento.name}()\` enchaîne ${template.homes.map((home) => `\`${home}()\``).join(', ')}`],
+      [
+        `Appeler \`${template.memento.name}(…)\` sur une variante.`,
+        `Nouvelle variante : ${this.implementationVerb(type)} \`${type.name}\` et fournir ${template.homes.map((home) => `\`${home}()\``).join(', ')} sans toucher au squelette.`,
+      ],
+    );
+  }
+
+  private detectAdapters(): void {
+    for (const type of this.types.filter(
+      (type) => !type.isAbstract && ['class', 'struct'].includes(type.kind),
+    )) {
+      this.detectAdapter(type);
+    }
+  }
+
+  private detectAdapter(type: TypeDeclaration): void {
+    const target = this.supers(type).find((type) => type.isAbstract && this.own(type).length);
+
+    if (
+      !target ||
+      ['Decorator', 'Proxy', 'Composite', 'Chain of Responsibility'].includes(this.taken.get(type.id) ?? '')
+    )
+      return;
+
+    const fields = this.fieldsOf(type).filter(
+      (field) =>
+        !field.many &&
+        !field.field.isStatic &&
+        !this.VALUE_TYPE.test(head(field.field.type)) &&
+        head(field.field.type),
+    );
+
+    const candidates = this.findDelegates(fields, type, target);
+
+    const named = ADAPTER_NAME.test(type.name);
+    const isExternal = candidates[0] && !candidates[0].field.type;
+
+    const thin =
+      candidates[0] &&
+      candidates[0].methods.every((callable) => callable.endLine - callable.line < THIN_METHOD_LINES);
+
+    if (candidates.length !== 1 && !(named && candidates.length)) return;
+    this.emitAdapter({ target, adapter: type, candidates, named, isExternal, thin });
+  }
+
+  private emitAdapter({
+    target,
+    adapter: type,
+    candidates,
+    named,
+    isExternal,
+    thin,
+  }: EmitAdapterInput): void {
+    const total = this.own(target).filter((callable) =>
+      this.publicMethods(type).some((otherCallable) => otherCallable.name === callable.name),
+    ).length;
+
+    const full = candidates[0].methods.length === total;
+
+    this.emit(
+      'Adapter',
+      type,
+      START.guess +
+        (named ? CLUE.decisive : 0) +
+        (isExternal ? CLUE.fair : 0) +
+        (full && thin ? CLUE.fair : 0),
+      [
+        this.role('Cible', target),
+        this.role('Adaptateur', type),
+        ...(candidates[0].field.type
+          ? [this.role('Adapté', candidates[0].field.type)]
+          : [
+              {
+                role: 'Adapté (externe)',
+                name: head(candidates[0].field.field.type),
+                loc: { file: type.file, line: candidates[0].field.field.line },
+              },
+            ]),
+      ],
+      [
+        `${candidates[0].methods.length}/${total} méthodes de ${target.name} traduites vers \`${candidates[0].field.field.name}\` (${head(candidates[0].field.field.type)})`,
+      ],
+      [
+        `Manipuler sous le type \`${target.name}\` ; seul \`${type.name}\` connaît \`${head(candidates[0].field.field.type)}\`.`,
+      ],
+    );
+  }
+
+  private findDelegates(
+    fields: ResolvedField[],
+    type: TypeDeclaration,
+    target: TypeDeclaration,
+  ): { field: ResolvedField; methods: Callable[]; renamed: boolean }[] {
+    const candidates = fields
+      .map((field) => {
+        const methods = this.publicMethods(type).filter(
+          (callable) =>
+            this.own(target).some((otherCallable) => otherCallable.name === callable.name) &&
+            this.callsOn(callable, type, field.field.name).length,
+        );
+
+        return {
+          field,
+          methods,
+          renamed: methods.some((callable) =>
+            this.callsOn(callable, type, field.field.name).some((call) => call.name !== callable.name),
+          ),
+        };
+      })
+      .filter(
+        (candidates) =>
+          candidates.methods.length &&
+          candidates.renamed &&
+          candidates.field.type !== target &&
+          !(candidates.field.type && this.index.isSubtype(candidates.field.type, target)),
+      );
+
+    return candidates;
+  }
+
+  private detectFacades(): void {
+    const fronts = this.shapes.fronts();
+
+    this.reportFronts(fronts);
+
+    const fronting = new Set(fronts.map((front) => front.subject.id));
+
+    for (const type of this.types.filter(
+      (type) =>
+        ['class', 'struct'].includes(type.kind) &&
+        !this.taken.has(type.id) &&
+        !fronting.has(type.id) &&
+        !type.annotations.some((annotation) => CONTROLLER_ANNOTATION.test(annotation.name)),
+    )) {
+      this.detectFacade(type);
+    }
+  }
+
+  private reportFronts(fronts: Front[]): void {
+    for (const front of fronts) {
+      const subject = front.subject;
+      const callers = [...new Map(front.callers.map((creation) => [creation.name, creation])).values()];
+
+      this.emit(
+        'Facade',
+        subject,
+        START.good +
+          (front.folders.length > MIN_FOLDERS ? CLUE.light : 0) +
+          (callers.length > 1 ? CLUE.faint : 0),
+        [
+          { role: 'Façade', typeId: subject.id, name: subject.name, loc: subject.loc },
+          ...front.folders.map((folder) => ({ role: 'Sous-système', name: folder.name, loc: folder.loc })),
+          ...callers.slice(0, SHOWN.several).map((creation) => ({ role: 'Appelant', ...creation })),
+        ],
+        [
+          `\`${subject.name}\` coordonne ${front.folders.length} dossiers (${front.folders
+            .map((folder) => folder.name)
+            .slice(0, SHOWN.handful)
+            .join(', ')})`,
+          `${callers.length} appelant${callers.length > 1 ? 's' : ''} dans d’autres ${this.index.projects.filter((project) => project.files).length > 1 ? 'modules' : 'dossiers'}`,
+        ],
+        [
+          `Point d’entrée : \`${subject.name}\`.`,
+          'Éviter d’appeler directement les dossiers qu’elle coordonne.',
+        ],
+        undefined,
+        {
+          ...(front.around.length
+            ? {
+                missing: [
+                  `Des appelants qui s’en contentent : ils passent aussi directement par ${front.around.slice(0, SHOWN.some).join(', ')}.`,
+                ],
+              }
+            : {}),
+          relations: this.frontRelations(subject.name, callers, front),
+        },
+      );
+    }
+  }
+
+  private frontRelations(name: string, callers: { name: string }[], front: Front) {
+    return [
+      ...callers
+        .slice(0, SHOWN.several)
+        .map((caller) => ({ from: caller.name, to: name, kind: 'utilise' as const })),
+      ...front.folders.map((folder) => ({ from: name, to: folder.name, kind: 'utilise' as const })),
+    ];
+  }
+
+  private detectFacade(type: TypeDeclaration): void {
+    const subsystems = this.fieldsOf(type).filter(
+      (field) =>
+        field.type &&
+        !field.many &&
+        ['class', 'struct', 'interface', 'trait'].includes(field.type.kind) &&
+        field.type.methods.length &&
+        field.type.project === type.project,
+    );
+
+    const kinds = new Set(subsystems.map((field) => field.type));
+
+    const orchestrators = this.own(type).filter(
+      (callable) =>
+        new Set(
+          subsystems
+            .filter((field) => this.callsOn(callable, type, field.field.name).length)
+            .map((field) => field.type),
+        ).size >= 2,
+    );
+
+    const named = FACADE_NAME.test(type.name);
+
+    if (!orchestrators.length || kinds.size < (named ? 2 : MIN_UNNAMED_PARTS)) return;
+    if (subsystems.some((field) => this.fieldsOf(field.type!).some((field) => field.type === type))) return;
+
+    this.emit(
+      'Facade',
+      type,
+      START.weak + (named ? CLUE.decisive : 0) + (kinds.size >= MIN_UNNAMED_PARTS ? CLUE.minor : 0),
+      [this.role('Façade', type), ...[...kinds].map((type) => this.role('Sous-système', type!))],
+      [`\`${orchestrators[0].name}()\` coordonne plusieurs des ${kinds.size} collaborateurs`],
+      [
+        `Point d’entrée : ${this.signatures(type)}.`,
+        'Éviter d’appeler directement les sous-systèmes depuis l’extérieur.',
+      ],
+    );
+  }
+
+  private detectFlyweights(): void {
+    for (const type of this.types.filter((type) => ['class', 'struct'].includes(type.kind))) {
+      const cache = this.fieldsOf(type).find(
+        (field) => KEYED.test(field.field.type) && field.type && field.type !== type,
+      );
+
+      if (!cache) continue;
+
+      const callable = type.methods.find(
+        (callable) =>
+          callable.parameters.length &&
+          this.index.typeIn(callable.returnType, type) === cache.type &&
+          this.callsOn(callable, type, cache.field.name).some((call) => CACHE_LOOKUP.test(call.name)) &&
+          this.index
+            .creates(callable, type.file)
+            .some((create) => create.type === cache.type || this.index.isSubtype(create.type, cache.type!)),
+      );
+
+      if (!callable) continue;
+
+      const mutable = [cache.type!, ...this.index.allSubtypes(cache.type!)].some((type) =>
+        type.methods.some((callable) => SETTER.test(callable.name)),
+      );
+
+      this.emit(
+        'Flyweight',
+        type,
+        START.good + (FLYWEIGHT_NAME.test(type.name) ? CLUE.solid : 0) - (mutable ? CLUE.solid : 0),
+        [this.role('Fabrique de flyweights', type), this.role('Flyweight', cache.type!)],
+        [
+          `\`${callable.name}()\` réutilise une instance de \`${cache.field.name}\` ou la crée`,
+          ...(mutable ? ['attention : l’objet partagé a des setters'] : []),
+        ],
+        [
+          `Toujours obtenir \`${cache.type!.name}\` par \`${type.name}.${callable.name}(…)\`.`,
+          'Ne jamais modifier l’objet obtenu : il est partagé.',
+        ],
+      );
+    }
+  }
+
+  private publicMethods(type: TypeDeclaration): Callable[] {
+    return type.methods.filter((callable) => callable.kind === 'method' && !callable.isStatic);
+  }
+
+  private fieldsOf(type: TypeDeclaration): ResolvedField[] {
+    let fields = this.fieldCache.get(type.id);
+
+    if (!fields) {
+      fields = type.fields
+        .filter((field) => field.name !== '=')
+        .map((field) => {
+          const many = MANY.test(field.type);
+
+          const all = identifiers(field.type)
+            .map((identifier) => this.index.typeIn(identifier, type))
+            .filter((type): type is TypeDeclaration => !!type);
+
+          // Map<Clé, Valeur> : c'est la valeur qui porte le rôle.
+          return { field, many, type: many ? all[all.length - 1] : all[0] };
+        });
+
+      this.fieldCache.set(type.id, fields);
+    }
+
+    return fields;
+  }
+
+  /** D'où vient l'objet désigné par cette expression : champ, paramètre, élément d'une collection ? */
+  private origin(
+    expression: string,
+    callable: Callable,
+    type: TypeDeclaration,
+    depth = 0,
+  ): Origin | undefined {
+    const text = expression.replace(WRAPPED_VALUE, '').replace(REFERENCE_SIGILS, '');
+    const match = OWN_FIELD.exec(text);
+
+    if (match) return { field: match[1], each: false };
+    const id = LEADING_IDENTIFIER.exec(text)?.[0];
+
+    if (!id || depth > MAX_CHAIN_DEPTH) return undefined;
+
+    for (const loop of callable.loops)
+      if (loop.variables.includes(id) && loop.over !== id) {
+        const origin = this.origin(loop.over, callable, type, depth + 1);
+
+        if (origin) return { ...origin, each: true };
+      }
+
+    if (callable.locals[id] && callable.locals[id].text !== expression) {
+      const origin = this.origin(callable.locals[id].text, callable, type, depth + 1);
+
+      if (origin) return origin;
+    }
+
+    if (callable.parameters.some((parameter) => parameter.name === id)) return { parameter: id, each: false };
+    if (type.fields.some((field) => field.name === id)) return { field: id, each: false };
+
+    return undefined;
+  }
+
+  private callsOn(callable: Callable, type: TypeDeclaration, field: string, each?: boolean): Call[] {
+    return callable.calls.filter((call) => {
+      const origin = this.origin(call.receiver ?? call.name, callable, type);
+
+      return origin?.field === field && (each === undefined || origin.each === each);
+    });
+  }
+
+  private supers(type: TypeDeclaration): TypeDeclaration[] {
+    const seen = new Set<TypeDeclaration>();
+
+    const walk = (otherType: TypeDeclaration) =>
+      this.index.supers(otherType).forEach((otherType) => {
+        if (otherType !== type && !seen.has(otherType)) {
+          seen.add(otherType);
+          walk(otherType);
+        }
+      });
+
+    walk(type);
+
+    return [...seen];
+  }
+
+  private concrete(type: TypeDeclaration): TypeDeclaration[] {
+    return this.index.allSubtypes(type).filter((type) => !type.isAbstract);
+  }
+
+  private own(type: TypeDeclaration): Callable[] {
+    return this.publicMethods(type).filter((callable) => callable.visibility !== 'private');
+  }
+
+  private signatureOf(callable: Callable): string {
+    return `${callable.name}(${callable.parameters.map((parameter) => parameter.type || parameter.name).join(', ')})${callable.returnType && !EMPTY_RETURN.test(callable.returnType) ? ` → ${callable.returnType}` : ''}`;
+  }
+
+  private signatures(type: TypeDeclaration, count = 3): string {
+    return this.own(type)
+      .slice(0, count)
+      .map((callable) => `\`${this.signatureOf(callable)}\``)
+      .join(', ');
+  }
+
+  private role(text: string, type: TypeDeclaration, callable?: Callable): PatternRole {
+    return {
+      role: text,
+      typeId: type.id,
+      name: callable ? `${type.name}.${callable.name}` : type.name,
+      loc: { file: type.file, line: callable?.line ?? type.line },
+    };
+  }
+
+  private names(types: TypeDeclaration[], count = 4): string {
+    return (
+      types
+        .slice(0, count)
+        .map((type) => `\`${type.name}\``)
+        .join(', ') + (types.length > count ? ` (+${types.length - count})` : '')
+    );
+  }
+
+  private implementationVerb(type: TypeDeclaration): 'implémenter le trait' | 'implémenter' | 'étendre' {
+    return type.kind === 'trait'
+      ? 'implémenter le trait'
+      : type.kind === 'interface'
+        ? 'implémenter'
+        : 'étendre';
+  }
+
+  private emit(
+    pattern: PatternName,
+    subject: Pick<TypeDeclaration, 'name' | 'project'> & { id?: string },
+    sure: number,
+    roles: PatternRole[],
+    evidence: string[],
+    usage: string[],
+    variant?: string,
+    more: Pick<PatternInstance, 'missing' | 'relations'> = {},
+  ): void {
+    const score = more.missing?.length ? Math.min(sure, MAX_INCOMPLETE_SCORE) : sure;
+
+    if (score < MIN_SCORE) return;
+    const seen = new Set<string>();
+
+    const otherRoles = roles.filter((role) => {
+      const key = role.role + role.name;
+
+      return !seen.has(key) && seen.add(key);
+    });
+
+    const sites = this.findUsageSites(otherRoles, subject);
+
+    const otherScore = Math.min(score, MAX_SCORE);
+
+    this.out.push({
+      key: `${pattern}|${subject.project}|${subject.name}`,
+      pattern,
+      variant,
+      project: subject.project,
+      subject: subject.name,
+      score: Math.round(otherScore * 100) / 100,
+      confidence: confidenceOf(otherScore),
+      roles: otherRoles,
+      evidence,
+      usage,
+      ...lacking(pattern, otherScore, more.missing),
+      ...(more.relations ? { relations: more.relations } : {}),
+      usageSites: sites.slice(0, SHOWN.lots),
+    });
+  }
+
+  private findUsageSites(
+    roles: PatternRole[],
+    subject: Pick<TypeDeclaration, 'name' | 'project'> & { id?: string },
+  ): (SourceLocation & { what: string })[] {
+    const inside = new Set(roles.map((role) => role.typeId));
+    const sites: PatternInstance['usageSites'] = [];
+
+    for (const id of new Set(roles.map((role) => role.typeId).filter(Boolean) as string[]))
+      for (const creation of this.creations.get(id) ?? [])
+        if (!creation.owner || !inside.has(creation.owner))
+          sites.push({ file: creation.file, line: creation.line, what: creation.what });
+
+    for (const edge of this.edges)
+      if (edge.to === subject.id && !inside.has(edge.from)) {
+        const from = this.index.byId.get(edge.from)!;
+
+        if (!sites.some((site) => site.file === from.file))
+          sites.push({
+            file: from.file,
+            line: from.line,
+            what: `${from.name} ${edge.kind === 'holds' ? 'détient' : edge.kind === 'creates' ? 'crée' : 'utilise'} ${subject.name}`,
+          });
+      }
+
+    return sites;
+  }
+
+  private take(pattern: PatternName, ...types: TypeDeclaration[]): void {
+    types.forEach((type) => this.taken.has(type.id) || this.taken.set(type.id, pattern));
   }
 
   // ================================================================ Enveloppes : Composite, Chaîne, Decorator, Proxy
 
   /** Ce que l'enveloppe ajoute : sans contrôle, transmettre ne suffit pas à faire un Proxy. */
-  const controls = (d: TypeDecl, deleg: Fn[], field: string, hint: string | undefined, creates: boolean): string | undefined => {
-    if (fieldsOf(d).some((f) => KEYED.test(f.f.type) && deleg.some((m) => callsOn(m, d, f.f.name).length))) return 'cache';
-    if (hint) return /cach/i.test(hint) ? 'cache' : /lazy/i.test(hint) ? 'chargement à la demande' : /remote/i.test(hint) ? 'accès distant' : 'droits';
+  private controls(
+    type: TypeDeclaration,
+    delegated: Callable[],
+    field: string,
+    hint: string | undefined,
+    creates: boolean,
+  ): string | undefined {
+    if (
+      this.fieldsOf(type).some(
+        (field) =>
+          KEYED.test(field.field.type) &&
+          delegated.some((callable) => this.callsOn(callable, type, field.field.name).length),
+      )
+    )
+      return 'cache';
+    if (hint)
+      return CACHE_HINT.test(hint)
+        ? 'cache'
+        : LAZY_HINT.test(hint)
+          ? 'chargement à la demande'
+          : REMOTE_HINT.test(hint)
+            ? 'accès distant'
+            : 'droits';
     if (creates) return 'chargement à la demande';
-    return deleg.some((m) => m.flows.some((f) => f.kind === 'si') && callsOn(m, d, field).length) ? 'condition avant de transmettre' : undefined;
-  };
-  const wrap = new Map<TypeDecl, { deco: TypeDecl[]; proxy: { t: TypeDecl; why: string; control?: string }[]; ev: string[] }>();
-  for (const d of types) {
-    for (const s of supers(d)) {
-      if (!own(s).length || taken.get(s.id) === 'Interpreter') continue;
-      const same = fieldsOf(d).filter((x) => x.type && (x.type === s || (ix.isSub(x.type, s) && x.type !== d)));
-      if (!same.length) continue;
-      // Composite : collection d'enfants du même type
-      const kidsField = same.find((x) => x.many && x.type === s);
-      if (kidsField) {
-        const rec = pub(d).filter((m) => own(s).some((o) => o.name === m.name) && callsOn(m, d, kidsField.f.name).some((c) => c.name === m.name && origin(c.recv ?? '', m, d)?.each !== false));
-        const add = d.methods.find((m) => m.kind === 'method' && m.params.some((p) => ix.typeIn(p.type, d) === s));
-        if (rec.length) {
-          const leaves = concrete(s).filter((x) => x !== d);
-          emit('Composite', s, 0.85 + (leaves.length ? 0.1 : 0), [role('Composant', s), role('Composite', d), ...leaves.map((l) => role('Feuille', l))],
-            [`\`${d.name}.${kidsField.f.name}\` : collection de ${s.name}`, `\`${rec[0].name}()\` délègue à chaque enfant`],
-            [...(add ? [`Composer l’arbre avec \`${d.name}.${add.name}(…)\`.`] : [`Fournir les enfants à la construction de \`${d.name}\`.`]), `Appeler \`${rec[0].name}()\` à la racine : feuille et groupe s’utilisent de la même façon.`]);
-          take('Composite', s, d);
-        }
-        continue;
-      }
-      const one = same.find((x) => !x.many);
-      if (!one) continue;
-      const deleg = pub(d).filter((m) => own(s).some((o) => o.name === m.name) && callsOn(m, d, one.f.name).some((c) => c.name === m.name));
-      if (!deleg.length) continue;
-      if (/^_?(next|successor|nextHandler|suivant|next_handler)/i.test(one.f.name)) {
-        chain(s, d, one.f.name, deleg[0]);
-        continue;
-      }
-      const w = wrap.get(s) ?? wrap.set(s, { deco: [], proxy: [], ev: [] }).get(s)!;
-      const creates = d.methods.some((m) => ix.creates(m, d.file).some((c) => c.type !== d && (c.type === one.type || ix.isSub(c.type, s))));
-      const hint = /(Proxy|Cach(ing|ed)|Lazy|Remote|Secured?|Protected|Guard|Authoriz)/i.exec(d.name)?.[1];
-      if (hint || creates || (!one.type!.isAbstract && one.type !== s)) w.proxy.push({ t: d, control: controls(d, deleg, one.f.name, hint, creates), why: hint ? `nom « ${d.name} »` : creates ? 'instancie lui-même le sujet' : `cible le type concret ${one.type!.name}` });
-      else w.deco.push(d);
-      w.ev.push(`\`${d.name}.${deleg[0].name}()\` délègue à \`${one.f.name}\` (${one.type!.name})`);
-    }
-  }
-  for (const [s, w] of wrap) {
-    const subjects = concrete(s).filter((x) => !w.deco.includes(x) && !w.proxy.some((p) => p.t === x) && !w.deco.some((d) => ix.isSub(x, d)));
-    if (w.deco.length) {
-      const all = [...new Set(w.deco.flatMap((d) => [d, ...ix.allSubs(d)]))];
-      emit('Decorator', s, 0.75 + (subjects.length ? 0.1 : 0) + (all.length > 1 || all.some((d) => /Decorator|Logging|Metric|Retry|With/i.test(d.name)) ? 0.1 : 0),
-        [role('Composant', s), ...subjects.map((x) => role('Composant concret', x)), ...all.map((d) => role(d.isAbstract ? 'Décorateur abstrait' : 'Décorateur', d))], w.ev.slice(0, 4),
-        [`Envelopper à la construction : \`${all.find((d) => !d.isAbstract)?.name ?? all[0].name}(${subjects[0]?.name ?? s.name})\` ; le résultat reste un \`${s.name}\`.`, `Nouveau décorateur : ${implVerb(s)} \`${s.name}\`, garder une référence et déléguer ${sigs(s, 2)}.`]);
-      take('Decorator', s, ...all);
-    }
-    if (w.proxy.length) {
-      emit('Proxy', s, 0.7 + (w.proxy.some((p) => p.why.startsWith('nom')) ? 0.2 : 0), [role('Sujet', s), ...subjects.map((x) => role('Sujet réel', x)), ...w.proxy.map((p) => role('Proxy', p.t))], [...w.proxy.map((p) => `${p.t.name} : ${p.control ?? p.why}`), ...w.ev.slice(0, 2)],
-        [`Injecter \`${w.proxy[0].t.name}\` partout où \`${s.name}\` est attendu.`, 'Le contrôle (cache, droits, chargement) est invisible pour l’appelant.'], w.proxy.some((p) => p.control === 'cache') ? 'cache' : undefined, w.proxy.some((p) => p.control) ? {} : { missing: [`Un contrôle ajouté (droits, cache, chargement à la demande) : ${names(w.proxy.map((p) => p.t))} ne fait que transmettre.`] });
-      take('Proxy', s, ...w.proxy.map((p) => p.t));
-    }
+
+    return delegated.some(
+      (callable) =>
+        callable.flows.some((flow) => flow.kind === 'si') && this.callsOn(callable, type, field).length,
+    )
+      ? 'condition avant de transmettre'
+      : undefined;
   }
 
-  function chain(s: TypeDecl, holder: TypeDecl, field: string, m: Fn) {
-    if (out.some((p) => p.pattern === 'Chain of Responsibility' && p.subject === s.name && p.project === s.project)) return;
-    const hs = concrete(s);
-    const setter = [...s.methods, ...holder.methods].find((x) => x.kind === 'method' && x.name !== m.name && x.params.some((p) => ix.typeIn(p.type, holder) === s));
-    emit('Chain of Responsibility', s, 0.8 + (hs.length > 1 ? 0.15 : 0), [role('Traitant', s), ...(holder !== s ? [role(holder.isAbstract ? 'Traitant de base' : 'Traitant concret', holder)] : []), ...hs.filter((h) => h !== holder).map((h) => role('Traitant concret', h))],
-      [`\`${holder.name}.${field}\` : maillon suivant`, `\`${m.name}()\` transmet au suivant`],
-      [setter ? `Chaîner avec \`${setter.name}(suivant)\`, puis appeler \`${m.name}(…)\` sur le premier maillon.` : `Fournir le maillon suivant à la construction, puis appeler \`${m.name}(…)\` sur le premier.`, `Nouveau maillon : ${implVerb(s)} \`${s.name}\`.`]);
-    take('Chain of Responsibility', s, holder, ...hs);
-  }
-  // Variante classique : le champ « suivant » est dans la classe abstraite elle-même.
-  for (const s of types.filter((t) => ix.subs(t).length)) {
-    const nf = fieldsOf(s).find((f) => f.type === s && !f.many);
-    if (!nf || taken.has(s.id)) continue;
-    const m = [s, ...ix.allSubs(s)].flatMap((x) => pub(x).map((fn) => ({ x, fn }))).find(({ x, fn }) => callsOn(fn, x, nf.f.name).some((c) => own(s).some((o) => o.name === c.name)) || (x !== s && fn.calls.some((c) => c.recv === 'super' && c.name === fn.name) && pub(s).some((b) => b.name === fn.name && callsOn(b, s, nf.f.name).length)));
-    if (m && (/next|successor|suivant/i.test(nf.f.name) || pub(s).some((x) => /^set_?next/i.test(x.name)))) chain(s, s, nf.f.name, m.fn);
-  }
+  private chain(type: TypeDeclaration, holder: TypeDeclaration, field: string, callable: Callable): void {
+    if (
+      this.out.some(
+        (pattern) =>
+          pattern.pattern === 'Chain of Responsibility' &&
+          pattern.subject === type.name &&
+          pattern.project === type.project,
+      )
+    )
+      return;
+    const types = this.concrete(type);
 
-  // ================================================================ Command, Observer, Memento, Mediator
+    const setter = [...type.methods, ...holder.methods].find(
+      (otherCallable) =>
+        otherCallable.kind === 'method' &&
+        otherCallable.name !== callable.name &&
+        otherCallable.parameters.some((parameter) => this.index.typeIn(parameter.type, holder) === type),
+    );
 
-  for (const t of types.filter((x) => x.isAbstract && own(x).length > 0 && own(x).length <= 5)) {
-    const ex = own(t).find((m) => /^(execute|run|undo|redo|call|perform|apply|invoke)$/.test(m.name));
-    if (!ex || taken.has(t.id)) continue;
-    const undo = own(t).some((m) => /^(undo|unexecute|rollback|revert)$/.test(m.name));
-    const named = /(Command|Action|Task|Job|Operation)$/.test(t.name);
-    const cs = concrete(t);
-    if (!cs.length || !(undo || (named && ex.params.length <= 1))) continue;
-    const inv = types.filter((x) => x !== t && !cs.includes(x) && (fieldsOf(x).some((f) => f.type === t) || x.methods.some((m) => m.params.some((p) => ix.typeIn(p.type, x) === t))));
-    const caller = inv.filter((x) => x.methods.some((m) => m.calls.some((c) => c.name === ex.name || /undo/.test(c.name))));
-    if (!caller.length && !undo) continue;
-    emit('Command', t, 0.6 + (undo ? 0.2 : 0) + (named ? 0.1 : 0) + (cs.length > 1 ? 0.08 : 0), [role('Commande', t), ...cs.map((c) => role('Commande concrète', c)), ...caller.map((c) => role('Invocateur', c))],
-      [`\`${sig(ex)}\` implémenté par ${names(cs)}`, ...(undo ? ['annulation prise en charge'] : [])],
-      [`Nouvelle action : ${implVerb(t)} \`${t.name}\` (${sigs(t)}).`, ...(caller[0] ? [`La soumettre à \`${caller[0].name}\`.`] : [])], undo ? 'avec annulation' : undefined);
-    take('Command', t, ...cs);
-  }
+    this.emit(
+      'Chain of Responsibility',
+      type,
+      START.strong + (types.length > 1 ? CLUE.solid : 0),
+      [
+        this.role('Traitant', type),
+        ...(holder !== type
+          ? [this.role(holder.isAbstract ? 'Traitant de base' : 'Traitant concret', holder)]
+          : []),
+        ...types.filter((type) => type !== holder).map((type) => this.role('Traitant concret', type)),
+      ],
+      [`\`${holder.name}.${field}\` : maillon suivant`, `\`${callable.name}()\` transmet au suivant`],
+      [
+        setter
+          ? `Chaîner avec \`${setter.name}(suivant)\`, puis appeler \`${callable.name}(…)\` sur le premier maillon.`
+          : `Fournir le maillon suivant à la construction, puis appeler \`${callable.name}(…)\` sur le premier.`,
+        `Nouveau maillon : ${this.implementationVerb(type)} \`${type.name}\`.`,
+      ],
+    );
 
-  for (const s of types) {
-    for (const f of fieldsOf(s)) {
-      if (!f.many) continue;
-      const o = f.type;
-      // `List<Listener>` où Listener est une interface du dépôt : des objets, pas des fonctions.
-      const cb = ((!o || o.kind === 'alias') && CALLBACK.test(f.f.type)) || (o?.kind === 'alias' && CALLBACK.test(o.fields[0]?.type ?? ''));
-      if (o ? o === s || ix.isSub(s, o) || ['Command', 'Composite'].includes(taken.get(o.id) ?? '') || !(o.isAbstract || cb) : !cb) continue;
-      const adders = s.methods.filter((m) => m.kind === 'method' && m.params.length && callsOn(m, s, f.f.name).some((c) => /^(add|push|set|append|insert|push_back|addLast|computeIfAbsent|offer|entry)$/.test(c.name)) || m.assigns.some((a) => m.kind === 'method' && a.field === f.f.name && /\.\.\./.test(a.value)));
-      const notif = s.methods.filter((m) => m.kind === 'method' && !adders.includes(m) && callsOn(m, s, f.f.name, true).some((c) => (o && !cb ? own(o).some((x) => x.name === c.name) : !c.recv || /^(accept|run|apply|call|handle)$/.test(c.name) || /^\(/.test(c.recv ?? ''))));
-      if (!adders.length || !notif.length) continue;
-      const off = s.methods.find((m) => /^(un|remove|detach|off|dispose)/i.test(m.name)) ?? (/\breturn\s*(\(\)|function)/.test(adders[0].body) ? adders[0] : undefined);
-      const obs = o && !cb ? concrete(o) : [];
-      const evt = /(Listener|Observer|Subscriber|Handler|Callback|Sink|Watcher)/i.test((o?.name ?? '') + f.f.name + f.f.type) || /^(notify|emit|publish|fire|dispatch|broadcast)/i.test(notif[0].name) || /^(subscribe|on|attach|register|listen)/i.test(adders[0].name);
-      emit('Observer', s, 0.6 + (evt ? 0.25 : 0) + (obs.length ? 0.1 : 0), [role('Sujet', s), ...(o ? [role('Observateur', o)] : []), ...obs.map((x) => role('Observateur concret', x)), role('notification', s, notif[0])],
-        [`\`${s.name}.${f.f.name}\` conserve les abonnés`, `\`${notif[0].name}()\` les parcourt et les appelle`],
-        [`S’abonner avec \`${sig(adders[0])}\` ; déclenché par \`${notif[0].name}()\`.`, off ? `Se désabonner avec \`${off.name}()\`${off === adders[0] ? ' (fonction renvoyée)' : ''}.` : 'Aucun désabonnement trouvé : risque de fuite si les abonnés ont une durée de vie plus courte.'], cb ? 'callbacks' : undefined);
-      if (o) take('Observer', o, ...obs);
-      break;
-    }
-    if (s.lang === 'typescript' && s.extends.some((e) => /^EventEmitter2?$/.test(head(e)))) {
-      const ev = [...new Set(s.methods.flatMap((m) => m.calls.filter((c) => c.name === 'emit' && c.recv === 'this').map((c) => c.args[0]?.text ?? '')))].filter(Boolean);
-      if (ev.length) emit('Observer', s, 0.85, [role('Sujet', s)], [`étend EventEmitter et émet ${ev.slice(0, 5).join(', ')}`], [`\`.on(${ev[0]}, callback)\` ; penser à \`.off(…)\`.`], 'EventEmitter');
-    }
-  }
-  // Événements applicatifs Spring : l'événement relie émetteurs et écouteurs.
-  const heard = new Map<TypeDecl, { t: TypeDecl; m: Fn }[]>();
-  for (const t of types.filter((x) => x.lang === 'java')) for (const m of t.methods) if (m.annotations.some((a) => /^(Transactional)?EventListener$/.test(a.name))) {
-    const e = ix.typeIn(m.params[0]?.type, t);
-    if (e) (heard.get(e) ?? heard.set(e, []).get(e)!).push({ t, m });
-  }
-  for (const [e, ls] of heard) {
-    const pubs = types.filter((t) => t.methods.some((m) => m.calls.some((c) => c.name === 'publishEvent') && ix.creates(m, t.file).some((c) => c.type === e)));
-    emit('Observer', e, 0.85, [role('Événement', e), ...pubs.map((p) => role('Émetteur', p)), ...ls.map((l) => role('Écouteur', l.t, l.m))], [`${ls.length} @EventListener sur ${e.name}`], [`Publier : \`applicationEventPublisher.publishEvent(new ${e.name}(…))\`.`, `Écouter : méthode \`@EventListener\` recevant \`${e.name}\`. Synchrone par défaut, dans la transaction de l’émetteur.`], 'événements Spring');
-  }
-
-  for (const o of types) {
-    if (!['class', 'struct'].includes(o.kind)) continue;
-    const pairs = own(o).flatMap((s) => {
-      const m = ix.typeIn(s.ret, o);
-      if (!m || m === o || s.params.length || !ix.creates(s, o.file).some((c) => c.type === m)) return [];
-      const r = own(o).find((x) => x !== s && x.params.length === 1 && ix.typeIn(x.params[0].type, o) === m && (x.assigns.length || /restore|rollback|load/i.test(x.name)));
-      return r ? [{ s, r, m }] : [];
-    });
-    for (const { s, r, m } of pairs) {
-      const hint = /(Memento|Snapshot|SavedState|Checkpoint)/i.test(m.name) || /^(save|snapshot|createMemento|checkpoint|capture)/i.test(s.name) || /^(restore|rollback|undo)/i.test(r.name);
-      if (!hint) continue;
-      const care = types.filter((t) => t !== o && fieldsOf(t).some((f) => f.type === m));
-      emit('Memento', o, 0.75 + (care.length ? 0.15 : 0), [role('Créateur', o), role('Memento', m), ...care.map((c) => role('Gardien', c))], [`\`${s.name}()\` crée ${m.name}, \`${r.name}()\` le relit`], [`Sauver avec \`${s.name}()\`, restaurer avec \`${r.name}(…)\`.`]);
-      take('Memento', m);
-    }
-  }
-
-  for (const m of types.filter((t) => !t.isAbstract && t.kind !== 'enum')) {
-    if (taken.get(m.id)) continue;
-    const abs = [m, ...supers(m)];
-    const knows = fieldsOf(m).filter((f) => f.type && f.type !== m && !abs.includes(f.type));
-    const col = [...new Set(knows.flatMap((f) => [f.type!, ...ix.allSubs(f.type!)]))].filter((c) => [c, ...supers(c)].some((x) => fieldsOf(x).some((f) => f.type && abs.includes(f.type))));
-    const back = col.filter((c) => c.methods.some((x) => [c, ...supers(c)].some((h) => fieldsOf(h).some((f) => f.type && abs.includes(f.type) && callsOn(x, h === c ? c : { ...c, fields: [...c.fields, ...h.fields] }, f.f.name).length))));
-    if (new Set(col.filter((c) => !c.isAbstract)).size < 2 || !back.length) continue;
-    if (!m.methods.some((x) => knows.some((f) => callsOn(x, m, f.f.name).length))) continue;
-    const itf = supers(m).find((s) => col.some((c) => fieldsOf(c).some((f) => f.type === s)));
-    emit('Mediator', m, 0.58 + (/(Mediator|ChatRoom|Coordinator|Hub|Dialog)/i.test(m.name) ? 0.25 : 0) + (itf ? 0.1 : 0), [...(itf ? [role('Médiateur', itf)] : []), role('Médiateur concret', m), ...col.map((c) => role('Collègue', c))], [`${names(col)} passent par ${m.name} et réciproquement`], [`Un collègue s’adresse au médiateur, jamais à un autre collègue.`, `Nouveau collègue : l’enregistrer auprès de \`${m.name}\`.`]);
-    take('Mediator', m, ...(itf ? [itf] : []), ...col);
+    this.take('Chain of Responsibility', type, holder, ...types);
   }
 
   // ================================================================ Fabriques
 
-  const makes = (t: TypeDecl, m: Fn): TypeDecl | undefined => {
-    const p = ix.typeIn(m.ret, t);
-    return p && p !== t && p.isAbstract && !taken.has(m.ret!) ? p : undefined;
-  };
-  for (const t of types.filter((x) => x.isAbstract && !['Builder', 'Prototype', 'Iterator', 'Visitor'].includes(taken.get(x.id) ?? ''))) {
-    const subs = concrete(t);
-    const slots = pub(t).filter((m) => m.isAbstract).map((m) => {
-      const p = makes(t, m);
-      const by = subs.filter((s) => pub(s).some((x) => x.name === m.name && ix.creates(x, s.file).some((c) => !p || c.type === p || ix.isSub(c.type, p))));
-      return { m, p, by };
-    }).filter((x) => x.p && x.by.length);
-    if (!slots.length) continue;
-    const products = [...new Set(slots.map((s) => s.p!))];
-    const conc = [...new Set(slots.flatMap((s) => s.by.flatMap((b) => b.methods.filter((x) => x.name === s.m.name).flatMap((x) => ix.creates(x, b.file).map((c) => c.type).filter((c) => ix.isSub(c, s.p!))))))];
-    if (products.length >= 2) {
-      const chooser = [...ix.units()].find((u) => !subs.includes(u.type!) && new Set(ix.creates(u.fn, u.file.path).map((c) => c.type).filter((c) => subs.includes(c))).size > 1);
-      const missing = [...(subs.length < 2 ? [`Une deuxième famille : seule ${names(subs)} réalise \`${t.name}\`.`] : []), ...(chooser ? [] : ['L’endroit qui choisit la famille : aucun code vu ne crée l’une ou l’autre.'])];
-      emit('Abstract Factory', t, 0.8 + (subs.length > 1 ? 0.15 : 0), [role('Fabrique abstraite', t), ...subs.map((s) => role('Fabrique concrète', s)), ...products.map((p) => role('Produit abstrait', p)), ...conc.map((p) => role('Produit concret', p)), ...(chooser ? [{ role: 'Choix de la famille', typeId: chooser.type?.id, name: chooser.type ? `${chooser.type.name}.${chooser.fn.name}` : chooser.fn.name, loc: { file: chooser.file.path, line: chooser.fn.line } }] : [])], [`${slots.length} méthodes de création : ${slots.map((s) => `${s.m.name}() → ${s.p!.name}`).join(', ')}`],
-        [`Choisir une fabrique (${names(subs)}) au démarrage et l’injecter sous le type \`${t.name}\`.`, `Nouvelle famille : ${implVerb(t)} \`${t.name}\` et fournir ${products.length} produits.`], undefined, { missing });
-      take('Abstract Factory', t, ...subs);
-    } else {
-      const uses = t.methods.find((m) => !m.isAbstract && m.calls.some((c) => c.name === slots[0].m.name));
-      emit('Factory Method', t, 0.65 + (uses ? 0.2 : 0) + (slots[0].by.length > 1 ? 0.1 : 0) + (/Factory|Creator/.test(t.name) ? 0.05 : 0), [role('Créateur', t), ...slots[0].by.map((s) => role('Créateur concret', s)), ...products.map((p) => role('Produit', p)), ...conc.map((p) => role('Produit concret', p))], [`\`${sig(slots[0].m)}\` redéfinie par ${names(slots[0].by)}`, ...(uses ? [`utilisée par \`${uses.name}()\``] : [])],
-        [`Nouveau produit : ${implVerb(products[0])} \`${products[0].name}\`, puis un créateur qui redéfinit \`${slots[0].m.name}()\`.`]);
-      take('Factory Method', t, ...slots[0].by);
-    }
-  }
-  // Fabrique paramétrée : une fonction choisit parmi plusieurs classes concrètes.
-  const choosers: { name: string; fn: Fn; file: string; t?: TypeDecl }[] = [];
-  for (const u of ix.units()) if (u.fn.kind !== 'constructor' && u.fn.kind !== 'module' && u.fn.ret) choosers.push({ name: u.type ? `${u.type.name}.${u.fn.name}` : u.fn.name, fn: u.fn, file: u.file.path, t: u.type });
-  for (const c of choosers) {
-    const p = ix.typeIn(c.fn.ret, c.t ?? { file: c.file });
-    if (!p?.isAbstract || (c.t && ['Abstract Factory', 'Factory Method', 'Builder'].includes(taken.get(c.t.id) ?? ''))) continue;
-    const made = [...new Set(ix.creates(c.fn, c.file).map((x) => x.type).filter((x) => ix.isSub(x, p)))];
-    if (made.length < 2 || !/\b(if|switch|match|case|\?)\b|\?/.test(c.fn.body)) continue;
-    const holder: PatternRole = { role: 'Fabrique', typeId: c.t?.id, name: c.name, loc: { file: c.file, line: c.fn.line } };
-    emit('Factory Method', p, 0.8 + (/Factory|create|make|^from|^for|^of/i.test(c.name) ? 0.1 : 0), [holder, role('Produit', p), ...made.map((m) => role('Produit concret', m))], [`\`${c.name}()\` choisit entre ${names(made)}`], [`Obtenir l’objet par \`${c.name}(${c.fn.params.map((x) => x.name).join(', ')})\`, jamais par \`new\`.`, `Nouvelle variante : ${implVerb(p)} \`${p.name}\` et ajouter un cas dans \`${c.name}\`.`], 'fabrique paramétrée');
-  }
+  private makes(type: TypeDeclaration, callable: Callable): TypeDeclaration | undefined {
+    const otherType = this.index.typeIn(callable.returnType, type);
 
-  // La même idée sans classes : des objets qui réunissent chacun une version de chaque pièce.
-  for (const k of shapes.kits()) {
-    const contracts = k.families[0].parts.map((p) => p.contract); const s = k.subject;
-    emit('Abstract Factory', s, 0.85, [{ role: 'Famille abstraite', typeId: s.id, name: s.name, loc: s.loc }, ...k.families.map((f) => ({ role: 'Famille', name: f.name, loc: f.loc })), ...contracts.map((c) => role('Pièce', c)),
-      ...k.families.flatMap((f) => f.parts.map((p) => ({ role: 'Pièce concrète', typeId: p.variant.typeId, name: p.variant.name, loc: p.variant.loc }))), ...(k.chooser ? [{ role: 'Choix de la famille', ...k.chooser }] : [])],
-      [`${k.families.length} familles (${k.families.map((f) => `\`${f.name}\``).join(', ')}) fournissent les mêmes ${contracts.length} pièces : ${names(contracts)}`, ...(k.chooser ? [`\`${k.chooser.name}()\` choisit la famille`] : [])],
-      [`Nouvelle famille : fournir ${names(contracts)}, puis l’ajouter à côté des autres.`, 'Ne jamais mélanger les pièces de deux familles.'], 'objets',
-      { ...(k.chooser ? {} : { missing: ['L’endroit qui choisit la famille.'] }), relations: [...(k.chooser ? [{ from: k.chooser.name, to: s.name, kind: 'utilise' as const }] : []), ...k.families.flatMap((f) => [{ from: f.name, to: s.name, kind: 'réalise' as const }, ...f.parts.map((p) => ({ from: f.name, to: p.variant.name, kind: 'contient' as const }))]), ...k.families.flatMap((f) => f.parts.map((p) => ({ from: p.variant.name, to: p.contract.name, kind: 'réalise' as const })))] });
-    take('Abstract Factory', ...contracts);
+    return otherType && otherType !== type && otherType.isAbstract && !this.taken.has(callable.returnType!)
+      ? otherType
+      : undefined;
   }
+}
 
-  // ================================================================ State / Strategy / Bridge
+function familyLinks(families: Kit['families'], subject: string): NonNullable<PatternInstance['relations']> {
+  return [
+    ...families.flatMap((family) => [
+      { from: family.name, to: subject, kind: 'réalise' as const },
+      ...family.parts.map((part) => ({
+        from: family.name,
+        to: part.variant.name,
+        kind: 'contient' as const,
+      })),
+    ]),
+    ...families.flatMap((family) =>
+      family.parts.map((part) => ({
+        from: part.variant.name,
+        to: part.contract.name,
+        kind: 'réalise' as const,
+      })),
+    ),
+  ];
+}
 
-  for (const s of types.filter((x) => x.isAbstract || shapes.objectsOf(x).length > 1)) {
-    const impl = concrete(s); const objects = shapes.objectsOf(s);
-    const busy = taken.get(s.id);
-    // Deux branches au moins : une chaîne d'héritage unique n'offre pas d'alternatives.
-    if (impl.length + objects.length < 2 || ix.subs(s).length + objects.length < 2 || !own(s).length || busy) continue;
-    const ctx: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[] = [];
-    for (const t of types) {
-      if (t === s || ix.isSub(t, s)) continue;
-      const f = fieldsOf(t).find((x) => x.type === s);
-      if (f) {
-        const all = [t, ...ix.allSubs(t)];
-        const call = all.flatMap((x) => x.methods).flatMap((m) => callsOn(m, { ...t }, f.f.name)).find((c) => own(s).some((o) => o.name === c.name))
-          // Map<Type, Strategy>.get(k).apply()
-          ?? t.methods.flatMap((m) => m.calls).find((c) => own(s).some((o) => o.name === c.name) && f.many && c.recv?.includes(f.f.name));
-        const reassign = t.methods.find((m) => m.kind === 'method' && m.assigns.some((a) => a.field === f.f.name));
-        if (call) ctx.push({ t, f, call: call.name, reassign, sub: ix.subs(t).length > 0 });
-      } else {
-        const m = t.methods.find((x) => x.params.some((p) => ix.typeIn(p.type, t) === s && x.calls.some((c) => c.recv === p.name && own(s).some((o) => o.name === c.name))));
-        if (m) ctx.push({ t, call: m.name, sub: false });
-      }
-    }
-    const users = shapes.usersOf(s).filter((u) => !ctx.some((c) => c.t === u.type));
-    if (!ctx.length && !users.length) continue;
-    const back = impl.filter((i) => i.methods.some((m) => ix.typeIn(m.ret, i) === s || ix.creates(m, i.file).some((c) => impl.includes(c.type)) || m.params.some((p) => ctx.some((c) => ix.typeIn(p.type, i) === c.t) && m.calls.some((c) => c.recv === p.name && /set_?state|transition|change_?state|goTo/i.test(c.name)))));
-    const st = ctx.find((c) => c.reassign && (back.length || /State|Status|Phase|Etat/.test(s.name)));
-    if (st) {
-      emit('State', st.t, 0.65 + (/State|Etat|Phase/.test(s.name) ? 0.2 : 0) + (back.length ? 0.1 : 0), [role('Contexte', st.t), role('État', s), ...impl.map((i) => role('État concret', i))], [`\`${st.reassign!.name}()\` remplace \`${st.f!.f.name}\``, ...(back.length ? [`transitions décidées dans ${names(back)}`] : [])],
-        [`Appeler \`${st.t.name}\` : il délègue à l’état courant.`, `Nouvel état : ${implVerb(s)} \`${s.name}\` et revoir les transitions entrantes.`]);
-      take('State', s, ...impl);
-      continue;
-    }
-    const br = ctx.find((c) => c.sub && c.f && !c.f.many && (c.t.isAbstract || c.t.kind === 'class'));
-    if (br && ix.subs(br.t).length && !taken.has(br.t.id)) {
-      const ref = ix.allSubs(br.t);
-      emit('Bridge', br.t, 0.6 + (ref.length > 1 ? 0.15 : 0) + (br.t.isAbstract ? 0.05 : 0), [role('Abstraction', br.t), ...ref.map((r) => role('Abstraction raffinée', r)), role('Implémentation', s), ...impl.map((i) => role('Implémentation concrète', i))], [`\`${br.t.name}.${br.f!.f.name}\` relie deux hiérarchies (${ref.length} × ${impl.length})`], [`Combiner librement une abstraction (${names(ref, 2)}) et une implémentation (${names(impl, 2)}).`]);
-      take('Bridge', s, br.t);
-      continue;
-    }
-    const algo = /(Strategy|Policy|Algorithm|Calculator|Comparator|Rule|Provider|Formatter|Parser|Encoder|Serializer|Validator|Matcher)$/i.test(s.name);
-    const port = /(Repository|Dao|Store|Gateway|Port|Service|Client|Factory|Listener|Handler)$/i.test(s.name);
-    const reg = ctx.find((c) => c.f?.many);
-    const real = [...impl.filter((i) => !isDouble(i)), ...objects];
-    // Une seule vraie variante derrière un port : c'est un port, dit ailleurs. Rien à signaler ici.
-    if (real.length < 2 && port) continue;
-    const first = ctx[0] ? { name: ctx[0].t.name, method: ctx[0].call } : users[0];
-    const mixed = objects.length || users.some((u) => !u.type);
-    const uses = [...ctx.map((c) => role('Contexte', c.t)), ...users.map((u): PatternRole => ({ role: 'Contexte', typeId: u.type?.id, name: u.type?.name ?? u.name, loc: u.loc }))];
-    emit('Strategy', s, 0.7 + (algo ? 0.15 : 0) + (own(s).length <= 2 ? 0.05 : 0) + (real.length > 2 ? 0.05 : 0), [role('Stratégie', s), ...impl.map((i) => role(isDouble(i) ? 'Double de test' : 'Stratégie concrète', i)), ...objects.map((o): PatternRole => ({ role: 'Stratégie concrète', name: o.name, loc: o.loc })), ...uses],
-      [`${real.length < 2 ? 'une seule vraie variante' : `${real.length} variantes interchangeables`}${objects.length ? `, dont ${objects.length} en objet${objects.length > 1 ? 's' : ''}` : ''}`, `\`${first.name}\` appelle \`${first.method}()\` via l’abstraction`],
-      [`Nouvelle variante : ${implVerb(s)} \`${s.name}\` (${sigs(s)}).`, reg ? (KEYED.test(reg.f!.f.type) ? `L’enregistrer dans \`${reg.t.name}.${reg.f!.f.name}\`, où se fait le choix par clé.` : `\`${reg.t.name}\` les parcourt toutes : l’ordre peut compter.`) : `La fournir à \`${first.name}\`${ctx[0]?.f ? ' à la construction' : ''}.`], reg ? 'registre' : undefined,
-      { ...(real.length < 2 ? { missing: [`Une deuxième vraie variante : ${names(impl.filter(isDouble))} ne sert qu’aux tests.`] } : {}),
-        ...(mixed ? { relations: [...[...new Set(uses.map((u) => u.name))].map((from) => ({ from, to: s.name, kind: 'utilise' as const })), ...[...impl, ...objects].map((v) => ({ from: v.name, to: s.name, kind: 'réalise' as const }))] } : {}) });
-    take('Strategy', s, ...impl);
-  }
+function templateMethodOf(type: TypeDeclaration, hooks: Set<string>) {
+  return type.methods
+    .map((method) => ({
+      memento: method,
+      homes: [
+        ...new Set(
+          method.isAbstract || method.kind !== 'method'
+            ? []
+            : method.calls
+                .filter((call) => (!call.receiver || SELF_WORD.test(call.receiver)) && hooks.has(call.name))
+                .map((call) => call.name),
+        ),
+      ],
+    }))
+    .filter((candidates) => candidates.homes.length)
+    .sort((first, second) => second.homes.length - first.homes.length)[0];
+}
 
-  // ================================================================ Template Method, Adapter, Facade, Flyweight
-
-  for (const t of types.filter((x) => x.isAbstract && (x.kind === 'class' || x.kind === 'trait' || (x.kind === 'interface' && x.lang === 'java')))) {
-    const hooks = new Set(t.methods.filter((m) => m.isAbstract && m.kind === 'method').map((m) => m.name));
-    const factory = taken.get(t.id) === 'Factory Method';
-    const tpl = t.methods.map((m) => ({ m, h: [...new Set(m.isAbstract || m.kind !== 'method' ? [] : m.calls.filter((c) => (!c.recv || /^(this|self)$/.test(c.recv)) && hooks.has(c.name)).map((c) => c.name))] })).filter((x) => x.h.length).sort((a, b) => b.h.length - a.h.length)[0];
-    const subs = concrete(t);
-    if (!tpl || !subs.length || (factory && tpl.h.length < 2) || (t.kind !== 'class' && tpl.h.length < 2)) continue;
-    emit('Template Method', t, 0.7 + (tpl.h.length > 1 ? 0.15 : 0) + (subs.length > 1 ? 0.1 : 0), [role('Modèle', t), role('squelette', t, tpl.m), ...subs.map((s) => role('Variante', s))], [`\`${tpl.m.name}()\` enchaîne ${tpl.h.map((h) => `\`${h}()\``).join(', ')}`],
-      [`Appeler \`${tpl.m.name}(…)\` sur une variante.`, `Nouvelle variante : ${implVerb(t)} \`${t.name}\` et fournir ${tpl.h.map((h) => `\`${h}()\``).join(', ')} sans toucher au squelette.`]);
-  }
-
-  const PRIM = /^(string|number|boolean|String|Integer|Long|Double|BigDecimal|Boolean|int|long|double|float|char|byte|short|bool|str|u\d+|i\d+|f\d+|usize|isize|Date|Instant|Duration|UUID|Logger|any|unknown|Clock|PhantomData|Object|Uuid|DateTime|LocalDate|LocalDateTime|AtomicU64|AtomicUsize)$/;
-  for (const a of types.filter((t) => !t.isAbstract && ['class', 'struct'].includes(t.kind))) {
-    const target = supers(a).find((s) => s.isAbstract && own(s).length);
-    if (!target || ['Decorator', 'Proxy', 'Composite', 'Chain of Responsibility'].includes(taken.get(a.id) ?? '')) continue;
-    const fs = fieldsOf(a).filter((f) => !f.many && !f.f.isStatic && !PRIM.test(head(f.f.type)) && head(f.f.type));
-    const cand = fs.map((f) => {
-      const ms = pub(a).filter((m) => own(target).some((o) => o.name === m.name) && callsOn(m, a, f.f.name).length);
-      return { f, ms, renamed: ms.some((m) => callsOn(m, a, f.f.name).some((c) => c.name !== m.name)) };
-    }).filter((x) => x.ms.length && x.renamed && x.f.type !== target && !(x.f.type && ix.isSub(x.f.type, target)));
-    const named = /(Adapter|Adaptor|Wrapper|Bridge)$/.test(a.name);
-    const ext = cand[0] && !cand[0].f.type;
-    const thin = cand[0] && cand[0].ms.every((m) => m.endLine - m.line < 12);
-    if (cand.length !== 1 && !(named && cand.length)) continue;
-    const tot = own(target).filter((o) => pub(a).some((m) => m.name === o.name)).length;
-    const full = cand[0].ms.length === tot;
-    emit('Adapter', a, 0.3 + (named ? 0.4 : 0) + (ext ? 0.12 : 0) + (full && thin ? 0.12 : 0), [role('Cible', target), role('Adaptateur', a), ...(cand[0].f.type ? [role('Adapté', cand[0].f.type)] : [{ role: 'Adapté (externe)', name: head(cand[0].f.f.type), loc: { file: a.file, line: cand[0].f.f.line } }])],
-      [`${cand[0].ms.length}/${tot} méthodes de ${target.name} traduites vers \`${cand[0].f.f.name}\` (${head(cand[0].f.f.type)})`], [`Manipuler sous le type \`${target.name}\` ; seul \`${a.name}\` connaît \`${head(cand[0].f.f.type)}\`.`]);
-  }
-
-  const fronts = shapes.fronts();
-  for (const f of fronts) {
-    const s = f.subject; const callers = [...new Map(f.callers.map((c) => [c.name, c])).values()];
-    emit('Facade', s, 0.7 + (f.folders.length > 3 ? 0.1 : 0) + (callers.length > 1 ? 0.05 : 0), [{ role: 'Façade', typeId: s.id, name: s.name, loc: s.loc }, ...f.folders.map((d) => ({ role: 'Sous-système', name: d.name, loc: d.loc })), ...callers.slice(0, 8).map((c) => ({ role: 'Appelant', ...c }))],
-      [`\`${s.name}\` coordonne ${f.folders.length} dossiers (${f.folders.map((d) => d.name).slice(0, 5).join(', ')})`, `${callers.length} appelant${callers.length > 1 ? 's' : ''} dans d’autres ${ix.projects.filter((p) => p.files).length > 1 ? 'modules' : 'dossiers'}`],
-      [`Point d’entrée : \`${s.name}\`.`, 'Éviter d’appeler directement les dossiers qu’elle coordonne.'], undefined,
-      { ...(f.around.length ? { missing: [`Des appelants qui s’en contentent : ils passent aussi directement par ${f.around.slice(0, 4).join(', ')}.`] } : {}), relations: [...callers.slice(0, 8).map((c) => ({ from: c.name, to: s.name, kind: 'utilise' as const })), ...f.folders.map((d) => ({ from: s.name, to: d.name, kind: 'utilise' as const }))] });
-  }
-  const fronting = new Set(fronts.map((f) => f.subject.id));
-  for (const t of types.filter((x) => ['class', 'struct'].includes(x.kind) && !taken.has(x.id) && !fronting.has(x.id) && !x.annotations.some((a) => /^(Rest)?Controller$/.test(a.name)))) {
-    const sub = fieldsOf(t).filter((f) => f.type && !f.many && ['class', 'struct', 'interface', 'trait'].includes(f.type.kind) && f.type.methods.length && f.type.project === t.project);
-    const kinds = new Set(sub.map((f) => f.type));
-    const orch = own(t).filter((m) => new Set(sub.filter((f) => callsOn(m, t, f.f.name).length).map((f) => f.type)).size >= 2);
-    const named = /(Facade|Orchestrator|Gateway)$/.test(t.name);
-    if (!orch.length || kinds.size < (named ? 2 : 4)) continue;
-    if (sub.some((f) => fieldsOf(f.type!).some((g) => g.type === t))) continue;
-    emit('Facade', t, 0.45 + (named ? 0.4 : 0) + (kinds.size >= 4 ? 0.07 : 0), [role('Façade', t), ...[...kinds].map((k) => role('Sous-système', k!))], [`\`${orch[0].name}()\` coordonne plusieurs des ${kinds.size} collaborateurs`], [`Point d’entrée : ${sigs(t)}.`, 'Éviter d’appeler directement les sous-systèmes depuis l’extérieur.']);
-  }
-
-  for (const t of types.filter((x) => ['class', 'struct'].includes(x.kind))) {
-    const cache = fieldsOf(t).find((f) => KEYED.test(f.f.type) && f.type && f.type !== t);
-    if (!cache) continue;
-    const m = t.methods.find((x) => x.params.length && ix.typeIn(x.ret, t) === cache.type && callsOn(x, t, cache.f.name).some((c) => /^(get|has|containsKey|contains_key|computeIfAbsent|entry|putIfAbsent)$/.test(c.name)) && ix.creates(x, t.file).some((c) => c.type === cache.type || ix.isSub(c.type, cache.type!)));
-    if (!m) continue;
-    const mutable = [cache.type!, ...ix.allSubs(cache.type!)].some((x) => x.methods.some((y) => /^set[A-Z_]/.test(y.name)));
-    emit('Flyweight', t, 0.7 + (/(Factory|Pool|Cache|Registry|Flyweight)/.test(t.name) ? 0.15 : 0) - (mutable ? 0.15 : 0), [role('Fabrique de flyweights', t), role('Flyweight', cache.type!)], [`\`${m.name}()\` réutilise une instance de \`${cache.f.name}\` ou la crée`, ...(mutable ? ['attention : l’objet partagé a des setters'] : [])], [`Toujours obtenir \`${cache.type!.name}\` par \`${t.name}.${m.name}(…)\`.`, 'Ne jamais modifier l’objet obtenu : il est partagé.']);
-  }
-
-  // Une même abstraction peut ressortir par deux chemins : on garde la détection la plus sûre.
-  const best = new Map<string, PatternInstance>();
-  for (const p of out) {
-    const k = `${p.key}|${p.variant ?? ''}`;
-    if (!best.has(k) || best.get(k)!.score < p.score) best.set(k, p);
-  }
-  return [...best.values()].sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+function findAccess(type: TypeDeclaration, fields: Field[]): Callable | undefined {
+  return (
+    type.methods.find(
+      (callable) =>
+        callable.isStatic &&
+        head(callable.returnType ?? '') === type.name &&
+        new RegExp(`\\b${fields[0].name.replace('#', '')}\\b`).test(callable.body),
+    ) ??
+    // Variante « holder » : l'accès passe par une classe interne.
+    undefined
+  );
 }

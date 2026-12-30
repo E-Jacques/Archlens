@@ -1,23 +1,57 @@
 // Vue React : ce que l'utilisateur peut faire et ce qu'il voit, d'après le JSX lu à l'extraction.
-import type { TypeDecl } from '../../model.ts';
-import type { Act, Ctx, View, ViewAdapter } from '../ports.ts';
+import type { TypeDeclaration } from '../../model.ts';
+import type { Action, FrontContext, View, ViewAdapter } from '../ports.ts';
 
-const words = (s: string) => { const t = s.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase(); return t[0].toUpperCase() + t.slice(1); };
+const CAMEL_CASE_BOUNDARY = /([a-z\d])([A-Z])/g;
+
+const words = (text: string) => {
+  const otherText = text.replace(CAMEL_CASE_BOUNDARY, '$1 $2').toLowerCase();
+
+  return otherText[0].toUpperCase() + otherText.slice(1);
+};
+
 /** Gestes sans libellé à l'écran. */
 const GESTURE: Record<string, string> = { submit: 'Valider le formulaire', scroll: 'Faire défiler' };
 
 export const reactView: ViewAdapter = {
   entering: /^useEffect$/,
-  read(view: TypeDecl, cx: Ctx): View {
-    const ui = view.ui; if (!ui) return { acts: [], shows: [], children: [] };
+  read(view: TypeDeclaration, context: FrontContext): View {
+    const ui = view.markup;
+
+    if (!ui) return { actions: [], shows: [], children: [] };
     const at = (line: number) => ({ file: view.file, line });
-    const find = (name: string) => { const t = cx.ix.resolve(name, view.file); return t?.ui ? t : undefined; };
+
+    const find = (name: string) => {
+      const type = context.index.resolve(name, view.file);
+
+      return type?.markup ? type : undefined;
+    };
+
     return {
-      children: [...new Set(ui.children.map(find).filter((t) => t !== undefined))],
-      shows: ui.shows.map((s) => ({ code: s.code, at: at(s.line) })),
-      acts: ui.acts.map((a): Act => {
-        const from = a.child ? find(a.child) : undefined; const part = a.child ? words(a.child) : '';
-        return { label: a.label || GESTURE[a.event] || (a.event === 'lien' ? '' : part ? `${part} : ${words(a.event).toLowerCase()}` : words(a.event)), event: a.event, code: a.code, at: at(a.line), ...(a.value ? { value: a.value } : {}), ...(a.to ? { to: a.to } : {}), ...(a.event === 'lien' ? { link: a.code || 'lien' } : {}), ...(a.does ? { does: a.does } : {}), ...(from ? { from, emits: a.prop, given: a.given } : {}) };
+      children: [...new Set(ui.children.map(find).filter((type) => type !== undefined))],
+      shows: ui.shows.map((shownKey) => ({ code: shownKey.code, at: at(shownKey.line) })),
+      actions: ui.actions.map((action): Action => {
+        const from = action.child ? find(action.child) : undefined;
+        const part = action.child ? words(action.child) : '';
+
+        return {
+          label:
+            action.label ||
+            GESTURE[action.event] ||
+            (action.event === 'lien'
+              ? ''
+              : part
+                ? `${part} : ${words(action.event).toLowerCase()}`
+                : words(action.event)),
+          event: action.event,
+          code: action.code,
+          at: at(action.line),
+          ...(action.value ? { value: action.value } : {}),
+          ...(action.to ? { to: action.to } : {}),
+          ...(action.event === 'lien' ? { link: action.code || 'lien' } : {}),
+          ...(action.does ? { does: action.does } : {}),
+          ...(from ? { from, emits: action.property, given: action.given } : {}),
+        };
       }),
     };
   },

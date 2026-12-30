@@ -19,11 +19,18 @@
     "test": "npm run build:ui && node --test \"test/*.test.ts\"",
     "start": "npm run build:ui && node apps/cli/src/cli.ts",
     "mobile": "node apps/mobile/build.mjs && cd apps/mobile/android && ./gradlew assembleDebug",
-    "vscode": "npm run package -w apps/vscode"
+    "vscode": "npm run package -w apps/vscode",
+    "lint": "eslint . && prettier --check .",
+    "format": "eslint . --fix --quiet > /dev/null ; prettier --log-level warn --write . && eslint . --fix --quiet > /dev/null ; prettier --log-level warn --write ."
   },
   "devDependencies": {
+    "@stylistic/eslint-plugin": "^6.1.2",
     "@types/node": "^26.6.12",
+    "@typescript-eslint/parser": "^8.79.0",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "esbuild": "^0.28.2",
-    "typescript": "^7.1.2"
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "typescript": "npm:@typescript/typescript6@^6.0.0"
   }
 }

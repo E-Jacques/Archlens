@@ -5,13 +5,19 @@ import { toJob, type Loaded } from '@archlens/github/client.ts';
 import { run } from '@archlens/github/run.ts';
 
 // Les grammaires sont servies à côté du worker.
-setGrammars({ wasm: (g) => `tree-sitter-${g}.wasm`, init: { locateFile: (f: string) => f } });
+setGrammars({
+  wasm: (grammar) => `tree-sitter-${grammar}.wasm`,
+  options: { locateFile: (file: string) => file },
+});
 
 onmessage = async ({ data }: MessageEvent<Loaded>) => {
   try {
     postMessage({ view: JSON.stringify(await run(toJob(data), (step) => postMessage({ step }))) });
-  } catch (e) {
-    if (!(e instanceof UserError)) console.error(e);
-    postMessage({ error: e instanceof UserError ? e.message : `L'analyse a échoué : ${(e as Error).message}` });
+  } catch (error) {
+    if (!(error instanceof UserError)) console.error(error);
+
+    postMessage({
+      error: error instanceof UserError ? error.message : `L'analyse a échoué : ${(error as Error).message}`,
+    });
   }
 };

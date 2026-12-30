@@ -7,9 +7,18 @@ export type Request =
   | { kind: 'distant'; repo: string; number?: number };
 
 /** Avancement d'une analyse. `step` : 0 repérage, 1 téléchargement, 2 analyse. */
-export type Message = { step: number; detail?: string; bytes?: number; title?: string } | { id: string } | { error: string; kind: string };
+export type Message =
+  | { step: number; detail?: string; bytes?: number; title?: string }
+  | { id: string }
+  | { error: string; kind: string };
 
-export interface FolderBranch { name: string; remote: boolean; current: boolean; at: string; subject: string }
+export interface FolderBranch {
+  name: string;
+  remote: boolean;
+  current: boolean;
+  at: string;
+  subject: string;
+}
 /** Le dossier ouvert par l'application locale. */
 export interface Folder {
   name: string;
@@ -27,4 +36,6 @@ export interface Folder {
 }
 
 /** Posé dans la page d'analyse par l'application locale. */
-export interface LocalHost { request: Request }
+export interface LocalHost {
+  request: Request;
+}

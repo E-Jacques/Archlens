@@ -1,4 +1,12 @@
-import type { Lane, Loc, SeqCall, SeqFrame, SeqNode, Sequence, Snapshot } from '../model.ts';
+import type {
+  Lane,
+  SourceLocation,
+  SequenceCall,
+  SequenceFrame,
+  SequenceNode,
+  Sequence,
+  Snapshot,
+} from '../model.ts';
 import type { Status } from './delta.ts';
 import type { Review } from './diff.ts';
 
@@ -15,15 +23,22 @@ export interface Step {
   was?: { text: string; sig: string; ret?: string };
   /** Même appel, mais ce qu'il déclenche se fait autrement. */
   inside?: boolean;
-  at: Loc;
-  def?: Loc;
+  at: SourceLocation;
+  def?: SourceLocation;
   /** La suite : séquence de la route appelée, ou écran ouvert. */
   next?: string;
   body: StepNode[];
 }
-export interface Frame { id: number; frame: SeqFrame['frame']; status?: Status; parts: { id: number; label: string; was?: string; status?: Status; body: StepNode[] }[] }
+export interface Frame {
+  id: number;
+  frame: SequenceFrame['frame'];
+  status?: Status;
+  parts: { id: number; label: string; was?: string; status?: Status; body: StepNode[] }[];
+}
 export type StepNode = Step | Frame;
-export interface LaneView extends Lane { status?: Status }
+export interface LaneView extends Lane {
+  status?: Status;
+}
 export interface SequenceView {
   key: string;
   label: string;
@@ -38,144 +53,580 @@ export interface SequenceView {
   cut?: boolean;
 }
 
-const isFrame = (n: SeqNode): n is SeqFrame => 'frame' in n;
-const callKey = (c: SeqCall) => `${c.to}|${c.name}`;
+const isFrame = (node: SequenceNode): node is SequenceFrame => 'frame' in node;
+const callKey = (call: SequenceCall) => `${call.to}|${call.name}`;
+
 /** Appels directement contenus, sans entrer dans ce qu'ils font. */
-const reach = (n: SeqNode): string[] => (isFrame(n) ? n.parts.flatMap((p) => p.body.flatMap(reach)) : [callKey(n)]);
-const common = (a: string[], b: string[]) => { const s = new Set(a); return b.some((x) => s.has(x)); };
-const alike = (a: SeqNode, b: SeqNode): boolean => {
-  if (isFrame(a) !== isFrame(b)) return false;
-  if (!isFrame(a)) return callKey(a) === callKey(b as SeqCall);
-  const f = b as SeqFrame;
-  return a.frame === f.frame && (common(reach(a), reach(f)) || a.parts.some((p) => f.parts.some((q) => q.label === p.label)));
+const reach = (node: SequenceNode): string[] =>
+  isFrame(node) ? node.parts.flatMap((part) => part.body.flatMap(reach)) : [callKey(node)];
+
+const common = (first: string[], second: string[]) => {
+  const known = new Set(first);
+
+  return second.some((item) => known.has(item));
 };
 
-const partner = (p: SeqFrame['parts'][number], xs: SeqFrame['parts']) => xs.some((q) => q.label === p.label || common(q.body.flatMap(reach), p.body.flatMap(reach)));
+const alike = (first: SequenceNode, second: SequenceNode): boolean => {
+  if (isFrame(first) !== isFrame(second)) return false;
+  if (!isFrame(first)) return callKey(first) === callKey(second as SequenceCall);
+  const frame = second as SequenceFrame;
+
+  return (
+    first.frame === frame.frame &&
+    (common(reach(first), reach(frame)) ||
+      first.parts.some((part) => frame.parts.some((otherPart) => otherPart.label === part.label)))
+  );
+};
+
+const partner = (part: SequenceFrame['parts'][number], parts: SequenceFrame['parts']) =>
+  parts.some(
+    (otherPart) =>
+      otherPart.label === part.label || common(otherPart.body.flatMap(reach), part.body.flatMap(reach)),
+  );
 
 /** Toutes les séquences, comparées à la base quand il y en a une. `pick` : lesquelles. */
-export function sequenceViews(head: Snapshot, r?: Review, pick: (s: Snapshot) => Sequence[] = (s) => s.sequences): SequenceView[] {
-  let id = 0;
-  const all = (n: SeqNode, status?: Status): StepNode => (isFrame(n)
-    ? { id: id++, frame: n.frame, status, parts: n.parts.map((p) => ({ id: id++, label: p.label, status, body: p.body.map((x) => all(x, status)) })) }
-    : step(n, status, n.body.map((x) => all(x, status))));
-  const step = (c: SeqCall, status: Status | undefined, body: StepNode[], was?: Step['was'], inside?: boolean): Step => ({ id: id++, to: c.to, text: c.text, sig: c.sig, ret: c.ret, ...(c.async ? { async: true } : {}), status, was, inside: inside || undefined, at: c.at, def: c.def, ...(c.next ? { next: c.next } : {}), body });
+export function sequenceViews(
+  head: Snapshot,
+  review?: Review,
+  pick: (snapshot: Snapshot) => Sequence[] = (snapshot) => snapshot.sequences,
+): SequenceView[] {
+  return new SequenceComparer(head, pick).run(review);
+}
+
+interface ComparedLanesInput {
+  before: Sequence;
+  after: Sequence;
+  known: Set<string>;
+  hot: Set<string>;
+  here: Set<string>;
+}
+
+class SequenceComparer {
+  private readonly pick: (snapshot: Snapshot) => Sequence[];
+  private readonly head: Snapshot;
+  private id = 0;
+  // ---- Une classe ou un fichier déplacé reste le même participant.
+  private types!: Map<string, string>;
+  private files!: Map<string, string>;
+  private before!: Set<string>;
+  private after!: Set<string>;
+  private oldCodes!: Map<string, Set<string | undefined>>;
+  private newCodes!: Map<string, Set<string | undefined>>;
+  private rest!: Map<string, Sequence>;
+  private readonly out: SequenceView[] = [];
+  private readonly fresh: Sequence[] = [];
+
+  constructor(head: Snapshot, pick: (snapshot: Snapshot) => Sequence[] = (snapshot) => snapshot.sequences) {
+    this.pick = pick;
+    this.head = head;
+  }
+
+  run(review?: Review): SequenceView[] {
+    if (!review) return this.pick(this.head).map((sequence) => this.plain(sequence));
+
+    this.types = new Map(
+      review.types.filter((change) => change.old).map((change) => [change.old!.id, change.type.id]),
+    );
+
+    this.files = new Map(
+      review.files.filter((change) => change.from).map((change) => [change.from!, change.path]),
+    );
+
+    const old = this.pick(review.base).map((sequence): Sequence => ({
+      ...sequence,
+      lanes: sequence.lanes.map((lane) => ({ ...lane, id: this.now(lane.id) })),
+      call: this.rename(sequence.call) as SequenceCall,
+    }));
+
+    [this.before, this.after] = [this.present(review.base, this.now), this.present(this.head, this.same)];
+
+    [this.oldCodes, this.newCodes] = [this.codes(review.base, true), this.codes(this.head, false)];
+
+    this.rest = new Map(old.map((sequence) => [sequence.key, sequence]));
+
+    this.pairSequences();
+
+    return this.out.sort(
+      (first, second) =>
+        first.project.localeCompare(second.project) || first.label.localeCompare(second.label),
+    );
+  }
+
+  private readonly same = (label: string): string => label;
+
+  private readonly rename = (node: SequenceNode): SequenceNode =>
+    isFrame(node)
+      ? { ...node, parts: node.parts.map((part) => ({ ...part, body: part.body.map(this.rename) })) }
+      : {
+          ...node,
+          to: this.now(node.to),
+          decl: node.decl && (this.types.get(node.decl) ?? this.files.get(node.decl) ?? node.decl),
+          body: node.body.map(this.rename),
+        };
+
+  private readonly now = (label: string): string =>
+    label.startsWith('t:')
+      ? `t:${this.types.get(label.slice(2)) ?? label.slice(2)}`
+      : label.startsWith('f:')
+        ? `f:${this.files.get(label.slice(2)) ?? label.slice(2)}`
+        : label;
+
+  private pairSequences(): void {
+    for (const sequence of this.pick(this.head)) {
+      const other = this.rest.get(sequence.key);
+
+      if (other) {
+        this.rest.delete(sequence.key);
+        this.out.push(this.compare(other, sequence));
+      } else this.fresh.push(sequence);
+    }
+
+    // Une route qui change d'adresse garde son gestionnaire : c'est la même séquence.
+    for (const sequence of this.fresh) {
+      const other = [...this.rest.values()].find(
+        (otherSequence) =>
+          otherSequence.kind === sequence.kind &&
+          otherSequence.call.name &&
+          callKey(otherSequence.call) === callKey(sequence.call),
+      );
+
+      if (other) {
+        this.rest.delete(other.key);
+        this.out.push(this.compare(other, sequence));
+      } else this.out.push(this.alone(sequence, 'ajouté'));
+    }
+
+    for (const other of this.rest.values()) this.out.push(this.alone(other, 'retiré'));
+  }
+
+  private all(node: SequenceNode, status?: Status): StepNode {
+    return isFrame(node)
+      ? {
+          id: this.id++,
+          frame: node.frame,
+          status,
+          parts: node.parts.map((part) => ({
+            id: this.id++,
+            label: part.label,
+            status,
+            body: part.body.map((node) => this.all(node, status)),
+          })),
+        }
+      : this.step(
+          node,
+          status,
+          node.body.map((node) => this.all(node, status)),
+        );
+  }
+
+  private step(
+    call: SequenceCall,
+    status: Status | undefined,
+    body: StepNode[],
+    was?: Step['was'],
+    inside?: boolean,
+  ): Step {
+    return {
+      id: this.id++,
+      to: call.to,
+      text: call.text,
+      sig: call.sig,
+      ret: call.ret,
+      ...(call.async ? { async: true } : {}),
+      status,
+      was,
+      inside: inside || undefined,
+      at: call.at,
+      def: call.def,
+      ...(call.next ? { next: call.next } : {}),
+      body,
+    };
+  }
 
   /** Aligne deux suites d'appels, puis cherche ce qui a été mis dans une condition ou en est sorti. */
-  const merge = (a: SeqNode[], b: SeqNode[]): StepNode[] => {
-    const t = Array.from({ length: a.length + 1 }, () => new Int32Array(b.length + 1));
-    for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) t[i][j] = alike(a[i], b[j]) ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1]);
-    const out: StepNode[] = []; let [i, j] = [0, 0]; let [x, y]: SeqNode[][] = [[], []];
-    const flush = () => { if (x.length || y.length) out.push(...gap(x, y)); x = []; y = []; };
-    while (i < a.length && j < b.length) {
-      if (alike(a[i], b[j]) && t[i][j] === t[i + 1][j + 1] + 1) {
+  private merge(first: SequenceNode[], second: SequenceNode[]): StepNode[] {
+    const lengths = commonLengths(first, second);
+    const out: StepNode[] = [];
+    let [index, rightIndex] = [0, 0];
+    let [firstPart, secondPart]: SequenceNode[][] = [[], []];
+
+    const flush = () => {
+      if (firstPart.length || secondPart.length) out.push(...this.gap(firstPart, secondPart));
+      firstPart = [];
+      secondPart = [];
+    };
+
+    while (index < first.length && rightIndex < second.length) {
+      if (
+        alike(first[index], second[rightIndex]) &&
+        lengths[index][rightIndex] === lengths[index + 1][rightIndex + 1] + 1
+      ) {
         flush();
-        const [o, n] = [a[i++], b[j++]];
+        const [node, otherNode] = [first[index++], second[rightIndex++]];
         // Une branche nouvelle peut reprendre ce qui suivait le `if` : ces appels ne changent pas, ils changent de place.
-        const [had, has]: SeqNode[][] = [[], []];
-        if (isFrame(o) && isFrame(n)) {
-          const fresh = n.parts.filter((p) => !partner(p, o.parts)).flatMap((p) => p.body.flatMap(reach));
-          const lost = o.parts.filter((p) => !partner(p, n.parts)).flatMap((p) => p.body.flatMap(reach));
-          while (i < a.length && common(fresh, reach(a[i])) && !b.slice(j).some((q) => alike(a[i], q))) had.push(a[i++]);
-          while (j < b.length && common(lost, reach(b[j])) && !a.slice(i).some((q) => alike(q, b[j]))) has.push(b[j++]);
+        const [had, has]: SequenceNode[][] = [[], []];
+
+        if (isFrame(node) && isFrame(otherNode)) {
+          const fresh = otherNode.parts
+            .filter((part) => !partner(part, node.parts))
+            .flatMap((part) => part.body.flatMap(reach));
+
+          const lost = node.parts
+            .filter((part) => !partner(part, otherNode.parts))
+            .flatMap((part) => part.body.flatMap(reach));
+
+          had.push(...movedFrom(first.slice(index), second.slice(rightIndex), fresh));
+          index += had.length;
+          has.push(...movedFrom(second.slice(rightIndex), first.slice(index), lost));
+          rightIndex += has.length;
         }
-        out.push(pair(o, n, had, has));
-      } else if (t[i + 1][j] >= t[i][j + 1]) x.push(a[i++]); else y.push(b[j++]);
+
+        out.push(this.pair(node, otherNode, had, has));
+      } else if (lengths[index + 1][rightIndex] >= lengths[index][rightIndex + 1])
+        firstPart.push(first[index++]);
+      else secondPart.push(second[rightIndex++]);
     }
-    x.push(...a.slice(i)); y.push(...b.slice(j)); flush();
+
+    firstPart.push(...first.slice(index));
+    secondPart.push(...second.slice(rightIndex));
+    flush();
+
     return out;
-  };
-  const gap = (a: SeqNode[], b: SeqNode[]): StepNode[] => {
-    for (const [mine, other, status] of [[b, a, 'ajouté'], [a, b, 'retiré']] as const) {
-      const k = mine.findIndex((n) => isFrame(n) && common(reach(n), other.flatMap(reach)));
-      if (k < 0) continue;
-      const f = mine[k] as SeqFrame; const keys = reach(f);
-      const [lo, hi] = [other.findIndex((n) => common(keys, reach(n))), other.findLastIndex((n) => common(keys, reach(n)))];
-      const rest = other.slice(lo, hi + 1);
-      // Chaque appel d'en face va dans la première branche qui le contient.
-      const parts = f.parts.map((p) => { const own = p.body.flatMap(reach); const taken: SeqNode[] = []; for (let q = 0; q < rest.length;) if (common(own, reach(rest[q]))) taken.push(...rest.splice(q, 1)); else q++; return { p, taken }; });
-      parts.at(-1)!.taken.push(...rest);
-      const join = (x: SeqNode[], y: SeqNode[]) => (status === 'ajouté' ? merge(x, y) : merge(y, x));
-      return [...join(other.slice(0, lo), mine.slice(0, k)), { id: id++, frame: f.frame, status, parts: parts.map(({ p, taken }) => ({ id: id++, label: p.label, status, body: join(taken, p.body) })) }, ...join(other.slice(hi + 1), mine.slice(k + 1))];
+  }
+
+  private gap(first: SequenceNode[], second: SequenceNode[]): StepNode[] {
+    for (const [mine, other, status] of [
+      [second, first, 'ajouté'],
+      [first, second, 'retiré'],
+    ] as const) {
+      const index = mine.findIndex((node) => isFrame(node) && common(reach(node), other.flatMap(reach)));
+
+      if (index < 0) continue;
+      const frame = mine[index] as SequenceFrame;
+      const keys = reach(frame);
+
+      const [first, last] = [
+        other.findIndex((node) => common(keys, reach(node))),
+        other.findLastIndex((node) => common(keys, reach(node))),
+      ];
+
+      const rest = other.slice(first, last + 1);
+
+      const parts = shareOut(frame, rest);
+
+      const join = (firstPart: SequenceNode[], secondPart: SequenceNode[]) =>
+        status === 'ajouté' ? this.merge(firstPart, secondPart) : this.merge(secondPart, firstPart);
+
+      return [
+        ...join(other.slice(0, first), mine.slice(0, index)),
+        {
+          id: this.id++,
+          frame: frame.frame,
+          status,
+          parts: parts.map(({ part, taken }) => ({
+            id: this.id++,
+            label: part.label,
+            status,
+            body: join(taken, part.body),
+          })),
+        },
+        ...join(other.slice(last + 1), mine.slice(index + 1)),
+      ];
     }
-    return [...a.map((n) => all(n, 'retiré')), ...b.map((n) => all(n, 'ajouté'))];
-  };
-  const pair = (a: SeqNode, b: SeqNode, had: SeqNode[] = [], has: SeqNode[] = []): StepNode => {
-    if (!isFrame(a) || !isFrame(b)) return both(a as SeqCall, b as SeqCall);
-    const left = [...a.parts]; const frame: Frame = { id: id++, frame: b.frame, parts: [] };
-    const found = b.parts.map((p) => { const k = left.findIndex((q) => q.label === p.label); return k < 0 ? undefined : left.splice(k, 1)[0]; });
-    b.parts.forEach((p, k) => { if (!found[k]) { const q = left.findIndex((o) => common(o.body.flatMap(reach), p.body.flatMap(reach))); if (q >= 0) found[k] = left.splice(q, 1)[0]; } });
-    b.parts.forEach((p, k) => {
-      const o = found[k];
-      frame.parts.push(o ? { id: id++, label: p.label, ...(o.label === p.label ? {} : { was: o.label, status: 'modifié' as const }), body: merge(o.body, p.body) } : { id: id++, label: p.label, status: 'ajouté', body: merge(had.splice(0), p.body) });
+
+    return [
+      ...first.map((node) => this.all(node, 'retiré')),
+      ...second.map((node) => this.all(node, 'ajouté')),
+    ];
+  }
+
+  private pair(
+    first: SequenceNode,
+    second: SequenceNode,
+    had: SequenceNode[] = [],
+    has: SequenceNode[] = [],
+  ): StepNode {
+    if (!isFrame(first) || !isFrame(second)) return this.both(first as SequenceCall, second as SequenceCall);
+    const left = [...first.parts];
+    const frame: Frame = { id: this.id++, frame: second.frame, parts: [] };
+
+    const found = pairParts(second, left);
+
+    second.parts.forEach((part, index) => {
+      const otherPart = found[index];
+
+      frame.parts.push(
+        otherPart
+          ? {
+              id: this.id++,
+              label: part.label,
+              ...(otherPart.label === part.label ? {} : { was: otherPart.label, status: 'modifié' as const }),
+              body: this.merge(otherPart.body, part.body),
+            }
+          : {
+              id: this.id++,
+              label: part.label,
+              status: 'ajouté',
+              body: this.merge(had.splice(0), part.body),
+            },
+      );
     });
-    for (const o of left) frame.parts.push({ id: id++, label: o.label, status: 'retiré', body: merge(o.body, has.splice(0)) });
-    if (frame.parts.some((p) => p.status)) frame.status = 'modifié';
+
+    for (const part of left)
+      frame.parts.push({
+        id: this.id++,
+        label: part.label,
+        status: 'retiré',
+        body: this.merge(part.body, has.splice(0)),
+      });
+    if (frame.parts.some((part) => part.status)) frame.status = 'modifié';
+
     return frame;
-  };
-  const both = (a: SeqCall, b: SeqCall): Step => {
-    const moved = a.sig !== b.sig || a.text !== b.text || (a.ret ?? '') !== (b.ret ?? '');
-    return step(b, moved ? 'modifié' : undefined, merge(a.body, b.body), moved ? { text: a.text, sig: a.sig, ret: a.ret } : undefined, a.code !== b.code);
-  };
+  }
 
-  const plain = (q: Sequence, status?: Status): SequenceView => { id = 0; return { key: q.key, label: q.label, kind: q.kind, tech: q.tech, project: q.project, status, lanes: q.lanes.map((l) => ({ ...l })), from: q.from, call: all(q.call, status) as Step, cut: q.cut }; };
-  if (!r) return pick(head).map((q) => plain(q));
+  private both(first: SequenceCall, second: SequenceCall): Step {
+    const moved =
+      first.sig !== second.sig || first.text !== second.text || (first.ret ?? '') !== (second.ret ?? '');
 
-  // ---- Une classe ou un fichier déplacé reste le même participant.
-  const types = new Map(r.types.filter((t) => t.old).map((t) => [t.old!.id, t.type.id]));
-  const files = new Map(r.files.filter((f) => f.from).map((f) => [f.from!, f.path]));
-  const now = (l: string) => (l.startsWith('t:') ? `t:${types.get(l.slice(2)) ?? l.slice(2)}` : l.startsWith('f:') ? `f:${files.get(l.slice(2)) ?? l.slice(2)}` : l);
-  const rename = (n: SeqNode): SeqNode => (isFrame(n) ? { ...n, parts: n.parts.map((p) => ({ ...p, body: p.body.map(rename) })) } : { ...n, to: now(n.to), decl: n.decl && (types.get(n.decl) ?? files.get(n.decl) ?? n.decl), body: n.body.map(rename) });
-  const old = pick(r.base).map((q): Sequence => ({ ...q, lanes: q.lanes.map((l) => ({ ...l, id: now(l.id) })), call: rename(q.call) as SeqCall }));
+    return this.step(
+      second,
+      moved ? 'modifié' : undefined,
+      this.merge(first.body, second.body),
+      moved ? { text: first.text, sig: first.sig, ret: first.ret } : undefined,
+      first.code !== second.code,
+    );
+  }
 
-  const present = (s: Snapshot, to: (id: string) => string) => new Set([...s.types.map((t) => to(`t:${t.id}`)), ...s.files.map((f) => to(`f:${f.path}`))]);
-  const same = (l: string) => l;
-  const [before, after] = [present(r.base, now), present(head, same)];
+  private plain(sequence: Sequence, status?: Status): SequenceView {
+    this.id = 0;
+
+    return {
+      key: sequence.key,
+      label: sequence.label,
+      kind: sequence.kind,
+      tech: sequence.tech,
+      project: sequence.project,
+      status,
+      lanes: sequence.lanes.map((lane) => ({ ...lane })),
+      from: sequence.from,
+      call: this.all(sequence.call, status) as Step,
+      cut: sequence.cut,
+    };
+  }
+
+  private present(snapshot: Snapshot, to: (id: string) => string): Set<string> {
+    return new Set([
+      ...snapshot.types.map((type) => to(`t:${type.id}`)),
+      ...snapshot.files.map((file) => to(`f:${file.path}`)),
+    ]);
+  }
+
   /** Empreintes de chaque méthode, pour savoir si un appel nouveau vise une méthode nouvelle. */
-  const codes = (s: Snapshot, base: boolean) => {
-    const m = new Map<string, Set<string | undefined>>();
-    const put = (k: string, c?: string) => (m.get(k) ?? m.set(k, new Set()).get(k)!).add(c);
-    for (const t of s.types) for (const f of t.methods) put(`${base ? types.get(t.id) ?? t.id : t.id}|${f.name}`, f.code);
-    for (const f of s.files) for (const x of f.functions) put(`${base ? files.get(f.path) ?? f.path : f.path}|${x.name}`, x.code);
-    return m;
-  };
-  const [oldCodes, newCodes] = [codes(r.base, true), codes(head, false)];
+  private codes(snapshot: Snapshot, base: boolean): Map<string, Set<string | undefined>> {
+    const statuses = new Map<string, Set<string | undefined>>();
 
-  const compare = (a: Sequence, b: Sequence): SequenceView => {
-    id = 0;
-    const call = both(a.call, b.call);
+    const put = (key: string, part?: string) =>
+      (statuses.get(key) ?? statuses.set(key, new Set()).get(key)!).add(part);
+
+    for (const type of snapshot.types)
+      for (const callable of type.methods)
+        put(`${base ? (this.types.get(type.id) ?? type.id) : type.id}|${callable.name}`, callable.code);
+    for (const file of snapshot.files)
+      for (const callable of file.functions)
+        put(`${base ? (this.files.get(file.path) ?? file.path) : file.path}|${callable.name}`, callable.code);
+
+    return statuses;
+  }
+
+  private compare(first: Sequence, second: Sequence): SequenceView {
+    this.id = 0;
+    const call = this.both(first.call, second.call);
+    const hot = this.changedLanes(second, first, call);
+    const known = new Set(second.lanes.map((lane) => lane.id));
+    const here = new Set(first.lanes.map((lane) => lane.id));
+
+    const lanes = this.comparedLanes({ before: second, after: first, known, hot, here });
+
+    const touched = (node: StepNode): boolean =>
+      !!node.status ||
+      ('frame' in node
+        ? node.parts.some((part) => !!part.status || part.body.some(touched))
+        : !!node.inside || node.body.some(touched));
+
+    return {
+      key: second.key,
+      label: second.label,
+      was: first.label === second.label ? undefined : first.label,
+      kind: second.kind,
+      tech: second.tech,
+      project: second.project,
+      status: touched(call) ? 'modifié' : undefined,
+      lanes,
+      from: second.from,
+      call,
+      cut: first.cut || second.cut,
+    };
+  }
+
+  private changedLanes(second: Sequence, first: Sequence, call: Step): Set<string> {
     // Un participant est modifié si une méthode qui joue ici a changé, pas si sa classe a bougé ailleurs.
     const hot = new Set<string>();
-    const scan = (n: SeqNode, others: Map<string, Set<string | undefined>>): void => { if (isFrame(n)) { n.parts.forEach((p) => p.body.forEach((x) => scan(x, others))); return; } if (n.decl && !others.get(`${n.decl}|${n.name}`)?.has(n.own)) hot.add(n.to); n.body.forEach((x) => scan(x, others)); };
-    scan(b.call, oldCodes); scan(a.call, newCodes);
-    const inner = (n: StepNode): void => { if ('frame' in n) { n.parts.forEach((p) => p.body.forEach(inner)); return; } if (n.inside) hot.add(n.to); n.body.forEach(inner); };
-    inner(call);
-    const known = new Set(b.lanes.map((l) => l.id));
-    const here = new Set(a.lanes.map((l) => l.id));
-    const lanes = [...b.lanes, ...a.lanes.filter((l) => !known.has(l.id))].map((l): LaneView => {
-      const real = l.kind === 'classe' || l.kind === 'fichier';
-      const status: Status | undefined = real ? (!before.has(l.id) ? 'ajouté' : !after.has(l.id) ? 'retiré' : hot.has(l.id) ? 'modifié' : undefined) : l.kind === 'acteur' ? undefined : !here.has(l.id) ? 'ajouté' : !known.has(l.id) ? 'retiré' : undefined;
-      return { ...l, status };
-    });
-    const touched = (n: StepNode): boolean => !!n.status || ('frame' in n ? n.parts.some((p) => !!p.status || p.body.some(touched)) : !!n.inside || n.body.some(touched));
-    return { key: b.key, label: b.label, was: a.label === b.label ? undefined : a.label, kind: b.kind, tech: b.tech, project: b.project, status: touched(call) ? 'modifié' : undefined, lanes, from: b.from, call, cut: a.cut || b.cut };
-  };
-  /** Une séquence qui n'existe que d'un côté : ses flèches ont une couleur, ses participants gardent la leur. */
-  const alone = (q: Sequence, status: 'ajouté' | 'retiré'): SequenceView => {
-    const v = plain(q, status); const other = status === 'ajouté' ? before : after; const others = status === 'ajouté' ? oldCodes : newCodes; const hot = new Set<string>();
-    const scan = (n: SeqNode): void => { if (isFrame(n)) { n.parts.forEach((p) => p.body.forEach(scan)); return; } if (n.decl && !others.get(`${n.decl}|${n.name}`)?.has(n.own)) hot.add(n.to); n.body.forEach(scan); };
-    scan(q.call);
-    for (const l of v.lanes) l.status = l.kind === 'acteur' ? undefined : l.kind === 'dehors' || !other.has(l.id) ? status : hot.has(l.id) ? 'modifié' : undefined;
-    return v;
-  };
 
-  const rest = new Map(old.map((q) => [q.key, q]));
-  const out: SequenceView[] = []; const fresh: Sequence[] = [];
-  for (const q of pick(head)) { const o = rest.get(q.key); if (o) { rest.delete(q.key); out.push(compare(o, q)); } else fresh.push(q); }
-  // Une route qui change d'adresse garde son gestionnaire : c'est la même séquence.
-  for (const q of fresh) {
-    const o = [...rest.values()].find((x) => x.kind === q.kind && x.call.name && callKey(x.call) === callKey(q.call));
-    if (o) { rest.delete(o.key); out.push(compare(o, q)); } else out.push(alone(q, 'ajouté'));
+    const scan = (node: SequenceNode, others: Map<string, Set<string | undefined>>): void => {
+      if (isFrame(node)) {
+        node.parts.forEach((part) => part.body.forEach((node) => scan(node, others)));
+
+        return;
+      }
+
+      if (node.decl && !others.get(`${node.decl}|${node.name}`)?.has(node.own)) hot.add(node.to);
+      node.body.forEach((node) => scan(node, others));
+    };
+
+    scan(second.call, this.oldCodes);
+    scan(first.call, this.newCodes);
+
+    const inner = (node: StepNode): void => {
+      if ('frame' in node) {
+        node.parts.forEach((part) => part.body.forEach(inner));
+
+        return;
+      }
+
+      if (node.inside) hot.add(node.to);
+      node.body.forEach(inner);
+    };
+
+    inner(call);
+
+    return hot;
   }
-  for (const o of rest.values()) out.push(alone(o, 'retiré'));
-  return out.sort((a, b) => a.project.localeCompare(b.project) || a.label.localeCompare(b.label));
+
+  private comparedLanes({
+    before: sequence,
+    after: otherSequence,
+    known,
+    hot,
+    here,
+  }: ComparedLanesInput): LaneView[] {
+    const lanes = [...sequence.lanes, ...otherSequence.lanes.filter((lane) => !known.has(lane.id))].map(
+      (lane): LaneView => {
+        const real = lane.kind === 'classe' || lane.kind === 'fichier';
+
+        const status: Status | undefined = real
+          ? !this.before.has(lane.id)
+            ? 'ajouté'
+            : !this.after.has(lane.id)
+              ? 'retiré'
+              : hot.has(lane.id)
+                ? 'modifié'
+                : undefined
+          : lane.kind === 'acteur'
+            ? undefined
+            : !here.has(lane.id)
+              ? 'ajouté'
+              : !known.has(lane.id)
+                ? 'retiré'
+                : undefined;
+
+        return { ...lane, status };
+      },
+    );
+
+    return lanes;
+  }
+
+  /** Une séquence qui n'existe que d'un côté : ses flèches ont une couleur, ses participants gardent la leur. */
+  private alone(sequence: Sequence, status: 'ajouté' | 'retiré'): SequenceView {
+    const otherSequence = this.plain(sequence, status);
+    const other = status === 'ajouté' ? this.before : this.after;
+    const others = status === 'ajouté' ? this.oldCodes : this.newCodes;
+    const hot = new Set<string>();
+
+    const scan = (node: SequenceNode): void => {
+      if (isFrame(node)) {
+        node.parts.forEach((part) => part.body.forEach(scan));
+
+        return;
+      }
+
+      if (node.decl && !others.get(`${node.decl}|${node.name}`)?.has(node.own)) hot.add(node.to);
+      node.body.forEach(scan);
+    };
+
+    scan(sequence.call);
+    for (const lane of otherSequence.lanes)
+      lane.status =
+        lane.kind === 'acteur'
+          ? undefined
+          : lane.kind === 'dehors' || !other.has(lane.id)
+            ? status
+            : hot.has(lane.id)
+              ? 'modifié'
+              : undefined;
+
+    return otherSequence;
+  }
+}
+
+function pairParts(second: SequenceFrame, left: { label: string; body: SequenceNode[] }[]) {
+  const found = second.parts.map((part) => {
+    const index = left.findIndex((otherPart) => otherPart.label === part.label);
+
+    return index < 0 ? undefined : left.splice(index, 1)[0];
+  });
+
+  second.parts.forEach((part, index) => {
+    if (!found[index]) {
+      const otherIndex = left.findIndex((otherPart) =>
+        common(otherPart.body.flatMap(reach), part.body.flatMap(reach)),
+      );
+
+      if (otherIndex >= 0) found[index] = left.splice(otherIndex, 1)[0];
+    }
+  });
+
+  return found;
+}
+
+function shareOut(
+  frame: SequenceFrame,
+  rest: SequenceNode[],
+): { part: { label: string; body: SequenceNode[] }; taken: SequenceNode[] }[] {
+  // Chaque appel d'en face va dans la première branche qui le contient.
+  const parts = frame.parts.map((part) => {
+    const own = part.body.flatMap(reach);
+    const taken: SequenceNode[] = [];
+
+    for (let value = 0; value < rest.length;)
+      if (common(own, reach(rest[value]))) taken.push(...rest.splice(value, 1));
+      else value++;
+
+    return { part, taken };
+  });
+
+  parts.at(-1)!.taken.push(...rest);
+
+  return parts;
+}
+
+function commonLengths(first: SequenceNode[], second: SequenceNode[]): Int32Array<ArrayBuffer>[] {
+  const lengths = Array.from({ length: first.length + 1 }, () => new Int32Array(second.length + 1));
+
+  for (let index = first.length - 1; index >= 0; index--)
+    for (let rightIndex = second.length - 1; rightIndex >= 0; rightIndex--)
+      lengths[index][rightIndex] = alike(first[index], second[rightIndex])
+        ? lengths[index + 1][rightIndex + 1] + 1
+        : Math.max(lengths[index + 1][rightIndex], lengths[index][rightIndex + 1]);
+
+  return lengths;
+}
+
+/** Les appels qui suivaient le `if` et que l'autre version range dans une branche. */
+function movedFrom(nodes: SequenceNode[], others: SequenceNode[], known: string[]): SequenceNode[] {
+  const end = nodes.findIndex(
+    (node) => !common(known, reach(node)) || others.some((other) => alike(node, other)),
+  );
+
+  return end < 0 ? nodes : nodes.slice(0, end);
 }

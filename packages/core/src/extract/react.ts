@@ -1,55 +1,200 @@
 // Ce que React et Zustand écrivent en fonctions : un composant, un magasin. On les lit comme des classes,
 // pour que tout le reste (écrans, séquences, diagrammes) les traite comme ceux d'Angular.
-import type { Arg, Call, Fn, Markup, MarkupAct, Str, TypeDecl } from '../model.ts';
-import { annotation, compact, emptyFn, emptyType, fld, identsIn, kids, line, mkCall, mkField, type N } from './common.ts';
+import type {
+  Argument,
+  Call,
+  Callable,
+  Markup,
+  MarkupAction,
+  PartialText,
+  TypeDeclaration,
+} from '../model.ts';
+import {
+  annotation,
+  compact,
+  emptyCallable,
+  emptyType,
+  field,
+  identifiersIn,
+  children,
+  line,
+  makeCall,
+  makeField,
+  type SyntaxNode,
+} from './common.ts';
 import type { Tools } from './angular.ts';
 
-const isFn = (n: N | null | undefined): boolean => !!n && /^(arrow_function|function_expression|function|function_declaration|method_definition)$/.test(n.type);
-const bare = (n: N | null | undefined): N | null => { let x = n ?? null; while (x && /^(parenthesized|as|satisfies|non_null|await)_expression$/.test(x.type)) x = kids(x)[0] ?? null; return x; };
-const callee = (n: N | null) => (n?.type === 'call_expression' ? fld(n, 'function')?.text.replace(/<[\s\S]*$/, '') ?? '' : '');
-const argsOf = (n: N | null | undefined) => kids(n && fld(n, 'arguments'));
+const MAX_WRAPPERS = 4;
+const MAX_NESTED_CALLS = 6;
+/** Longueurs gardées du code et des libellés. */
+const MAX_EXPRESSION = 2000;
+const MAX_BODY = 4000;
+const MAX_INITIALIZER_TEXT = 6000;
+const MAX_TEXT = 46;
+const MAX_LABEL = 70;
+
+const FUNCTION_NODE =
+  /^(arrow_function|function_expression|function|function_declaration|method_definition)$/;
+
+const WRAPPING_EXPRESSION = /^(parenthesized|as|satisfies|non_null|await)_expression$/;
+const TYPE_ARGUMENTS = /<[\s\S]*$/;
+const JSX_ELEMENT = /^jsx_(element|self_closing_element|fragment)$/;
+const COMPONENT_WRAPPER = /^(React\.)?(memo|forwardRef|observer)$/;
+const STRING_OR_NAME = /('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|(?<![\w$.])([A-Za-z_$][\w$]*)/g;
+const OBJECT_KEY_COLON = /^\s*:(?!:)/;
+const OBJECT_POSITION = /[{,]\s*$/;
+const CALL_FOLLOWS = /^\s*(\?\.)?\(/;
+const OPTIONAL_EMIT = /(?<=\.)(emit|set)\?\.\(/g;
+const DOLLARS = /\$/g;
+const UPPERCASE_START = /^[A-Z]/;
+const CALLBACK_HOOK = /^use(Callback|Event|EffectEvent|DebouncedCallback)$/;
+const QUESTION_MARKS = /\?/g;
+const MUTATE_CALL = /^(mutate|mutateAsync)$/;
+const MUTATION_TYPE = /Mutation$/;
+const CAMEL_CASE_BOUNDARY = /([a-z\d])([A-Z])/g;
+const DASHES = /[-_]/g;
+const TEMPLATE_HOLE = /\$\{[^}]*\}/g;
+const LOGICAL_OPERATOR = /&&|\|\||\?\?/;
+const TRANSLATION_CALL = /^(t|i18n\.t|formatMessage)$/;
+const KEY_SEPARATOR = /[.:]/;
+const READABLE_VALUE_NODE = /^(identifier|member_expression|call_expression)$/;
+const ICON_NAME = /icon$/i;
+const BLANKS = /\s+/g;
+const REPEATED_ELLIPSIS = /…(\s*…)+/g;
+const LETTER_OR_DIGIT = /[\p{L}\d]/u;
+const BRACED_REFERENCE = /^\{\s*([\w$.]+)\s*(\?\?.*|\|\|.*)?\}$/;
+const THIS_MEMBER = /^this\.([\w$]+)$/;
+const REFERENCE_NODE = /^(identifier|member_expression)$/;
+const BRACED_BODY = /^\{\s*([\s\S]*?);?\s*\}$/;
+const TYPE_LIKE_NODE = /_annotation$|^type_|^comment$/;
+const LINK_NAME = /^(Nav)?Link$|Link$/;
+const ABSOLUTE_PATH_VALUE = /^["'{]?[\s"'`]*\//;
+const HANDLER_PROPERTY = /^on[A-Z]|^handle[A-Z]|^(form)?[aA]ction$/;
+const PASSIVE_EVENT = /Mouse|Pointer|Hover|Prefetch|KeyDown|KeyUp|Focus|Blur/;
+const EVENT_CONTROL_CALL = /^\s*(e|event|ev)\.(stop|prevent)\w+\(\)\s*$/;
+const SUBMIT_OR_ACTION = /submit|action/i;
+const EVENT_PREFIX_LETTER = /^on([A-Z])/;
+const CALLED_MEMBER = /this\.([\w$]+)(?:\.(?:mutate|emit|set))?\(/;
+const HANDLER_PREFIX = /^(on|handle)(?=[A-Z])/;
+const PRESENTATION_PROPERTY = /^(className|style|key|ref|schema|id|size|variant|asChild)$/;
+const EVENT_PROPERTY = /^on[A-Z]/;
+const JSX_TAG = /^jsx_(opening|closing)_element$/;
+const KEY_END = /[:=\s]/;
+const STORE_FACTORY = /^(create|createStore|createWithEqualityFn)(\(\))?$/;
+const SPACES = /\s/g;
+
+const QUERY_HOOK =
+  /^(use\w*(Query|Mutation|SWR\w*)|\w*[qQ]ueryOptions|mutationOptions|fetchQuery|prefetchQuery|ensureQueryData)$/;
+
+const SWR_HOOK = /SWR/;
+const QUERY_FUNCTION_KEY = /^(queryFn|mutationFn)$/;
+const ROUTER_FACTORY = /^(create(Browser|Hash|Memory|Static)Router|useRoutes)$/;
+const FILE_ROUTE_FACTORY = /^create(Lazy)?FileRoute$/;
+const ROUTE_FACTORY = /^createRoute$/;
+const ROUTE_SUFFIX = /Route$/;
+const ROUTE_CONTAINER = /^(Routes|Switch)$/;
+
+const isFunction = (node: SyntaxNode | null | undefined): boolean => !!node && FUNCTION_NODE.test(node.type);
+
+const bare = (node: SyntaxNode | null | undefined): SyntaxNode | null => {
+  let bareNode = node ?? null;
+
+  while (bareNode && WRAPPING_EXPRESSION.test(bareNode.type)) bareNode = children(bareNode)[0] ?? null;
+
+  return bareNode;
+};
+
+const callee = (node: SyntaxNode | null) =>
+  node?.type === 'call_expression' ? (field(node, 'function')?.text.replace(TYPE_ARGUMENTS, '') ?? '') : '';
+
+const argumentListOf = (node: SyntaxNode | null | undefined) => children(node && field(node, 'arguments'));
 const HOOK = /^(?:[\w$]+\.)*(use[A-Z][\w$]*)$/;
-const isJsx = (n: N) => /^jsx_(element|self_closing_element|fragment)$/.test(n.type);
-const up = (s: string) => s[0].toUpperCase() + s.slice(1);
+const isJsx = (node: SyntaxNode) => JSX_ELEMENT.test(node.type);
+const up = (text: string) => text[0].toUpperCase() + text.slice(1);
 
 /** La fonction d'un composant, sortie de `memo(…)` et `forwardRef(…)`. */
-function core(v: N | null): N | null {
-  let x = bare(v);
-  for (let i = 0; i < 4 && x?.type === 'call_expression' && /^(React\.)?(memo|forwardRef|observer)$/.test(callee(x)); i++) x = bare(argsOf(x)[0]);
-  return isFn(x) ? x : null;
+function core(node: SyntaxNode | null): SyntaxNode | null {
+  let bareNode = bare(node);
+
+  for (
+    let index = 0;
+    index < MAX_WRAPPERS && bareNode?.type === 'call_expression' && COMPONENT_WRAPPER.test(callee(bareNode));
+    index++
+  )
+    bareNode = bare(argumentListOf(bareNode)[0]);
+
+  return isFunction(bareNode) ? bareNode : null;
 }
-const draws = (f: N): boolean => { const st = [fld(f, 'body')]; while (st.length) { const n = st.pop(); if (!n) continue; if (isJsx(n)) return true; st.push(...kids(n)); } return false; };
+
+const draws = (node: SyntaxNode): boolean => {
+  const nodes = [field(node, 'body')];
+
+  while (nodes.length) {
+    const node = nodes.pop();
+
+    if (!node) continue;
+    if (isJsx(node)) return true;
+    nodes.push(...children(node));
+  }
+
+  return false;
+};
 
 /** Comment lire un nom du composant une fois celui-ci récrit en classe. */
-interface Name { read: string; call: string }
+interface Name {
+  read: string;
+  call: string;
+}
 type Scope = Map<string, Name | string>;
 
 /** Le même texte, où chaque nom du composant devient un membre : `setOpen(true)` → `this.open.set(true)`. */
-function rewrite(text: string, names: Scope): string {
-  return text.replace(/('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|(?<![\w$.])([A-Za-z_$][\w$]*)/g, (all, str: string | undefined, id: string, at: number) => {
-    if (str || !names.has(id)) return all;
-    const rest = text.slice(at + all.length);
-    // La clé d'un objet n'est pas une lecture.
-    if (/^\s*:(?!:)/.test(rest) && /[{,]\s*$/.test(text.slice(0, at))) return all;
-    const n = names.get(id)!; if (typeof n === 'string') return n || all;
-    return /^\s*(\?\.)?\(/.test(rest) ? n.call : n.read;
-  }).replace(/(?<=\.)(emit|set)\?\.\(/g, '$1(');
+function rewrite(text: string, scope: Scope): string {
+  return text
+    .replace(STRING_OR_NAME, (all, string: string | undefined, id: string, at: number) => {
+      if (string || !scope.has(id)) return all;
+      const rest = text.slice(at + all.length);
+
+      // La clé d'un objet n'est pas une lecture.
+      if (OBJECT_KEY_COLON.test(rest) && OBJECT_POSITION.test(text.slice(0, at))) return all;
+      const named = scope.get(id)!;
+
+      if (typeof named === 'string') return named || all;
+
+      return CALL_FOLLOWS.test(rest) ? named.call : named.read;
+    })
+    .replace(OPTIONAL_EMIT, '$1(');
 }
 
 /** Réécrit les appels d'une fonction, sur place : leur position et leurs adresses restent. */
-function adopt(fn: Fn, names: Scope): Fn {
-  const mine = new Map([...names].filter(([k]) => !fn.params.some((p) => new RegExp(`(?<![\\w$.])${k.replace(/\$/g, '\\$')}(?![\\w$])`).test(p.name)) && !(fn.kind === 'method' && fn.locals[k])));
-  for (const c of fn.calls) {
-    if (c.recv === undefined) {
-      const n = mine.get(c.name);
-      if (n && typeof n !== 'string') { const i = n.call.lastIndexOf('.'); c.recv = n.call.slice(0, i); c.name = n.call.slice(i + 1); }
-    } else c.recv = rewrite(c.recv, mine);
-    for (const a of c.args) a.text = rewrite(a.text, mine);
+function adopt(callable: Callable, scope: Scope): Callable {
+  const mine = new Map(
+    [...scope].filter(
+      ([key]) =>
+        !callable.parameters.some((parameter) =>
+          new RegExp(`(?<![\\w$.])${key.replace(DOLLARS, '\\$')}(?![\\w$])`).test(parameter.name),
+        ) && !(callable.kind === 'method' && callable.locals[key]),
+    ),
+  );
+
+  for (const call of callable.calls) {
+    if (call.receiver === undefined) {
+      const named = mine.get(call.name);
+
+      if (named && typeof named !== 'string') {
+        const index = named.call.lastIndexOf('.');
+
+        call.receiver = named.call.slice(0, index);
+        call.name = named.call.slice(index + 1);
+      }
+    } else call.receiver = rewrite(call.receiver, mine);
+    for (const argument of call.argumentList) argument.text = rewrite(argument.text, mine);
   }
-  for (const l of fn.loops) l.over = rewrite(l.over, mine);
-  for (const l of Object.values(fn.locals)) l.text = rewrite(l.text, mine);
-  fn.body = rewrite(fn.body, mine);
-  return fn;
+
+  for (const loop of callable.loops) loop.over = rewrite(loop.over, mine);
+  for (const local of Object.values(callable.locals)) local.text = rewrite(local.text, mine);
+  callable.body = rewrite(callable.body, mine);
+
+  return callable;
 }
 
 /** Hooks dont le résultat est l'adresse courante. */
@@ -58,227 +203,947 @@ const QUIET = /^use(Ref|Id|Navigate|Router|QueryClient|Context|DebugValue|Impera
 const EFFECT = /^use(Effect|LayoutEffect|InsertionEffect|Mount)$/;
 
 /** Un composant, lu comme une classe : ses hooks sont des champs, ses fonctions des méthodes. */
-export function component(name: string, v: N | null, file: string, at: N, tools: Tools): TypeDecl | undefined {
-  if (!/^[A-Z]/.test(name) && name !== 'default') return undefined;
-  const f = core(v); if (!f || !draws(f)) return undefined;
-  const t = emptyType(name, 'class', 'typescript', file, at);
-  t.annotations = [annotation('Component', '')];
-  const names: Scope = new Map(); const body = fld(f, 'body');
-  const add = (n: string, type: string, node: N, init?: N | string | null, note?: string) => { if (!t.fields.some((x) => x.name === n)) t.fields.push(mkField(n, type, node, { visibility: note === 'Input' ? 'public' : 'private', ...(init ? { init: typeof init === 'string' ? init : compact(init, 6000) } : {}), ...(note ? { annotations: [annotation(note, '')] } : {}) })); };
-  const member = (n: string): Name => ({ read: `this.${n}`, call: `this.${n}` });
-  const patterns = (p: N | null): { key: string; local: string; node: N }[] => kids(p).flatMap((k) => {
-    if (k.type === 'shorthand_property_identifier_pattern') return [{ key: k.text, local: k.text, node: k }];
-    if (k.type === 'object_assignment_pattern') { const l = fld(k, 'left')!.text; return [{ key: l, local: l, node: k }]; }
-    if (k.type === 'pair_pattern') { const key = fld(k, 'key')!.text; const val = fld(k, 'value')!; if (val.type === 'object_pattern') return patterns(val).map((x) => ({ ...x, key: `${key}.${x.key}` })); return [{ key, local: (fld(val, 'left') ?? val).text, node: k }]; }
-    return [];
-  });
-  const prop = (key: string, local: string, node: N) => { add(key, '', node, undefined, 'Input'); names.set(local, { read: `this.${key}`, call: `this.${key}.emit` }); };
+export function component(
+  name: string,
+  node: SyntaxNode | null,
+  file: string,
+  at: SyntaxNode,
+  tools: Tools,
+): TypeDeclaration | undefined {
+  return new ComponentReader(tools).run(name, node, file, at);
+}
 
-  // ---- Ce que donne le parent
-  const first = kids(fld(f, 'parameters') ?? fld(f, 'parameter'))[0]; const pat = first && (fld(first, 'pattern') ?? first);
-  let whole = '';
-  if (pat?.type === 'object_pattern') for (const p of patterns(pat)) prop(p.key, p.local, p.node);
-  else if (pat?.type === 'identifier') { whole = pat.text; for (const m of new Set([...(body?.text ?? '').matchAll(new RegExp(`(?<![\\w$.])${whole}\\.([\\w$]+)`, 'g'))].map((x) => x[1]))) add(m, '', first, undefined, 'Input'); names.set(whole, { read: 'this', call: 'this' }); }
+/** `useCart((s) => s.items)` : une seule donnée du magasin, ici `.items`. */
+function selectedPath(value: SyntaxNode, hook: string): string {
+  const pick = bare(argumentListOf(value)[0]);
 
+  const from =
+    isFunction(pick) && hook !== 'useMemo'
+      ? children(field(pick!, 'parameters') ?? field(pick!, 'parameter'))[0]
+      : undefined;
+
+  const selected = from ? bare(field(pick!, 'body')) : null;
+  const root = from && (field(from, 'pattern') ?? from).text;
+
+  return (
+    (selected?.type === 'member_expression' &&
+      root &&
+      new RegExp(`^${root}((?:\\??\\.[\\w$]+)+)$`)
+        .exec(compact(selected))?.[1]
+        .replace(QUESTION_MARKS, '')) ||
+    ''
+  );
+}
+
+class ComponentReader {
+  private readonly tools: Tools;
+  // ---- Ses méthodes, et ce qui reste : le corps, lu comme sa création
+  private all!: Callable;
+  private declaration!: SyntaxNode;
+  private type!: TypeDeclaration;
+  private readonly names: Scope = new Map();
+  private body!: SyntaxNode | null;
+  private whole = '';
   // ---- Ce qu'il déclare
-  const inner: { name: string; at: N; f: N; hidden?: boolean }[] = []; const effects: N[] = [];
-  const stmts = body?.type === 'statement_block' ? kids(body) : [];
-  for (const s of stmts) {
-    if (s.type === 'function_declaration') { const n = fld(s, 'name')!.text; names.set(n, member(n)); inner.push({ name: n, at: s, f: s }); continue; }
-    if (s.type === 'expression_statement') { const c = bare(kids(s)[0]); if (EFFECT.test(HOOK.exec(callee(c))?.[1] ?? '') && isFn(bare(argsOf(c)[0]))) effects.push(bare(argsOf(c)[0])!); continue; }
-    for (const d of kids(s).filter((k) => k.type === 'variable_declarator')) {
-      const to = fld(d, 'name')!; const val = bare(fld(d, 'value')); if (!val) continue;
-      const hook = HOOK.exec(callee(val))?.[1]; const a = argsOf(val);
-      if (isFn(val) || (hook && /^use(Callback|Event|EffectEvent|DebouncedCallback)$/.test(hook) && isFn(bare(a[0])))) { names.set(to.text, member(to.text)); inner.push({ name: to.text, at: d, f: isFn(val) ? val : bare(a[0])! }); continue; }
-      if (hook) {
-        const fresh = (n: string) => { let k = n; for (let i = 2; t.fields.some((x) => x.name === k); i++) k = `${n}${i}`; return k; };
-        const type = ADDRESS.test(hook) ? 'ActivatedRoute' : hook;
-        // `useCart((s) => s.items)` : une seule donnée du magasin.
-        const pick = bare(a[0]); const from = isFn(pick) && hook !== 'useMemo' ? kids(fld(pick!, 'parameters') ?? fld(pick!, 'parameter'))[0] : undefined; const sel = from ? bare(fld(pick!, 'body')) : null;
-        const root = from && (fld(from, 'pattern') ?? from).text; const path = (sel?.type === 'member_expression' && root && new RegExp(`^${root}((?:\\??\\.[\\w$]+)+)$`).exec(compact(sel))?.[1].replace(/\?/g, '')) || '';
-        if (path && to.type === 'identifier') { add(hook, type, d, val); names.set(to.text, { read: `this.${hook}${path}`, call: `this.${hook}${path}` }); continue; }
-        if (to.type === 'array_pattern') { const [x, set] = kids(to); const id = x?.type === 'identifier' ? x.text : hook; add(id, type, d, val); names.set(id, member(id)); if (set?.type === 'identifier') names.set(set.text, { read: `this.${id}.set`, call: `this.${id}.set` }); continue; }
-        if (to.type === 'object_pattern') {
-          const ps = patterns(to); const data = ps.find((p) => p.key === 'data'); const id = fresh(data && data.local !== 'data' ? data.local : hook); add(id, type, d, val);
-          for (const p of ps) names.set(p.local, { read: `this.${id}.${p.key}`, call: `this.${id}.${p.key}` });
-          continue;
-        }
-        add(to.text, type, d, val); names.set(to.text, member(to.text)); continue;
+  private readonly inner: { name: string; at: SyntaxNode; declaration: SyntaxNode; hidden?: boolean }[] = [];
+  private readonly effects: SyntaxNode[] = [];
+  private statements!: SyntaxNode[];
+
+  constructor(tools: Tools) {
+    this.tools = tools;
+  }
+
+  run(name: string, node: SyntaxNode | null, file: string, at: SyntaxNode): TypeDeclaration | undefined {
+    if (!UPPERCASE_START.test(name) && name !== 'default') return undefined;
+
+    const otherNode = core(node);
+
+    if (!otherNode || !draws(otherNode)) return undefined;
+    this.declaration = otherNode;
+
+    this.type = emptyType(name, 'class', 'typescript', file, at);
+
+    this.type.annotations = [annotation('Component', '')];
+
+    this.body = field(this.declaration, 'body');
+
+    // ---- Ce que donne le parent
+    const first = children(field(this.declaration, 'parameters') ?? field(this.declaration, 'parameter'))[0];
+
+    const pattern = first && (field(first, 'pattern') ?? first);
+
+    if (pattern?.type === 'object_pattern')
+      for (const otherPattern of this.patterns(pattern))
+        this.addProperty(otherPattern.key, otherPattern.local, otherPattern.node);
+    else if (pattern?.type === 'identifier') {
+      this.whole = pattern.text;
+      for (const member of new Set(
+        [...(this.body?.text ?? '').matchAll(new RegExp(`(?<![\\w$.])${this.whole}\\.([\\w$]+)`, 'g'))].map(
+          (match) => match[1],
+        ),
+      ))
+        this.add(member, '', first, undefined, 'Input');
+      this.names.set(this.whole, { read: 'this', call: 'this' });
+    }
+
+    this.statements = this.body?.type === 'statement_block' ? children(this.body) : [];
+
+    this.readStatements();
+    this.readBody();
+    this.readMutations();
+    if (this.all.calls.length || this.all.references.length) this.type.methods.push(this.all);
+
+    this.type.markup = markup(this.declaration, this.names, this.all, this.tools);
+
+    return this.type;
+  }
+
+  private readStatements(): void {
+    for (const node of this.statements) {
+      if (node.type === 'function_declaration') {
+        const name = field(node, 'name')!.text;
+
+        this.names.set(name, this.member(name));
+        this.inner.push({ name, at: node, declaration: node });
+        continue;
       }
-      if (to.type === 'identifier') { add(to.text, '', d, val); names.set(to.text, member(to.text)); }
-      else if (to.type === 'object_pattern') for (const p of patterns(to)) { if (val.text === whole && whole) prop(p.key.split('.')[0], p.local, p.node); else { add(p.local, '', d, `(${compact(val, 2000)}).${p.key}`); names.set(p.local, member(p.local)); } }
-      else if (to.type === 'array_pattern') for (const k of kids(to)) if (k.type === 'identifier') { add(k.text, '', d, val); names.set(k.text, member(k.text)); }
+
+      if (node.type === 'expression_statement') {
+        const otherNode = bare(children(node)[0]);
+
+        if (
+          EFFECT.test(HOOK.exec(callee(otherNode))?.[1] ?? '') &&
+          isFunction(bare(argumentListOf(otherNode)[0]))
+        )
+          this.effects.push(bare(argumentListOf(otherNode)[0])!);
+        continue;
+      }
+
+      for (const otherNode of children(node).filter((node) => node.type === 'variable_declarator')) {
+        this.readDeclaration(otherNode);
+      }
     }
   }
 
-  // ---- Ses méthodes, et ce qui reste : le corps, lu comme sa création
-  const all = tools.fill(emptyFn('<init>', 'constructor', body ?? f), f); all.params = []; all.visibility = 'private';
-  const inside = (c: { start: number; end: number }, n: N) => c.start >= n.startIndex && c.end <= n.endIndex;
-  const ranges = inner.map((m) => m.f);
-  for (const m of inner) t.methods.push(adopt(tools.fill(emptyFn(m.name, 'method', m.at), m.f), names));
-  for (const e of effects) { const m = adopt(tools.fill(emptyFn('useEffect', 'method', e), e), names); m.visibility = 'private'; t.methods.push(m); ranges.push(e); }
-  all.calls = all.calls.filter((c) => !ranges.some((r) => inside(c, r)));
-  adopt(all, names); all.body = '';
-  for (const x of t.fields) if (x.init) x.init = rewrite(x.init, names);
+  /** Ce que rend un crochet : `const x = useX()`, `const [x, setX] = …`, `const { x } = …`. */
+  private readHook(node: SyntaxNode, to: SyntaxNode, value: SyntaxNode, hook: string): void {
+    const type = ADDRESS.test(hook) ? 'ActivatedRoute' : hook;
+    const path = selectedPath(value, hook);
 
-  // `const del = useDeleteLoan({ onSuccess })` puis `del.mutate(id)` : l'envoi, et ce qui le suit, forment une méthode.
-  for (const x of t.fields) {
-    if (!HOOK.test(x.type) || x.type === 'useMemo') continue;
-    const sends = (c: Call) => c.recv === `this.${x.name}` && /^(mutate|mutateAsync)$/.test(c.name);
-    const span = x.span!; const mine = all.calls.filter((c) => c.start >= span[0] && c.end <= span[1]);
-    const used = /Mutation$/.test(x.type) || [...t.methods.flatMap((m) => m.calls), ...all.calls].some(sends) || new RegExp(`(?<![\\w$.])${[...names].find(([, n]) => typeof n !== 'string' && n.read === `this.${x.name}`)?.[0] ?? '\\0'}\\.mutate`).test(body?.text ?? '');
-    if (!used) continue;
-    x.annotations.push(annotation('envoi', ''));
-    const m: Fn = { ...emptyFn(`${x.name}.mutate`, 'method', f), visibility: 'private', line: x.line, endLine: x.endLine ?? x.line, span, calls: mine, body: x.init ?? '', params: [] };
-    // Ce qu'elle fait en réussissant n'est pas ce qu'elle montre.
-    x.init = `${x.type}()`;
-    t.methods.push(m); all.calls = all.calls.filter((c) => !mine.includes(c));
+    if (path && to.type === 'identifier') {
+      this.add(hook, type, node, value);
+      this.names.set(to.text, { read: `this.${hook}${path}`, call: `this.${hook}${path}` });
+
+      return;
+    }
+
+    if (to.type === 'array_pattern') {
+      const [otherNode, set] = children(to);
+      const id = otherNode?.type === 'identifier' ? otherNode.text : hook;
+
+      this.add(id, type, node, value);
+      this.names.set(id, this.member(id));
+      if (set?.type === 'identifier')
+        this.names.set(set.text, { read: `this.${id}.set`, call: `this.${id}.set` });
+
+      return;
+    }
+
+    if (to.type === 'object_pattern') {
+      const bindings = this.patterns(to);
+      const data = bindings.find((point) => point.key === 'data');
+      const id = this.fresh(data && data.local !== 'data' ? data.local : hook);
+
+      this.add(id, type, node, value);
+      for (const point of bindings)
+        this.names.set(point.local, { read: `this.${id}.${point.key}`, call: `this.${id}.${point.key}` });
+
+      return;
+    }
+
+    this.add(to.text, type, node, value);
+    this.names.set(to.text, this.member(to.text));
   }
-  if (all.calls.length || all.refs.length) t.methods.push(all);
 
-  t.ui = markup(f, names, all, tools);
-  return t;
+  private fresh(name: string): string {
+    let key = name;
+
+    for (let index = 2; this.type.fields.some((field) => field.name === key); index++)
+      key = `${name}${index}`;
+
+    return key;
+  }
+
+  private readDeclaration(node: SyntaxNode): void {
+    const to = field(node, 'name')!;
+    const value = bare(field(node, 'value'));
+
+    if (!value) return;
+    const hook = HOOK.exec(callee(value))?.[1];
+    const nodes = argumentListOf(value);
+
+    if (isFunction(value) || (hook && CALLBACK_HOOK.test(hook) && isFunction(bare(nodes[0])))) {
+      this.names.set(to.text, this.member(to.text));
+      this.inner.push({ name: to.text, at: node, declaration: isFunction(value) ? value : bare(nodes[0])! });
+
+      return;
+    }
+
+    if (hook) {
+      this.readHook(node, to, value, hook);
+
+      return;
+    }
+
+    if (to.type === 'identifier') {
+      this.add(to.text, '', node, value);
+      this.names.set(to.text, this.member(to.text));
+    } else if (to.type === 'object_pattern')
+      for (const pattern of this.patterns(to)) {
+        if (value.text === this.whole && this.whole)
+          this.addProperty(pattern.key.split('.')[0], pattern.local, pattern.node);
+        else {
+          this.add(pattern.local, '', node, `(${compact(value, MAX_EXPRESSION)}).${pattern.key}`);
+          this.names.set(pattern.local, this.member(pattern.local));
+        }
+      }
+    else if (to.type === 'array_pattern')
+      for (const otherNode of children(to))
+        if (otherNode.type === 'identifier') {
+          this.add(otherNode.text, '', node, value);
+          this.names.set(otherNode.text, this.member(otherNode.text));
+        }
+  }
+
+  private readBody(): void {
+    this.all = this.tools.fill(
+      emptyCallable('<init>', 'constructor', this.body ?? this.declaration),
+      this.declaration,
+    );
+
+    this.all.parameters = [];
+
+    this.all.visibility = 'private';
+
+    const ranges = this.inner.map((inner) => inner.declaration);
+
+    for (const inner of this.inner)
+      this.type.methods.push(
+        adopt(this.tools.fill(emptyCallable(inner.name, 'method', inner.at), inner.declaration), this.names),
+      );
+
+    for (const node of this.effects) {
+      const callable = adopt(this.tools.fill(emptyCallable('useEffect', 'method', node), node), this.names);
+
+      callable.visibility = 'private';
+      this.type.methods.push(callable);
+      ranges.push(node);
+    }
+
+    this.all.calls = this.all.calls.filter((call) => !ranges.some((node) => this.inside(call, node)));
+
+    adopt(this.all, this.names);
+
+    this.all.body = '';
+
+    for (const field of this.type.fields)
+      if (field.initializer) field.initializer = rewrite(field.initializer, this.names);
+  }
+
+  private readMutations(): void {
+    // `const del = useDeleteLoan({ onSuccess })` puis `del.mutate(id)` : l'envoi, et ce qui le suit, forment une méthode.
+    for (const field of this.type.fields) {
+      if (!HOOK.test(field.type) || field.type === 'useMemo') continue;
+      const sends = (call: Call) => call.receiver === `this.${field.name}` && MUTATE_CALL.test(call.name);
+      const span = field.span!;
+      const mine = this.all.calls.filter((call) => call.start >= span[0] && call.end <= span[1]);
+
+      const used =
+        MUTATION_TYPE.test(field.type) ||
+        [...this.type.methods.flatMap((callable) => callable.calls), ...this.all.calls].some(sends) ||
+        new RegExp(
+          `(?<![\\w$.])${[...this.names].find(([, named]) => typeof named !== 'string' && named.read === `this.${field.name}`)?.[0] ?? '\\0'}\\.mutate`,
+        ).test(this.body?.text ?? '');
+
+      if (!used) continue;
+      field.annotations.push(annotation('envoi', ''));
+
+      const callable: Callable = {
+        ...emptyCallable(`${field.name}.mutate`, 'method', this.declaration),
+        visibility: 'private',
+        line: field.line,
+        endLine: field.endLine ?? field.line,
+        span,
+        calls: mine,
+        body: field.initializer ?? '',
+        parameters: [],
+      };
+
+      // Ce qu'elle fait en réussissant n'est pas ce qu'elle montre.
+      field.initializer = `${field.type}()`;
+      this.type.methods.push(callable);
+      this.all.calls = this.all.calls.filter((call) => !mine.includes(call));
+    }
+  }
+
+  private add(
+    name: string,
+    type: string,
+    node: SyntaxNode,
+    initial?: SyntaxNode | string | null,
+    note?: string,
+  ): void {
+    if (!this.type.fields.some((field) => field.name === name))
+      this.type.fields.push(
+        makeField(name, type, node, {
+          visibility: note === 'Input' ? 'public' : 'private',
+          ...(initial
+            ? { initializer: typeof initial === 'string' ? initial : compact(initial, MAX_INITIALIZER_TEXT) }
+            : {}),
+          ...(note ? { annotations: [annotation(note, '')] } : {}),
+        }),
+      );
+  }
+
+  private member(name: string): Name {
+    return { read: `this.${name}`, call: `this.${name}` };
+  }
+
+  private patterns(node: SyntaxNode | null): { key: string; local: string; node: SyntaxNode }[] {
+    return children(node).flatMap((node) => {
+      if (node.type === 'shorthand_property_identifier_pattern')
+        return [{ key: node.text, local: node.text, node }];
+
+      if (node.type === 'object_assignment_pattern') {
+        const target = field(node, 'left')!.text;
+
+        return [{ key: target, local: target, node }];
+      }
+
+      if (node.type === 'pair_pattern') {
+        const key = field(node, 'key')!.text;
+        const value = field(node, 'value')!;
+
+        if (value.type === 'object_pattern')
+          return this.patterns(value).map((pattern) => ({ ...pattern, key: `${key}.${pattern.key}` }));
+
+        return [{ key, local: (field(value, 'left') ?? value).text, node }];
+      }
+
+      return [];
+    });
+  }
+
+  private addProperty(key: string, local: string, node: SyntaxNode): void {
+    this.add(key, '', node, undefined, 'Input');
+    this.names.set(local, { read: `this.${key}`, call: `this.${key}.emit` });
+  }
+
+  private inside(child: { start: number; end: number }, node: SyntaxNode): boolean {
+    return child.start >= node.startIndex && child.end <= node.endIndex;
+  }
 }
 
 /** Ce que le JSX d'un composant affiche, et ce qu'on peut y faire. */
-function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
-  const out: Markup = { acts: [], shows: [], children: [] };
-  const words = (s: string) => up(s.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[-_]/g, ' ').toLowerCase());
-  const tagOf = (n: N) => { const o = n.type === 'jsx_element' ? kids(n).find((k) => k.type === 'jsx_opening_element')! : n; return { name: fld(o, 'name')?.text ?? '', attrs: kids(o).filter((k) => k.type === 'jsx_attribute') }; };
-  const attrsOf = (n: N) => tagOf(n).attrs.map((a) => { const [k, v] = kids(a); return { name: k.text, node: v?.type === 'jsx_expression' ? kids(v)[0] ?? null : v ?? null }; });
-  const literal = (n: N | null): string => {
-    const x = bare(n); if (!x) return '';
-    if (x.type === 'string') return x.text.slice(1, -1);
-    if (x.type === 'template_string') return x.text.slice(1, -1).replace(/\$\{[^}]*\}/g, '…');
-    if (x.type === 'ternary_expression') return [literal(fld(x, 'consequence')), literal(fld(x, 'alternative'))].filter(Boolean).join(' / ');
-    if (x.type === 'binary_expression' && /&&|\|\||\?\?/.test(fld(x, 'operator')?.text ?? '')) return literal(fld(x, 'right'));
-    // `t('orders.save')` : la clé de traduction, à défaut du texte.
-    if (x.type === 'call_expression' && /^(t|i18n\.t|formatMessage)$/.test(callee(x))) return literal(argsOf(x)[0]).split(/[.:]/).at(-1)!.replace(/[-_]/g, ' ');
-    return isJsx(x) ? said(x) : '';
-  };
-  const inText = (n: N): string => kids(n).map((k): string => (k.type === 'jsx_text' ? k.text : k.type === 'jsx_expression' ? (kids(k)[0] ? literal(kids(k)[0]) || (/^(identifier|member_expression|call_expression)$/.test(kids(k)[0].type) ? '…' : '') : '') : isJsx(k) ? (/icon$/i.test(tagOf(k).name) ? '' : inText(k)) : '')).filter((s) => s.trim()).join(' ').replace(/\s+/g, ' ').replace(/…(\s*…)+/g, '…').trim();
-  const short = (s: string) => (s.length > 46 ? `${s.slice(0, 45).trimEnd()}…` : s);
-  const attr = (n: N, ...ks: string[]) => { const as = attrsOf(n); for (const k of ks) { const s = literal(as.find((a) => a.name === k)?.node ?? null); if (s) return s; } return ''; };
-  const said = (n: N): string => { const own = inText(n); return short(attr(n, 'aria-label') || (/[\p{L}\d]/u.test(own) && own.length < 70 ? own : '') || attr(n, 'label', 'title', 'placeholder', 'alt', 'text', 'name')); };
-  /** `<button>{confirmText ?? 'Continuer'}</button>` : le texte vient du parent. */
-  const valueOf = (n: N): string | undefined => { for (const k of kids(n)) if (k.type === 'jsx_expression') { const m = /^\{\s*([\w$.]+)\s*(\?\?.*|\|\|.*)?\}$/.exec(compact(k))?.[1]; const r = m && /^this\.([\w$]+)$/.exec(rewrite(m, names))?.[1]; if (r) return r; } return undefined; };
-  const submit = (n: N): string => { const st = [n]; while (st.length) { const x = st.shift()!; if (isJsx(x) && (attr(x, 'type') === 'submit' || (tagOf(x).name === 'button' && !attr(x, 'type'))) && said(x)) return said(x); st.push(...kids(x)); } return ''; };
-  /** Le bouton d'envoi est parfois à côté du formulaire, pas dedans. */
-  const anySubmit = (): string => { for (const x of f.descendantsOfType(['jsx_element', 'jsx_self_closing_element'])) if (x && attr(x, 'type') === 'submit' && said(x)) return said(x); return ''; };
-  const handlerOf = (n: N, sc: Scope): Pick<MarkupAct, 'code' | 'does'> | undefined => {
-    const x = bare(n); if (!x) return undefined;
-    const bind = (e: string) => rewrite(e, sc);
-    if (/^(identifier|member_expression)$/.test(x.type)) return { code: `${bind(`${compact(x)}(`)})` };
-    if (!isFn(x)) return x.type === 'call_expression' ? { code: bind(compact(x)) } : undefined;
-    const own: Scope = new Map(sc); for (const p of kids(fld(x, 'parameters') ?? fld(x, 'parameter'))) for (const i of identsIn(p)) own.delete(i);
-    const b = fld(x, 'body')!; const code = rewrite(compact(b, 4000), own).replace(/^\{\s*([\s\S]*?);?\s*\}$/, '$1');
-    const calls = all.calls.filter((c) => c.start >= b.startIndex && c.end <= b.endIndex);
-    return { code, does: { ...emptyFn('', 'method', x), body: code, calls } };
+function markup(node: SyntaxNode, scope: Scope, all: Callable, tools: Tools): Markup {
+  return new MarkupReader(node, scope, all, tools).run();
+}
+
+interface ReadAttributeInput {
+  attribute: { name: string; node: SyntaxNode };
+  to: { name: string; node: SyntaxNode } | undefined;
+  scope: Scope;
+  node: SyntaxNode;
+  label: string;
+  child: string | undefined;
+  given: { [k: string]: string };
+  code: (node: SyntaxNode, scope?: Scope) => string;
+}
+
+class MarkupReader {
+  private readonly names: Scope;
+  private readonly declaration: SyntaxNode;
+  private readonly all: Callable;
+  private readonly tools: Tools;
+  private readonly out: Markup = { actions: [], shows: [], children: [] };
+  private readonly seen = new Map<number, boolean>();
+
+  constructor(node: SyntaxNode, scope: Scope, all: Callable, tools: Tools) {
+    this.names = scope;
+    this.declaration = node;
+    this.all = all;
+    this.tools = tools;
+  }
+
+  run(): Markup {
+    this.walk(field(this.declaration, 'body')!, this.names);
+
+    return this.out;
+  }
+
+  private readonly holdsJsx = (node: SyntaxNode): boolean => {
+    const flag = this.seen.get(node.id);
+
+    if (flag !== undefined) return flag;
+    const otherFlag = isJsx(node) || children(node).some(this.holdsJsx);
+
+    this.seen.set(node.id, otherFlag);
+
+    return otherFlag;
   };
 
-  const walk = (n: N, sc: Scope, near?: string): void => {
-    if (/_annotation$|^type_|^comment$/.test(n.type)) return;
-    const code = (e: N, s = sc) => rewrite(compact(e, 2000), s);
-    if (isJsx(n)) {
-      const { name } = tagOf(n); const as = attrsOf(n); const child = /^[A-Z]/.test(name) ? name : undefined;
-      if (child && !out.children.includes(child)) out.children.push(child);
-      const label = said(n); const given = Object.fromEntries(as.flatMap((a) => { const s = literal(a.node); return s ? [[a.name, s]] : []; }));
-      const to = /^(Nav)?Link$|Link$/.test(name) ? as.find((a) => a.name === 'to' || a.name === 'href') : name === 'a' ? as.find((a) => a.name === 'href' && /^["'{]?[\s"'`]*\//.test(a.node?.text ?? '')) : undefined;
-      if (to?.node) { const a = tools.arg(to.node); out.acts.push({ label: label || near || '', event: 'lien', code: '', line: line(n), to: address(a), ...(a.str ? {} : { code: code(to.node) }) }); }
-      for (const a of as) {
-        if (!a.node || a === to) continue;
-        const v = bare(a.node)!;
-        if (/^on[A-Z]|^handle[A-Z]|^(form)?[aA]ction$/.test(a.name) && !/Mouse|Pointer|Hover|Prefetch|KeyDown|KeyUp|Focus|Blur/.test(a.name) && v.type !== 'string') {
-          const h = handlerOf(a.node, sc); if (!h || /^\s*(e|event|ev)\.(stop|prevent)\w+\(\)\s*$/.test(h.code)) continue;
-          const event = /submit|action/i.test(a.name) ? 'submit' : a.name.replace(/^on([A-Z])/, (_, c: string) => c.toLowerCase());
-          const called = /this\.([\w$]+)(?:\.(?:mutate|emit|set))?\(/.exec(h.code)?.[1];
-          out.acts.push({ label: (event === 'submit' ? submit(n) || anySubmit() : '') || label || (child ? '' : words(called ?? a.name.replace(/^(on|handle)(?=[A-Z])/, ''))), event, prop: a.name, line: line(n), ...h, ...(valueOf(n) ? { value: valueOf(n) } : {}), ...(child ? { child, given } : {}) });
-          if (h.does || v.type !== 'identifier') continue;
-        } else if (v.type !== 'string' && !/^(className|style|key|ref|schema|id|size|variant|asChild)$/.test(a.name) && !isFn(v)) { if (!holdsJsx(v)) out.shows.push({ code: code(v), line: line(v) }); }
-        if (!/^on[A-Z]/.test(a.name)) walk(v, sc, label);
+  private words(text: string): string {
+    return up(text.replace(CAMEL_CASE_BOUNDARY, '$1 $2').replace(DASHES, ' ').toLowerCase());
+  }
+
+  private tagOf(node: SyntaxNode): { name: string; attributes: SyntaxNode[] } {
+    const foundNode =
+      node.type === 'jsx_element'
+        ? children(node).find((node) => node.type === 'jsx_opening_element')!
+        : node;
+
+    return {
+      name: field(foundNode, 'name')?.text ?? '',
+      attributes: children(foundNode).filter((node) => node.type === 'jsx_attribute'),
+    };
+  }
+
+  private attributesOf(node: SyntaxNode): { name: string; node: SyntaxNode }[] {
+    return this.tagOf(node).attributes.map((node) => {
+      const [otherNode, innerNode] = children(node);
+
+      return {
+        name: otherNode.text,
+        node: innerNode?.type === 'jsx_expression' ? (children(innerNode)[0] ?? null) : (innerNode ?? null),
+      };
+    });
+  }
+
+  private literal(node: SyntaxNode | null): string {
+    const bareNode = bare(node);
+
+    if (!bareNode) return '';
+    if (bareNode.type === 'string') return bareNode.text.slice(1, -1);
+    if (bareNode.type === 'template_string') return bareNode.text.slice(1, -1).replace(TEMPLATE_HOLE, '…');
+    if (bareNode.type === 'ternary_expression')
+      return [this.literal(field(bareNode, 'consequence')), this.literal(field(bareNode, 'alternative'))]
+        .filter(Boolean)
+        .join(' / ');
+    if (
+      bareNode.type === 'binary_expression' &&
+      LOGICAL_OPERATOR.test(field(bareNode, 'operator')?.text ?? '')
+    )
+      return this.literal(field(bareNode, 'right'));
+    // `t('orders.save')` : la clé de traduction, à défaut du texte.
+    if (bareNode.type === 'call_expression' && TRANSLATION_CALL.test(callee(bareNode)))
+      return this.literal(argumentListOf(bareNode)[0]).split(KEY_SEPARATOR).at(-1)!.replace(DASHES, ' ');
+
+    return isJsx(bareNode) ? this.said(bareNode) : '';
+  }
+
+  private inText(node: SyntaxNode): string {
+    return children(node)
+      .map((node): string =>
+        node.type === 'jsx_text'
+          ? node.text
+          : node.type === 'jsx_expression'
+            ? children(node)[0]
+              ? this.literal(children(node)[0]) ||
+                (READABLE_VALUE_NODE.test(children(node)[0].type) ? '…' : '')
+              : ''
+            : isJsx(node)
+              ? ICON_NAME.test(this.tagOf(node).name)
+                ? ''
+                : this.inText(node)
+              : '',
+      )
+      .filter((text) => text.trim())
+      .join(' ')
+      .replace(BLANKS, ' ')
+      .replace(REPEATED_ELLIPSIS, '…')
+      .trim();
+  }
+
+  private short(text: string): string {
+    return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1).trimEnd()}…` : text;
+  }
+
+  private attributeOf(node: SyntaxNode, ...keys: string[]): string {
+    const attributes = this.attributesOf(node);
+
+    for (const key of keys) {
+      const text = this.literal(attributes.find((attribute) => attribute.name === key)?.node ?? null);
+
+      if (text) return text;
+    }
+
+    return '';
+  }
+
+  private said(node: SyntaxNode): string {
+    const own = this.inText(node);
+
+    return this.short(
+      this.attributeOf(node, 'aria-label') ||
+        (LETTER_OR_DIGIT.test(own) && own.length < MAX_LABEL ? own : '') ||
+        this.attributeOf(node, 'label', 'title', 'placeholder', 'alt', 'text', 'name'),
+    );
+  }
+
+  /** `<button>{confirmText ?? 'Continuer'}</button>` : le texte vient du parent. */
+  private valueOf(node: SyntaxNode): string | undefined {
+    for (const otherNode of children(node))
+      if (otherNode.type === 'jsx_expression') {
+        const member = BRACED_REFERENCE.exec(compact(otherNode))?.[1];
+        const otherMember = member && THIS_MEMBER.exec(rewrite(member, this.names))?.[1];
+
+        if (otherMember) return otherMember;
       }
-      for (const k of kids(n)) if (!/^jsx_(opening|closing)_element$/.test(k.type)) walk(k, sc, label);
+
+    return undefined;
+  }
+
+  private submit(node: SyntaxNode): string {
+    const nodes = [node];
+
+    while (nodes.length) {
+      const node = nodes.shift()!;
+
+      if (
+        isJsx(node) &&
+        (this.attributeOf(node, 'type') === 'submit' ||
+          (this.tagOf(node).name === 'button' && !this.attributeOf(node, 'type'))) &&
+        this.said(node)
+      )
+        return this.said(node);
+      nodes.push(...children(node));
+    }
+
+    return '';
+  }
+
+  /** Le bouton d'envoi est parfois à côté du formulaire, pas dedans. */
+  private anySubmit(): string {
+    for (const node of this.declaration.descendantsOfType(['jsx_element', 'jsx_self_closing_element']))
+      if (node && this.attributeOf(node, 'type') === 'submit' && this.said(node)) return this.said(node);
+
+    return '';
+  }
+
+  private handlerOf(node: SyntaxNode, scope: Scope): Pick<MarkupAction, 'code' | 'does'> | undefined {
+    const bareNode = bare(node);
+
+    if (!bareNode) return undefined;
+    const bind = (eventName: string) => rewrite(eventName, scope);
+
+    if (REFERENCE_NODE.test(bareNode.type)) return { code: `${bind(`${compact(bareNode)}(`)})` };
+    if (!isFunction(bareNode))
+      return bareNode.type === 'call_expression' ? { code: bind(compact(bareNode)) } : undefined;
+    const own: Scope = new Map(scope);
+
+    for (const node of children(field(bareNode, 'parameters') ?? field(bareNode, 'parameter')))
+      for (const name of identifiersIn(node)) own.delete(name);
+    const bodyNode = field(bareNode, 'body')!;
+    const code = rewrite(compact(bodyNode, MAX_BODY), own).replace(BRACED_BODY, '$1');
+
+    const calls = this.all.calls.filter(
+      (call) => call.start >= bodyNode.startIndex && call.end <= bodyNode.endIndex,
+    );
+
+    return { code, does: { ...emptyCallable('', 'method', bareNode), body: code, calls } };
+  }
+
+  private walk(node: SyntaxNode, scope: Scope, near?: string): void {
+    if (TYPE_LIKE_NODE.test(node.type)) return;
+    const code = (node: SyntaxNode, otherScope = scope) => rewrite(compact(node, MAX_EXPRESSION), otherScope);
+
+    if (isJsx(node)) {
+      this.readElement(node, near, code, scope);
+
       return;
     }
-    if (n.type === 'jsx_expression') { const e = kids(n)[0]; if (!e) return; if (!holdsJsx(e)) { if (!isFn(bare(e))) out.shows.push({ code: code(e), line: line(e) }); return; } walk(e, sc, near); return; }
-    if (n.type === 'call_expression') {
-      // `items.map((item) => <li>{item.name}</li>)` : `item` se lit comme `items`.
-      const c = fld(n, 'function'); const fnArg = argsOf(n).map(bare).find(isFn);
-      if (c?.type === 'member_expression' && fnArg && holdsJsx(fnArg)) {
-        const over = code(fld(c, 'object')!); const own: Scope = new Map(sc);
-        const p = kids(fld(fnArg, 'parameters') ?? fld(fnArg, 'parameter')); const one = p[0] && (fld(p[0], 'pattern') ?? p[0]);
-        if (one?.type === 'object_pattern') for (const k of kids(one)) own.set(k.text.split(/[:=\s]/)[0], `(${over}).${k.text.split(/[:=\s]/)[0]}`); else if (one) own.set(one.text, `(${over})`);
-        for (const q of p.slice(1)) for (const i of identsIn(q)) own.delete(i);
-        out.shows.push({ code: over, line: line(n) }); walk(fld(fnArg, 'body')!, own, near); return;
+
+    if (node.type === 'jsx_expression') {
+      const otherNode = children(node)[0];
+
+      if (!otherNode) return;
+
+      if (!this.holdsJsx(otherNode)) {
+        if (!isFunction(bare(otherNode)))
+          this.out.shows.push({ code: code(otherNode), line: line(otherNode) });
+
+        return;
       }
+
+      this.walk(otherNode, scope, near);
+
+      return;
     }
-    if ((n.type === 'ternary_expression' || n.type === 'if_statement') && holdsJsx(n)) out.shows.push({ code: code(fld(n, 'condition')!), line: line(n) });
-    if (n.type === 'binary_expression' && holdsJsx(n)) { out.shows.push({ code: code(fld(n, 'left')!), line: line(n) }); walk(fld(n, 'right')!, sc, near); return; }
-    if (isFn(n) && n.id !== f.id) { const own: Scope = new Map(sc); for (const p of kids(fld(n, 'parameters') ?? fld(n, 'parameter'))) for (const i of identsIn(p)) own.delete(i); walk(fld(n, 'body')!, own, near); return; }
-    for (const k of kids(n)) if (holdsJsx(k)) walk(k, sc, near);
-  };
-  const seen = new Map<number, boolean>();
-  const holdsJsx = (n: N): boolean => { const o = seen.get(n.id); if (o !== undefined) return o; const r = isJsx(n) || kids(n).some(holdsJsx); seen.set(n.id, r); return r; };
-  walk(fld(f, 'body')!, names);
-  return out;
+
+    if (node.type === 'call_expression' && this.readList(node, scope, near, code)) return;
+
+    if ((node.type === 'ternary_expression' || node.type === 'if_statement') && this.holdsJsx(node))
+      this.out.shows.push({ code: code(field(node, 'condition')!), line: line(node) });
+
+    if (node.type === 'binary_expression' && this.holdsJsx(node)) {
+      this.out.shows.push({ code: code(field(node, 'left')!), line: line(node) });
+      this.walk(field(node, 'right')!, scope, near);
+
+      return;
+    }
+
+    if (isFunction(node) && node.id !== this.declaration.id) {
+      const own: Scope = new Map(scope);
+
+      for (const otherNode of children(field(node, 'parameters') ?? field(node, 'parameter')))
+        for (const name of identifiersIn(otherNode)) own.delete(name);
+      this.walk(field(node, 'body')!, own, near);
+
+      return;
+    }
+
+    for (const otherNode of children(node)) if (this.holdsJsx(otherNode)) this.walk(otherNode, scope, near);
+  }
+
+  /** `items.map((item) => <li>{item.name}</li>)` : `item` se lit comme `items`. */
+  private readList(
+    node: SyntaxNode,
+    scope: Scope,
+    near: string | undefined,
+    code: (node: SyntaxNode) => string,
+  ): boolean {
+    const functionNode = field(node, 'function');
+    const functionArgument = argumentListOf(node).map(bare).find(isFunction);
+
+    if (functionNode?.type !== 'member_expression' || !functionArgument || !this.holdsJsx(functionArgument))
+      return false;
+    const over = code(field(functionNode, 'object')!);
+    const own: Scope = new Map(scope);
+    const nodes = children(field(functionArgument, 'parameters') ?? field(functionArgument, 'parameter'));
+    const one = nodes[0] && (field(nodes[0], 'pattern') ?? nodes[0]);
+
+    if (one?.type === 'object_pattern')
+      for (const node of children(one))
+        own.set(node.text.split(KEY_END)[0], `(${over}).${node.text.split(KEY_END)[0]}`);
+    else if (one) own.set(one.text, `(${over})`);
+    for (const node of nodes.slice(1)) for (const name of identifiersIn(node)) own.delete(name);
+    this.out.shows.push({ code: over, line: line(node) });
+    this.walk(field(functionArgument, 'body')!, own, near);
+
+    return true;
+  }
+
+  private readElement(
+    node: SyntaxNode,
+    near: string | undefined,
+    code: (node: SyntaxNode, scope?: Scope) => string,
+    scope: Scope,
+  ): void {
+    const { name } = this.tagOf(node);
+    const attributes = this.attributesOf(node);
+    const child = UPPERCASE_START.test(name) ? name : undefined;
+
+    if (child && !this.out.children.includes(child)) this.out.children.push(child);
+    const label = this.said(node);
+
+    const given = Object.fromEntries(
+      attributes.flatMap((attribute) => {
+        const text = this.literal(attribute.node);
+
+        return text ? [[attribute.name, text]] : [];
+      }),
+    );
+
+    const to = linkTarget(name, attributes);
+
+    if (to?.node) {
+      const argument = this.tools.readArgument(to.node);
+
+      this.out.actions.push({
+        label: label || near || '',
+        event: 'lien',
+        code: '',
+        line: line(node),
+        to: address(argument),
+        ...(argument.string ? {} : { code: code(to.node) }),
+      });
+    }
+
+    for (const attribute of attributes) {
+      this.readAttribute({ attribute, to, scope, node, label, child, given, code });
+    }
+
+    for (const otherNode of children(node))
+      if (!JSX_TAG.test(otherNode.type)) this.walk(otherNode, scope, label);
+  }
+
+  private readAttribute({ attribute, to, scope, node, label, child, given, code }: ReadAttributeInput): void {
+    if (!attribute.node || attribute === to) return;
+    const otherNode = bare(attribute.node)!;
+
+    if (
+      HANDLER_PROPERTY.test(attribute.name) &&
+      !PASSIVE_EVENT.test(attribute.name) &&
+      otherNode.type !== 'string'
+    ) {
+      const handler = this.handlerOf(attribute.node, scope);
+
+      if (!handler || EVENT_CONTROL_CALL.test(handler.code)) return;
+
+      const event = SUBMIT_OR_ACTION.test(attribute.name)
+        ? 'submit'
+        : attribute.name.replace(EVENT_PREFIX_LETTER, (_, character: string) => character.toLowerCase());
+
+      const called = CALLED_MEMBER.exec(handler.code)?.[1];
+
+      this.out.actions.push({
+        label:
+          (event === 'submit' ? this.submit(node) || this.anySubmit() : '') ||
+          label ||
+          (child ? '' : this.words(called ?? attribute.name.replace(HANDLER_PREFIX, ''))),
+        event,
+        property: attribute.name,
+        line: line(node),
+        ...handler,
+        ...(this.valueOf(node) ? { value: this.valueOf(node) } : {}),
+        ...(child ? { child, given } : {}),
+      });
+
+      if (handler.does || otherNode.type !== 'identifier') return;
+    } else if (
+      otherNode.type !== 'string' &&
+      !PRESENTATION_PROPERTY.test(attribute.name) &&
+      !isFunction(otherNode)
+    ) {
+      if (!this.holdsJsx(otherNode)) this.out.shows.push({ code: code(otherNode), line: line(otherNode) });
+    }
+
+    if (!EVENT_PROPERTY.test(attribute.name)) this.walk(otherNode, scope, label);
+  }
 }
 
 /** L'adresse d'un `to="/x"` ou d'un `to={{ pathname: '/x' }}`. */
-const address = (a: Arg): Str | undefined => a.props?.pathname?.str ?? a.props?.to?.str ?? a.str;
+const address = (argument: Argument): PartialText | undefined =>
+  argument.properties?.pathname?.string ?? argument.properties?.to?.string ?? argument.string;
+
+function linkTarget(name: string, attributes: { name: string; node: SyntaxNode }[]) {
+  return LINK_NAME.test(name)
+    ? attributes.find((attribute) => attribute.name === 'to' || attribute.name === 'href')
+    : name === 'a'
+      ? attributes.find(
+          (attribute) => attribute.name === 'href' && ABSOLUTE_PATH_VALUE.test(attribute.node?.text ?? ''),
+        )
+      : undefined;
+}
 
 /** Un magasin Zustand : `create<T>()(persist((set, get) => ({ … })))`. */
-export function zustand(name: string, v: N | null, file: string, at: N, tools: Tools): TypeDecl | undefined {
-  let x = bare(v); if (!/^(create|createStore|createWithEqualityFn)(\(\))?$/.test(callee(x).replace(/\s/g, ''))) return undefined;
-  for (let i = 0; i < 6 && x?.type === 'call_expression'; i++) x = bare(argsOf(x)[0]);
-  if (!isFn(x)) return undefined;
-  const t = emptyType(name, 'class', 'typescript', file, at);
-  t.annotations = [annotation('zustand', '')];
-  const params = kids(fld(x!, 'parameters') ?? fld(x!, 'parameter')).map((p) => (fld(p, 'pattern') ?? p).text); const get = params[1] ?? 'get';
-  const own = (s: string) => s.replace(new RegExp(`(?<![\\w$.])${get.replace(/\$/g, '\\$')}\\(\\)`, 'g'), 'this');
-  const body = bare(fld(x!, 'body')); const obj = body?.type === 'statement_block' ? bare(kids(kids(body).filter((k) => k.type === 'return_statement').at(-1))[0]) : body;
-  const read = (o: N | null): void => { for (const p of kids(o)) {
-    const key = (fld(p, 'key') ?? fld(p, 'name'))?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : ''); if (!key) continue;
-    const val = p.type === 'method_definition' ? p : bare(fld(p, 'value'));
-    if (isFn(val)) { const m = tools.fill(emptyFn(key, 'method', p), val!); for (const c of m.calls) { if (c.recv) c.recv = own(c.recv); for (const a of c.args) a.text = own(a.text); } for (const l of Object.values(m.locals)) l.text = own(l.text); m.body = own(m.body); if (!t.methods.some((q) => q.name === key)) t.methods.push(m); continue; }
-    // `auth: { user, setUser() {} }` : une partie du magasin, avec ses propres fonctions.
-    const part = val?.type === 'object' && kids(val).some((q) => q.type === 'method_definition' || isFn(bare(fld(q, 'value'))));
-    if (!t.fields.some((q) => q.name === key)) t.fields.push(mkField(key, part ? name : '', p, { init: part ? undefined : compact(val, 2000), annotations: [annotation('état', '')] }));
-    if (part) read(val);
-  } };
-  read(obj);
-  return t.fields.length || t.methods.length ? t : undefined;
+export function zustand(
+  name: string,
+  node: SyntaxNode | null,
+  file: string,
+  at: SyntaxNode,
+  tools: Tools,
+): TypeDeclaration | undefined {
+  let bareNode = bare(node);
+
+  if (!STORE_FACTORY.test(callee(bareNode).replace(SPACES, ''))) return undefined;
+  for (let index = 0; index < MAX_NESTED_CALLS && bareNode?.type === 'call_expression'; index++)
+    bareNode = bare(argumentListOf(bareNode)[0]);
+  if (!isFunction(bareNode)) return undefined;
+  const type = emptyType(name, 'class', 'typescript', file, at);
+
+  type.annotations = [annotation('zustand', '')];
+
+  const parameters = children(field(bareNode!, 'parameters') ?? field(bareNode!, 'parameter')).map(
+    (node) => (field(node, 'pattern') ?? node).text,
+  );
+
+  const get = parameters[1] ?? 'get';
+
+  const own = (text: string) =>
+    text.replace(new RegExp(`(?<![\\w$.])${get.replace(DOLLARS, '\\$')}\\(\\)`, 'g'), 'this');
+
+  const body = bare(field(bareNode!, 'body'));
+
+  const object =
+    body?.type === 'statement_block'
+      ? bare(
+          children(
+            children(body)
+              .filter((node) => node.type === 'return_statement')
+              .at(-1),
+          )[0],
+        )
+      : body;
+
+  const read = (node: SyntaxNode | null): void => {
+    for (const otherNode of children(node)) {
+      readStoreProperty({ property: otherNode, tools, own, type, name, read });
+    }
+  };
+
+  read(object);
+
+  return type.fields.length || type.methods.length ? type : undefined;
+}
+
+interface ReadStorePropertyInput {
+  property: SyntaxNode;
+  tools: Tools;
+  own: (text: string) => string;
+  type: TypeDeclaration;
+  name: string;
+  read: (node: SyntaxNode | null) => void;
+}
+
+function readStoreProperty({ property: node, tools, own, type, name, read }: ReadStorePropertyInput): void {
+  const key =
+    (field(node, 'key') ?? field(node, 'name'))?.text ??
+    (node.type === 'shorthand_property_identifier' ? node.text : '');
+
+  if (!key) return;
+  const value = node.type === 'method_definition' ? node : bare(field(node, 'value'));
+
+  if (isFunction(value)) {
+    const callable = tools.fill(emptyCallable(key, 'method', node), value!);
+
+    for (const call of callable.calls) {
+      if (call.receiver) call.receiver = own(call.receiver);
+      for (const argument of call.argumentList) argument.text = own(argument.text);
+    }
+
+    for (const local of Object.values(callable.locals)) local.text = own(local.text);
+    callable.body = own(callable.body);
+    if (!type.methods.some((callable) => callable.name === key)) type.methods.push(callable);
+
+    return;
+  }
+
+  // `auth: { user, setUser() {} }` : une partie du magasin, avec ses propres fonctions.
+  const part =
+    value?.type === 'object' &&
+    children(value).some(
+      (node) => node.type === 'method_definition' || isFunction(bare(field(node, 'value'))),
+    );
+
+  if (!type.fields.some((field) => field.name === key))
+    type.fields.push(
+      makeField(key, part ? name : '', node, {
+        initializer: part ? undefined : compact(value, MAX_EXPRESSION),
+        annotations: [annotation('état', '')],
+      }),
+    );
+  if (part) read(value);
 }
 
 /** `queryFn: getLoans` : la fonction est donnée sans être appelée ; la bibliothèque s'en charge. */
-export function given(n: N, name: string): Call[] {
-  if (!/^(use\w*(Query|Mutation|SWR\w*)|\w*[qQ]ueryOptions|mutationOptions|fetchQuery|prefetchQuery|ensureQueryData)$/.test(name)) return [];
-  return argsOf(n).flatMap((a, i) => {
-    if (/SWR/.test(name)) { const x = bare(a); return i && x?.type === 'identifier' ? [mkCall(x, x.text, undefined, [])] : []; }
-    return kids(bare(a)).flatMap((p) => { const x = bare(fld(p, 'value')); if (!x || !/^(queryFn|mutationFn)$/.test(fld(p, 'key')?.text ?? '')) return []; return x.type === 'identifier' ? [mkCall(x, x.text, undefined, [])] : x.type === 'member_expression' ? [mkCall(x, fld(x, 'property')!.text, compact(fld(x, 'object')), [])] : []; });
+export function given(node: SyntaxNode, name: string): Call[] {
+  if (!QUERY_HOOK.test(name)) return [];
+
+  return argumentListOf(node).flatMap((node, index) => {
+    if (SWR_HOOK.test(name)) {
+      const bareNode = bare(node);
+
+      return index && bareNode?.type === 'identifier'
+        ? [makeCall(bareNode, bareNode.text, undefined, [])]
+        : [];
+    }
+
+    return children(bare(node)).flatMap((node) => {
+      const bareNode = bare(field(node, 'value'));
+
+      if (!bareNode || !QUERY_FUNCTION_KEY.test(field(node, 'key')?.text ?? '')) return [];
+
+      return bareNode.type === 'identifier'
+        ? [makeCall(bareNode, bareNode.text, undefined, [])]
+        : bareNode.type === 'member_expression'
+          ? [makeCall(bareNode, field(bareNode, 'property')!.text, compact(field(bareNode, 'object')), [])]
+          : [];
+    });
   });
 }
 
 /** Tables de routes : `createBrowserRouter([…])`, `<Routes>`, `createFileRoute('/x')({…})`, `createRoute({…})`. */
-export function routesOf(n: N, name: string, tools: Tools): Arg | undefined {
-  const a = argsOf(n);
-  if (/^(create(Browser|Hash|Memory|Static)Router|useRoutes)$/.test(name) && a[0]) { const x = bare(a[0]); if (x?.type === 'array') return tools.arg(x); if (callee(x) === 'createRoutesFromElements') return { text: '', start: n.startIndex, end: n.endIndex, items: rowsOf(argsOf(x), tools) }; return undefined; }
-  const mark = (props: Record<string, Arg>, at: N): Arg => ({ text: '', start: at.startIndex, end: at.endIndex, items: [{ text: '', start: at.startIndex, end: at.endIndex, props }] });
-  const f = bare(fld(n, 'function'));
-  if (f?.type === 'call_expression' && /^create(Lazy)?FileRoute$/.test(callee(f))) { const o = tools.arg(a[0]); const id = argsOf(f)[0]; return o.props && id ? mark({ ...o.props, fileRoute: tools.arg(id) }, n) : undefined; }
-  if (/^createRoute$/.test(name) && a[0]) { const o = tools.arg(a[0]); return o.props?.getParentRoute ? mark(o.props, n) : undefined; }
+export function routesOf(node: SyntaxNode, name: string, tools: Tools): Argument | undefined {
+  const nodes = argumentListOf(node);
+
+  if (ROUTER_FACTORY.test(name) && nodes[0]) {
+    const bareNode = bare(nodes[0]);
+
+    if (bareNode?.type === 'array') return tools.readArgument(bareNode);
+    if (callee(bareNode) === 'createRoutesFromElements')
+      return {
+        text: '',
+        start: node.startIndex,
+        end: node.endIndex,
+        items: rowsOf(argumentListOf(bareNode), tools),
+      };
+
+    return undefined;
+  }
+
+  const mark = (properties: Record<string, Argument>, at: SyntaxNode): Argument => ({
+    text: '',
+    start: at.startIndex,
+    end: at.endIndex,
+    items: [{ text: '', start: at.startIndex, end: at.endIndex, properties }],
+  });
+
+  const otherNode = bare(field(node, 'function'));
+
+  if (otherNode?.type === 'call_expression' && FILE_ROUTE_FACTORY.test(callee(otherNode))) {
+    const argument = tools.readArgument(nodes[0]);
+    const id = argumentListOf(otherNode)[0];
+
+    return argument.properties && id
+      ? mark({ ...argument.properties, fileRoute: tools.readArgument(id) }, node)
+      : undefined;
+  }
+
+  if (ROUTE_FACTORY.test(name) && nodes[0]) {
+    const argument = tools.readArgument(nodes[0]);
+
+    return argument.properties?.getParentRoute ? mark(argument.properties, node) : undefined;
+  }
+
   return undefined;
 }
-const rowsOf = (xs: N[], tools: Tools): Arg[] => xs.flatMap((x): Arg[] => {
-  if (!isJsx(x)) return [];
-  const inner = kids(x).filter(isJsx); if (x.type === 'jsx_fragment') return rowsOf(inner, tools);
-  const o = x.type === 'jsx_element' ? kids(x)[0] : x; if (!/Route$/.test(fld(o, 'name')?.text ?? '')) return [];
-  const props: Record<string, Arg> = Object.create(null);
-  for (const at of kids(o).filter((k) => k.type === 'jsx_attribute')) { const [k, v] = kids(at); const e = v?.type === 'jsx_expression' ? kids(v)[0] : v; props[k.text] = e ? tools.arg(e) : { text: 'true', start: at.startIndex, end: at.endIndex }; }
-  const deeper = rowsOf(inner, tools); if (deeper.length) props.children = { text: '', start: x.startIndex, end: x.endIndex, items: deeper };
-  return [{ text: '', start: x.startIndex, end: x.endIndex, props }];
-});
+
+const rowsOf = (nodes: SyntaxNode[], tools: Tools): Argument[] =>
+  nodes.flatMap((otherNode): Argument[] => {
+    if (!isJsx(otherNode)) return [];
+    const inner = children(otherNode).filter(isJsx);
+
+    if (otherNode.type === 'jsx_fragment') return rowsOf(inner, tools);
+    const node = otherNode.type === 'jsx_element' ? children(otherNode)[0] : otherNode;
+
+    if (!ROUTE_SUFFIX.test(field(node, 'name')?.text ?? '')) return [];
+    const properties: Record<string, Argument> = Object.create(null);
+
+    for (const at of children(node).filter((node) => node.type === 'jsx_attribute')) {
+      const [node, otherNode] = children(at);
+      const innerNode = otherNode?.type === 'jsx_expression' ? children(otherNode)[0] : otherNode;
+
+      properties[node.text] = innerNode
+        ? tools.readArgument(innerNode)
+        : { text: 'true', start: at.startIndex, end: at.endIndex };
+    }
+
+    const deeper = rowsOf(inner, tools);
+
+    if (deeper.length)
+      properties.children = { text: '', start: otherNode.startIndex, end: otherNode.endIndex, items: deeper };
+
+    return [{ text: '', start: otherNode.startIndex, end: otherNode.endIndex, properties }];
+  });
+
 /** `<Routes>…</Routes>` écrit dans un composant. */
-export function routesIn(n: N, tools: Tools): Arg | undefined {
-  if (n.type !== 'jsx_element' || !/^(Routes|Switch)$/.test(fld(kids(n)[0], 'name')?.text ?? '')) return undefined;
-  const r = rowsOf(kids(n), tools); return r.length ? { text: '', start: n.startIndex, end: n.endIndex, items: r } : undefined;
+export function routesIn(node: SyntaxNode, tools: Tools): Argument | undefined {
+  if (node.type !== 'jsx_element' || !ROUTE_CONTAINER.test(field(children(node)[0], 'name')?.text ?? ''))
+    return undefined;
+  const argumentsName = rowsOf(children(node), tools);
+
+  return argumentsName.length
+    ? { text: '', start: node.startIndex, end: node.endIndex, items: argumentsName }
+    : undefined;
 }

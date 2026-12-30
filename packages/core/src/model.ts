@@ -1,8 +1,11 @@
 /** Modèle de faits partagé par toutes les analyses. Aucune dépendance à tree-sitter ici. */
 
-export type Lang = 'typescript' | 'rust' | 'java';
+import type { PatternName } from './patterns/catalog.ts';
+import type { RuleId } from './review/rules.ts';
 
-export interface Loc {
+export type Language = 'typescript' | 'rust' | 'java';
+
+export interface SourceLocation {
   file: string;
   line: number;
 }
@@ -11,18 +14,24 @@ export interface Loc {
  * Chaîne partiellement évaluée. Les constantes pouvant vivre dans un autre fichier,
  * l'extraction garde des références, résolues plus tard par `Index.str`.
  */
-export type StrPart = { lit: string } | { ref: string; dflt?: Str; /** Arguments, quand la référence est un appel. */ args?: Str[] };
-export type Str = StrPart[];
+export type TextPart =
+  | { literal: string }
+  | {
+      reference: string;
+      fallback?: PartialText;
+      /** Arguments, quand la référence est un appel. */ argumentList?: PartialText[];
+    };
+export type PartialText = TextPart[];
 
-export interface Arg {
+export interface Argument {
   text: string;
-  str?: Str;
+  string?: PartialText;
   /** Propriétés d'un objet littéral TS ou d'une annotation Java. */
-  props?: Record<string, Arg>;
+  properties?: Record<string, Argument>;
   /** Éléments d'un tableau littéral. */
-  items?: Arg[];
+  items?: Argument[];
   /** Texte que rend une fonction écrite ici : `(id) => `/orders/${id}``. */
-  gives?: Str;
+  gives?: PartialText;
   start: number;
   end: number;
   /** Empreinte d'un gestionnaire écrit sur place (`router.get('/x', () => …)`). */
@@ -32,8 +41,8 @@ export interface Arg {
 export interface Call {
   name: string;
   /** Texte du receveur, sans blancs superflus (`this.repo`, `self.inner.lock()`, `Foo`). */
-  recv?: string;
-  args: Arg[];
+  receiver?: string;
+  argumentList: Argument[];
   line: number;
   start: number;
   end: number;
@@ -43,12 +52,12 @@ export interface Call {
 
 export interface Annotation {
   name: string;
-  args: Arg[];
-  props: Record<string, Arg>;
+  argumentList: Argument[];
+  properties: Record<string, Argument>;
   text: string;
 }
 
-export interface Param {
+export interface Parameter {
   name: string;
   type: string;
   annotations: Annotation[];
@@ -58,7 +67,7 @@ export interface Local {
   text: string;
   /** Type écrit dans la déclaration. */
   type?: string;
-  str?: Str;
+  string?: PartialText;
   start: number;
   end: number;
 }
@@ -85,11 +94,11 @@ export type Span = [number, number];
  */
 export type Visibility = 'public' | 'protected' | 'package' | 'private';
 
-export interface Fn {
+export interface Callable {
   name: string;
   kind: 'method' | 'constructor' | 'function' | 'module';
-  params: Param[];
-  ret?: string;
+  parameters: Parameter[];
+  returnType?: string;
   isAsync?: boolean;
   annotations: Annotation[];
   visibility: Visibility;
@@ -99,16 +108,16 @@ export interface Fn {
   endLine: number;
   body: string;
   /** Texte rendu, quand la fonction ne fait qu'assembler une adresse. */
-  gives?: Str;
+  gives?: PartialText;
   calls: Call[];
-  loops: { over: string; vars: string[] }[];
+  loops: { over: string; variables: string[] }[];
   flows: Flow[];
   locals: Record<string, Local>;
   /** Fonctions écrites à l'intérieur : `read` pour une fonction locale, `commands.open` pour celle d'un objet. TypeScript seulement. */
-  closures?: Record<string, { params: string[]; line: number; start: number; end: number }>;
+  closures?: Record<string, { parameters: string[]; line: number; start: number; end: number }>;
   assigns: { field: string; value: string; start: number; end: number }[];
   /** Identifiants commençant par une majuscule : candidats à la résolution de type. */
-  refs: string[];
+  references: string[];
   code?: string;
   span?: Span;
 }
@@ -121,8 +130,8 @@ export interface Field {
   readonly: boolean;
   annotations: Annotation[];
   line: number;
-  value?: Str;
-  init?: string;
+  value?: PartialText;
+  initializer?: string;
   endLine?: number;
   code?: string;
   span?: Span;
@@ -131,14 +140,29 @@ export interface Field {
 export type TypeKind = 'class' | 'interface' | 'enum' | 'struct' | 'trait' | 'record' | 'alias';
 
 /** Un geste écrit dans le JSX. `child` : le composant enfant qui l'émet ; `does` : les appels d'une fonction écrite sur place. */
-export interface MarkupAct { label: string; event: string; code: string; line: number; prop?: string; /** Prop qui porte le texte du bouton. */ value?: string; to?: Str; child?: string; given?: Record<string, string>; does?: Fn }
-export interface Markup { acts: MarkupAct[]; shows: { code: string; line: number }[]; children: string[] }
+export interface MarkupAction {
+  label: string;
+  event: string;
+  code: string;
+  line: number;
+  property?: string;
+  /** Prop qui porte le texte du bouton. */ value?: string;
+  to?: PartialText;
+  child?: string;
+  given?: Record<string, string>;
+  does?: Callable;
+}
+export interface Markup {
+  actions: MarkupAction[];
+  shows: { code: string; line: number }[];
+  children: string[];
+}
 
-export interface TypeDecl {
+export interface TypeDeclaration {
   id: string;
   name: string;
   kind: TypeKind;
-  lang: Lang;
+  lang: Language;
   file: string;
   line: number;
   endLine: number;
@@ -149,13 +173,13 @@ export interface TypeDecl {
   extends: string[];
   implements: string[];
   /** Paramètres génériques → bornes (`T: Strategy`). */
-  typeParams: Record<string, string>;
+  typeParameters: Record<string, string>;
   annotations: Annotation[];
   fields: Field[];
-  methods: Fn[];
+  methods: Callable[];
   variants: string[];
   /** Composant React : ce que montre son JSX. */
-  ui?: Markup;
+  markup?: Markup;
   /** Empreinte de ce qui n'est pas dans ses méthodes. */
   code?: string;
   span?: Span;
@@ -168,32 +192,32 @@ export interface Import {
   local: string;
 }
 
-export interface RustImpl {
+export interface RustImplementation {
   type: string;
   trait?: string;
-  typeParams: Record<string, string>;
-  methods: Fn[];
+  typeParameters: Record<string, string>;
+  methods: Callable[];
 }
 
 export interface FileFacts {
   path: string;
-  lang: Lang;
+  lang: Language;
   project: string;
   module: string;
-  pkg?: string;
+  packageName?: string;
   imports: Import[];
   reexports: Import[];
-  types: TypeDecl[];
-  functions: Fn[];
+  types: TypeDeclaration[];
+  functions: Callable[];
   /** Code exécuté au chargement du module, hors fonctions et types. */
-  top: Fn;
+  top: Callable;
   statics: Field[];
-  constants: Record<string, Str>;
+  constants: Record<string, PartialText>;
   /** Tables de routes d'une application, par nom. */
-  routes?: Record<string, Arg>;
+  routes?: Record<string, Argument>;
   /** Objets et tables écrits au premier niveau (TypeScript), avec le type annoncé. */
-  objects?: Record<string, { type: string; value: Arg; line: number }>;
-  impls: RustImpl[];
+  objects?: Record<string, { type: string; value: Argument; line: number }>;
+  implementations: RustImplementation[];
   lines: number;
   /** Empreinte du code hors types, fonctions, constantes et imports. */
   code?: string;
@@ -225,21 +249,28 @@ export interface Project {
   /** Noms réseau connus : service docker-compose, spring.application.name… */
   aliases: string[];
   config: Record<string, string>;
-  langs: Lang[];
+  langs: Language[];
   files: number;
   lines: number;
   types: number;
 }
 
 /** Référence d'un module à un autre, déclarée dans les manifestes et/ou observée dans le code. */
-export interface ModuleRef {
+export interface ModuleReference {
   from: string;
   to: string;
   /** Vide si la référence est seulement observée dans le code. */
   declared: { via: string; scope: string; file: string }[];
   /** Nombre de liens de type ou d'import réellement constatés. */
   uses: number;
-  status: 'utilisée' | 'inférée' | 'transitive' | 'non déclarée' | 'déclarée non utilisée' | 'structurelle' | 'test/outillage';
+  status:
+    | 'utilisée'
+    | 'inférée'
+    | 'transitive'
+    | 'non déclarée'
+    | 'déclarée non utilisée'
+    | 'structurelle'
+    | 'test/outillage';
 }
 
 export interface BoundaryViolation {
@@ -276,7 +307,7 @@ export interface InterfacePoint {
   host?: string;
   resolved: boolean;
   handler: string;
-  loc: Loc;
+  loc: SourceLocation;
   request?: string;
   response?: string;
   /** Champs aplatis du contrat : `response.items[].sku` → `String`. */
@@ -290,7 +321,7 @@ export interface ProjectLink {
   label: string;
   tech: string;
   confidence: Confidence;
-  evidence: Loc[];
+  evidence: SourceLocation[];
   /** Pour les messages : canal intermédiaire. */
   channel?: string;
   /** Clé du point d'interface fournisseur. */
@@ -303,7 +334,7 @@ export interface PatternRole {
   typeId?: string;
   projectId?: string;
   name: string;
-  loc: Loc;
+  loc: SourceLocation;
 }
 
 export interface LayerViolation {
@@ -312,12 +343,12 @@ export interface LayerViolation {
   fromLayer: string;
   toLayer: string;
   message: string;
-  locs: Loc[];
+  locs: SourceLocation[];
 }
 
 export interface PatternInstance {
   key: string;
-  pattern: string;
+  pattern: PatternName;
   variant?: string;
   project: string;
   /** Participant principal. */
@@ -332,7 +363,7 @@ export interface PatternInstance {
   relations?: { from: string; to: string; kind: 'utilise' | 'réalise' | 'contient' }[];
   /** Mode d'emploi contextualisé. */
   usage: string[];
-  usageSites: (Loc & { what: string })[];
+  usageSites: (SourceLocation & { what: string })[];
   /** Styles en couches : de la plus haute (dépendante) à la plus stable. */
   layers?: { name: string; packages: string[]; files: number }[];
   layerEdges?: { from: string; to: string; count: number; forbidden: boolean }[];
@@ -369,10 +400,10 @@ export interface Snapshot {
   label: string;
   root: string;
   projects: Project[];
-  refs: ModuleRef[];
+  refs: ModuleReference[];
   boundaryViolations: BoundaryViolation[];
   files: FileFacts[];
-  types: TypeDecl[];
+  types: TypeDeclaration[];
   typeEdges: TypeEdge[];
   metrics: Record<string, TypeMetrics>;
   modules: ModuleInfo[];
@@ -401,7 +432,7 @@ export interface Lane {
   open?: boolean;
   file?: string;
 }
-export interface SeqCall {
+export interface SequenceCall {
   to: string;
   name: string;
   /** Ce qu'on lit sur la flèche. */
@@ -417,17 +448,17 @@ export interface SeqCall {
   own?: string;
   decl?: string;
   /** Où l'appel est écrit, puis où la méthode est écrite. */
-  at: Loc;
-  def?: Loc;
-  body: SeqNode[];
+  at: SourceLocation;
+  def?: SourceLocation;
+  body: SequenceNode[];
   /** La suite : séquence de la route appelée, ou écran ouvert. */
   next?: string;
 }
-export interface SeqFrame {
+export interface SequenceFrame {
   frame: Flow['kind'];
-  parts: { label: string; body: SeqNode[] }[];
+  parts: { label: string; body: SequenceNode[] }[];
 }
-export type SeqNode = SeqCall | SeqFrame;
+export type SequenceNode = SequenceCall | SequenceFrame;
 /** Ce qui se passe quand une route est appelée, un message reçu, une commande lancée, ou quand l'utilisateur agit. */
 export interface Sequence {
   key: string;
@@ -437,7 +468,7 @@ export interface Sequence {
   project: string;
   lanes: Lane[];
   from: string;
-  call: SeqCall;
+  call: SequenceCall;
   /** Trop longue : la suite n'est pas montrée. */
   cut?: boolean;
 }
@@ -463,15 +494,23 @@ export interface ScreenNode {
   shows?: string[];
   /** Le membre de l'écran que cette donnée affichée reprend. */
   of?: string;
-  at?: Loc;
+  at?: SourceLocation;
   type?: string;
   /** Écran ouvert, ou séquence de la route appelée. */
   next?: string;
 }
 /** `action` : ce qui part de l'utilisateur. `donnée` : ce qui arrive jusqu'à lui. */
-export interface ScreenEdge { from: string; to: string; kind: 'action' | 'donnée' }
+export interface ScreenEdge {
+  from: string;
+  to: string;
+  kind: 'action' | 'donnée';
+}
 /** Une action, ou une chose affichée, et tout ce à quoi elle est reliée. */
-export interface ScreenUse { node: string; edges: string[]; sequence?: Sequence }
+export interface ScreenUse {
+  node: string;
+  edges: string[];
+  sequence?: Sequence;
+}
 export interface Screen {
   key: string;
   app: string;
@@ -481,14 +520,14 @@ export interface Screen {
   project: string;
   /** Id du composant. */
   type: string;
-  at: Loc;
+  at: SourceLocation;
   nodes: ScreenNode[];
   edges: ScreenEdge[];
   uses: ScreenUse[];
   /** Écrans qu'on peut ouvrir depuis celui-ci. */
   opens: string[];
 }
-export const edgeId = (e: Pick<ScreenEdge, 'from' | 'to'>): string => `${e.from}>${e.to}`;
+export const edgeId = (edge: Pick<ScreenEdge, 'from' | 'to'>): string => `${edge.from}>${edge.to}`;
 
 export type Severity = 'critique' | 'haute' | 'moyenne' | 'faible' | 'info';
 export const SEVERITIES: Severity[] = ['critique', 'haute', 'moyenne', 'faible', 'info'];
@@ -500,11 +539,11 @@ export interface DecisionOption {
 }
 
 export interface Finding {
-  rule: string;
+  rule: RuleId;
   severity: Severity;
   title: string;
   detail: string;
-  locs: Loc[];
+  locs: SourceLocation[];
   recommendation: string;
   decision?: { question: string; options: DecisionOption[] };
 }

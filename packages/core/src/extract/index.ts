@@ -1,59 +1,83 @@
-import { Language, Parser } from 'web-tree-sitter';
-import type { FileFacts, Lang } from '../model.ts';
-import type { N } from './common.ts';
+import { Language as GrammarFile, Parser } from 'web-tree-sitter';
+import type { FileFacts, Language } from '../model.ts';
+import type { SyntaxNode } from './common.ts';
 import { fingerprint } from './fingerprint.ts';
 import { grammars, type Grammar } from './grammars.ts';
 import { extractJava } from './java.ts';
 import { extractRust } from './rust.ts';
 import { extractTypeScript } from './typescript.ts';
 
-const EXTRACT: Record<Grammar, (path: string, root: N) => FileFacts> = {
-  java: extractJava, rust: extractRust, typescript: extractTypeScript, tsx: extractTypeScript,
+const TS_DECLARATION_FILE = /\.d\.[cm]?ts$/;
+const TSX_FILE = /\.tsx$/;
+const TS_FILE = /\.[cm]?ts$/;
+const RUST_FILE = /\.rs$/;
+const JAVA_FILE = /\.java$/;
+const JAVA_INFO_FILE = /(package|module)-info\.java$/;
+const TEST_FOLDER = /(^|\/)(src\/(test|it|integrationTest)|tests?|__tests__|__mocks__|e2e|benches)\//;
+const TS_TEST_FILE = /\.(test|spec|e2e-spec|stories)\.[cm]?tsx?$/;
+const JAVA_TEST_FILE = /(Test|Tests|IT)\.java$/;
+
+const EXTRACT: Record<Grammar, (path: string, root: SyntaxNode) => FileFacts> = {
+  java: extractJava,
+  rust: extractRust,
+  typescript: extractTypeScript,
+  tsx: extractTypeScript,
 };
 
 let ready: Promise<unknown> | undefined;
 const parsers = new Map<Grammar, Promise<Parser>>();
 
-function parserFor(g: Grammar): Promise<Parser> {
-  let p = parsers.get(g);
-  if (!p) {
-    p = (async () => {
-      await (ready ??= Parser.init(grammars().init));
+function parserFor(grammar: Grammar): Promise<Parser> {
+  let parser = parsers.get(grammar);
+
+  if (!parser) {
+    parser = (async () => {
+      await (ready ??= Parser.init(grammars().options));
       const parser = new Parser();
-      parser.setLanguage(await Language.load(grammars().wasm(g)));
+
+      parser.setLanguage(await GrammarFile.load(grammars().wasm(grammar)));
+
       return parser;
     })();
-    parsers.set(g, p);
+
+    parsers.set(grammar, parser);
   }
-  return p;
+
+  return parser;
 }
 
 function grammarOf(file: string): Grammar | undefined {
-  if (/\.d\.[cm]?ts$/.test(file)) return undefined;
-  if (/\.tsx$/.test(file)) return 'tsx';
-  if (/\.[cm]?ts$/.test(file)) return 'typescript';
-  if (/\.rs$/.test(file)) return 'rust';
-  if (/\.java$/.test(file) && !/(package|module)-info\.java$/.test(file)) return 'java';
+  if (TS_DECLARATION_FILE.test(file)) return undefined;
+  if (TSX_FILE.test(file)) return 'tsx';
+  if (TS_FILE.test(file)) return 'typescript';
+  if (RUST_FILE.test(file)) return 'rust';
+  if (JAVA_FILE.test(file) && !JAVA_INFO_FILE.test(file)) return 'java';
+
   return undefined;
 }
 
 export const isSource = (file: string): boolean => grammarOf(file) !== undefined;
-export const langOf = (file: string): Lang | undefined => {
-  const g = grammarOf(file);
-  return g === 'tsx' ? 'typescript' : g;
+
+export const languageOf = (file: string): Language | undefined => {
+  const grammar = grammarOf(file);
+
+  return grammar === 'tsx' ? 'typescript' : grammar;
 };
 
 export const isTest = (file: string): boolean =>
-  /(^|\/)(src\/(test|it|integrationTest)|tests?|__tests__|__mocks__|e2e|benches)\//.test(file) || /\.(test|spec|e2e-spec|stories)\.[cm]?tsx?$/.test(file) || /(Test|Tests|IT)\.java$/.test(file);
+  TEST_FOLDER.test(file) || TS_TEST_FILE.test(file) || JAVA_TEST_FILE.test(file);
 
 export async function extract(file: string, source: string): Promise<FileFacts> {
-  const g = grammarOf(file)!;
-  const parser = await parserFor(g);
+  const grammar = grammarOf(file)!;
+  const parser = await parserFor(grammar);
   const tree = parser.parse(source)!;
+
   try {
-    const f = EXTRACT[g](file, tree.rootNode);
-    fingerprint(f, source, tree.rootNode);
-    return f;
+    const otherFile = EXTRACT[grammar](file, tree.rootNode);
+
+    fingerprint(otherFile, source, tree.rootNode);
+
+    return otherFile;
   } finally {
     tree.delete();
   }

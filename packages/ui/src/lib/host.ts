@@ -21,33 +21,70 @@ export interface PageHost {
 }
 
 /** Lance une analyse dans l'application locale, et rend l'adresse de sa page. */
-export async function analyse(request: Request, on: (m: Extract<Message, { step: number }>) => void, signal?: AbortSignal): Promise<string> {
-  const r = await fetch('/api/analyse', { method: 'POST', body: JSON.stringify(request), signal });
-  if (!r.ok || !r.body) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? 'L’application ne répond plus. Relancez archlens.');
-  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+export async function analyse(
+  request: Request,
+  on: (progress: Extract<Message, { step: number }>) => void,
+  signal?: AbortSignal,
+): Promise<string> {
+  const response = await fetch('/api/analyse', { method: 'POST', body: JSON.stringify(request), signal });
+
+  if (!response.ok || !response.body)
+    throw new Error(
+      ((await response.json().catch(() => ({}))) as { error?: string }).error ??
+        'L’application ne répond plus. Relancez archlens.',
+    );
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let rest = '';
+
   for (;;) {
     const { done, value } = await reader.read();
     const lines = (rest + (value ?? '')).split('\n');
+
     rest = lines.pop()!;
-    for (const l of lines) {
-      const m = JSON.parse(l) as Message;
-      if ('id' in m) return `/vue/${m.id}`;
-      if ('error' in m) throw Object.assign(new Error(m.error), { kind: m.kind });
-      on(m);
+
+    for (const line of lines) {
+      const message = JSON.parse(line) as Message;
+
+      if ('id' in message) return `/vue/${message.id}`;
+      if ('error' in message) throw Object.assign(new Error(message.error), { kind: message.kind });
+      on(message);
     }
+
     if (done) throw new Error('L’analyse s’est interrompue.');
   }
 }
 
 function local(): PageHost | undefined {
   const at = document.getElementById('local');
+
   if (!at) return undefined;
   const { request } = JSON.parse(at.textContent!) as LocalHost;
-  const post = async <T>(to: string, body: unknown): Promise<T> => { const r = await fetch(to, { method: 'POST', body: JSON.stringify(body) }); const x = (await r.json().catch(() => ({}))) as T & { error?: string }; if (!r.ok) throw new Error(x.error ?? 'L’application ne répond plus. Relancez archlens.'); return x; };
-  const more: Partial<PageHost> = request.kind === 'distant'
-    ? { publish: (remarks, sha) => post('/api/publier', { request, remarks, sha }) }
-    : { remarks: async (text) => (await post<{ path: string }>('/api/remarques', { text })).path };
-  return { ...more, from: 'Accueil', home: () => { location.href = '/'; }, refresh: async () => { await analyse(request, () => {}); location.reload(); } };
+
+  const post = async <T>(to: string, body: unknown): Promise<T> => {
+    const response = await fetch(to, { method: 'POST', body: JSON.stringify(body) });
+    const payload = (await response.json().catch(() => ({}))) as T & { error?: string };
+
+    if (!response.ok) throw new Error(payload.error ?? 'L’application ne répond plus. Relancez archlens.');
+
+    return payload;
+  };
+
+  const more: Partial<PageHost> =
+    request.kind === 'distant'
+      ? { publish: (remarks, sha) => post('/api/publier', { request, remarks, sha }) }
+      : { remarks: async (text) => (await post<{ path: string }>('/api/remarques', { text })).path };
+
+  return {
+    ...more,
+    from: 'Accueil',
+    home: () => {
+      location.href = '/';
+    },
+    refresh: async () => {
+      await analyse(request, () => {});
+      location.reload();
+    },
+  };
 }
+
 export const HOST: PageHost | undefined = (globalThis as { archlensHost?: PageHost }).archlensHost ?? local();

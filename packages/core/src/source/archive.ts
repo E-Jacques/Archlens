@@ -2,6 +2,9 @@ import { isSource } from '../extract/index.ts';
 import { WANTED } from '../analysis/projects.ts';
 import { ALWAYS_SKIP, MAX_FILE, UserError, type SourceTree } from './tree.ts';
 
+const HTML_FILE = /\.html$/;
+const EXPORT_IGNORE = /\bexport-ignore\b/;
+
 /** Seuls ces fichiers sont lus par l'analyse ; des autres, on ne garde que le chemin. */
 const KEEP = /(^|\/)(archlens\.json|\.gitignore)$|\.(proto|mmd|mermaid|md)$/;
 const text = new TextDecoder();
@@ -19,20 +22,32 @@ export class ArchiveTree implements SourceTree {
     this.label = label;
   }
 
-  static async read(gz: ReadableStream<Uint8Array>, root: string, label: string): Promise<ArchiveTree> {
+  static async read(archive: ReadableStream<Uint8Array>, root: string, label: string): Promise<ArchiveTree> {
     const tree = new ArchiveTree(root, label);
+
     try {
-      for await (const [name, body] of entries(gz.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>))) {
+      for await (const [name, body] of entries(
+        archive.pipeThrough(
+          new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>,
+        ),
+      )) {
         // GitHub range tout sous un dossier « propriétaire-dépôt-sha ».
         const path = name.slice(name.indexOf('/') + 1);
+
         if (!path || ALWAYS_SKIP.test(path)) continue;
-        const wanted = (isSource(path) || WANTED.test(path) || KEEP.test(path) || /\.html$/.test(path)) && body.size <= MAX_FILE;
-        if (path.endsWith('.gitattributes')) tree.partial ||= /\bexport-ignore\b/.test(text.decode(await body.bytes()));
+
+        const wanted =
+          (isSource(path) || WANTED.test(path) || KEEP.test(path) || HTML_FILE.test(path)) &&
+          body.size <= MAX_FILE;
+
+        if (path.endsWith('.gitattributes'))
+          tree.partial ||= EXPORT_IGNORE.test(text.decode(await body.bytes()));
         tree.#files.set(path, wanted ? await body.bytes() : undefined);
       }
-    } catch (e) {
-      throw new UserError(`L'archive de ${label} est illisible ou incomplète (${(e as Error).message}).`);
+    } catch (error) {
+      throw new UserError(`L'archive de ${label} est illisible ou incomplète (${(error as Error).message}).`);
     }
+
     return tree;
   }
 
@@ -41,73 +56,164 @@ export class ArchiveTree implements SourceTree {
   }
 
   readAll(paths: string[]): Map<string, string> {
-    const m = new Map<string, string>();
-    for (const p of paths) {
-      const b = this.#files.get(p);
-      if (b) m.set(p, text.decode(b));
+    const header = new Map<string, string>();
+
+    for (const path of paths) {
+      const bytes = this.#files.get(path);
+
+      if (bytes) header.set(path, text.decode(bytes));
     }
-    return m;
+
+    return header;
   }
 }
 
-interface Body { size: number; bytes(): Promise<Uint8Array> }
+interface Body {
+  size: number;
+  bytes(): Promise<Uint8Array>;
+}
+
+/** Un en-tête de tar, réduit à ce qui sert ici. */
+interface Header {
+  type: string;
+  size: number;
+  name: string;
+}
+
+// Format ustar : des blocs de 512 octets, et des champs à place fixe dans l'en-tête.
+const BLOCK_SIZE = 512;
+const NAME_FIELD = { from: 0, length: 100 };
+const SIZE_FIELD = { from: 124, length: 12 };
+const PREFIX_FIELD = { from: 345, length: 155 };
+const TYPE_OFFSET = 156;
+
+const REGULAR_FILE = '0';
+const PAX_HEADER = 'x';
+const PAX_GLOBAL_HEADER = 'g';
+const GNU_LONG_NAME = 'L';
+
+const SPACE_CODE = 32;
+const PAX_PATH = 'path=';
+const TRUNCATED = 'fin inattendue';
+
+function field(bytes: Uint8Array, { from, length }: { from: number; length: number }): string {
+  const otherBytes = bytes.subarray(from, from + length);
+  const end = otherBytes.indexOf(0);
+
+  return text.decode(end < 0 ? otherBytes : otherBytes.subarray(0, end));
+}
+
+/** Le chemin donné par un enregistrement pax : « longueur clé=valeur\n », la longueur étant en octets. */
+function paxPath(bytes: Uint8Array): string | undefined {
+  let found: string | undefined;
+
+  for (let index = 0; index < bytes.length;) {
+    const space = bytes.indexOf(SPACE_CODE, index);
+    const length = parseInt(text.decode(bytes.subarray(index, space)), 10);
+
+    if (!(length > 0)) break;
+    const line = text.decode(bytes.subarray(space + 1, index + length - 1));
+
+    if (line.startsWith(PAX_PATH)) found = line.slice(PAX_PATH.length);
+    index += length;
+  }
+
+  return found;
+}
+
+function parseHeader(head: Uint8Array): Header {
+  const size = parseInt(field(head, SIZE_FIELD).trim() || '0', 8);
+
+  if (!Number.isSafeInteger(size)) throw new Error('en-tête invalide');
+  const prefix = field(head, PREFIX_FIELD);
+  const name = field(head, NAME_FIELD);
+
+  return {
+    type: String.fromCharCode(head[TYPE_OFFSET] || REGULAR_FILE.charCodeAt(0)),
+    size,
+    name: prefix ? `${prefix}/${name}` : name,
+  };
+}
+
+/** Lit un flux d'octets par morceaux de la taille demandée. */
+class ByteReader {
+  readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
+  #buffer: Uint8Array = new Uint8Array(0);
+  #position = 0;
+
+  constructor(stream: ReadableStream<Uint8Array>) {
+    this.#reader = stream.getReader();
+  }
+
+  /** Les `n` octets suivants, ou rien si le flux est fini. `keep` à faux : on les saute. */
+  async take(count: number, keep = true): Promise<Uint8Array | undefined> {
+    const out = new Uint8Array(keep ? count : 0);
+
+    for (let got = 0; got < count;) {
+      if (this.#position === this.#buffer.length) {
+        const archive = await this.#reader.read();
+
+        if (archive.done) {
+          if (got) throw new Error(TRUNCATED);
+
+          return undefined;
+        }
+
+        [this.#buffer, this.#position] = [archive.value, 0];
+        continue;
+      }
+
+      const size = Math.min(count - got, this.#buffer.length - this.#position);
+
+      if (keep) out.set(this.#buffer.subarray(this.#position, this.#position + size), got);
+      got += size;
+      this.#position += size;
+    }
+
+    return out;
+  }
+
+  /** Vide la fin du flux, sinon la décompression ne signale pas une archive tronquée. */
+  async drain(): Promise<void> {
+    while (!(await this.#reader.read()).done);
+  }
+}
 
 /** Fichiers ordinaires d'un tar (ustar, avec les extensions pax et GNU pour les noms longs), sans tout garder en mémoire. */
 async function* entries(tar: ReadableStream<Uint8Array>): AsyncGenerator<[string, Body]> {
-  const reader = tar.getReader();
-  let buf: Uint8Array = new Uint8Array(0);
-  let at = 0;
-  /** Les `n` octets suivants, ou rien si l'archive est finie. `keep` à faux : on les saute. */
-  const take = async (n: number, keep = true): Promise<Uint8Array | undefined> => {
-    const out = new Uint8Array(keep ? n : 0);
-    for (let got = 0; got < n; ) {
-      if (at === buf.length) {
-        const r = await reader.read();
-        if (r.done) { if (got) throw new Error('fin inattendue'); return undefined; }
-        [buf, at] = [r.value, 0];
-        continue;
-      }
-      const k = Math.min(n - got, buf.length - at);
-      if (keep) out.set(buf.subarray(at, at + k), got);
-      got += k; at += k;
-    }
-    return out;
-  };
-  const str = (b: Uint8Array, from: number, len: number) => { const s = b.subarray(from, from + len); const end = s.indexOf(0); return text.decode(end < 0 ? s : s.subarray(0, end)); };
-  let long: string | undefined;
+  const reader = new ByteReader(tar);
+  let longName: string | undefined;
+
   for (;;) {
-    const head = await take(512);
-    if (!head) throw new Error('fin inattendue');
+    const head = await reader.take(BLOCK_SIZE);
+
+    if (!head) throw new Error(TRUNCATED);
     if (head.every((x) => x === 0)) break;
-    const size = parseInt(str(head, 124, 12).trim() || '0', 8);
-    if (!Number.isSafeInteger(size)) throw new Error('en-tête invalide');
-    const type = String.fromCharCode(head[156] || 48);
-    const pad = (512 - (size % 512)) % 512;
-    if (type === 'x' || type === 'L') {
-      const b = (await take(size))!;
-      if (type === 'L') long = str(b, 0, size);
-      // Un enregistrement pax s'écrit « longueur clé=valeur\n », la longueur étant en octets.
-      else for (let i = 0; i < b.length; ) {
-        const sp = b.indexOf(32, i); const len = parseInt(text.decode(b.subarray(i, sp)), 10);
-        if (!(len > 0)) break;
-        const line = text.decode(b.subarray(sp + 1, i + len - 1));
-        if (line.startsWith('path=')) long = line.slice(5);
-        i += len;
-      }
-      await take(pad, false);
+    const { type, size, name } = parseHeader(head);
+    const padding = (BLOCK_SIZE - (size % BLOCK_SIZE)) % BLOCK_SIZE;
+
+    if (type === PAX_HEADER || type === GNU_LONG_NAME) {
+      const bytes = (await reader.take(size))!;
+
+      longName =
+        type === GNU_LONG_NAME ? field(bytes, { from: 0, length: size }) : (paxPath(bytes) ?? longName);
+
+      await reader.take(padding, false);
       continue;
     }
-    let read = false;
-    if (type === '0') {
-      const prefix = str(head, 345, 155);
-      const name = long ?? (prefix ? `${prefix}/${str(head, 0, 100)}` : str(head, 0, 100));
-      let body: Uint8Array | undefined;
-      yield [name, { size, bytes: async () => { if (!read) { read = true; body = (await take(size)) ?? new Uint8Array(0); } return body!; } }];
+
+    let body: Uint8Array | undefined;
+
+    if (type === REGULAR_FILE) {
+      const bytes = async () => (body ??= (await reader.take(size)) ?? new Uint8Array(0));
+
+      yield [longName ?? name, { size, bytes }];
     }
-    if (type !== 'g') long = undefined;
-    if (!read && size) await take(size, false);
-    if (pad) await take(pad, false);
+
+    if (type !== PAX_GLOBAL_HEADER) longName = undefined;
+    if (!body && size) await reader.take(size, false);
+    if (padding) await reader.take(padding, false);
   }
-  // Vider la fin du flux, sinon la décompression ne signale pas une archive tronquée.
-  while (!(await reader.read()).done);
+
+  await reader.drain();
 }

@@ -1,140 +1,403 @@
 // Ce qu'Angular et NgRx écrivent autrement qu'en classes : magasins SignalStore, champs injectés, tables de routes.
-import type { Arg, Fn, TypeDecl } from '../model.ts';
-import { annotation, compact, emptyFn, emptyType, fld, kids, mkField, type N } from './common.ts';
+import type { Argument, Callable, TypeDeclaration } from '../model.ts';
+import {
+  annotation,
+  compact,
+  emptyCallable,
+  emptyType,
+  field,
+  children,
+  makeField,
+  type SyntaxNode,
+} from './common.ts';
 
-export interface Tools { fill(fn: Fn, n: N): Fn; arg(n: N): Arg }
+const MAX_INITIALIZER_TEXT = 6000;
 
-const isFn = (n: N | null | undefined): n is N => !!n && /^(arrow_function|function_expression|function|function_declaration|method_definition)$/.test(n.type);
-const bare = (n: N | null | undefined): N | null => { let x = n ?? null; while (x && /^(parenthesized|as|satisfies|non_null)_expression$/.test(x.type)) x = kids(x)[0] ?? null; return x; };
-const callee = (n: N | null) => (n?.type === 'call_expression' ? fld(n, 'function')?.text.replace(/<[\s\S]*$/, '') ?? '' : '');
+const FUNCTION_NODE =
+  /^(arrow_function|function_expression|function|function_declaration|method_definition)$/;
+
+const WRAPPING_EXPRESSION = /^(parenthesized|as|satisfies|non_null)_expression$/;
+const TYPE_ARGUMENTS = /<[\s\S]*$/;
+const ROUTES_TYPE = /\bRoutes?\b/;
+const DOLLARS = /\$/g;
+const KEY_END = /[:=\s]/;
+const TYPE_COLON = /^:\s*/;
+const VALUE_START = /[=\s]/;
+const STORE_FEATURE_WITH_MEMBERS = /^with(Computed|LinkedState|Props|Methods|Hooks)$/;
+const STORE_FEATURE_WITH_FUNCTIONS = /^with(Methods|Hooks)$/;
+const STORE_FEATURE = /^with[A-Z]\w*$/;
+
+export interface Tools {
+  fill(callable: Callable, node: SyntaxNode): Callable;
+  readArgument(node: SyntaxNode): Argument;
+}
+
+const isFunction = (node: SyntaxNode | null | undefined): node is SyntaxNode =>
+  !!node && FUNCTION_NODE.test(node.type);
+
+const bare = (node: SyntaxNode | null | undefined): SyntaxNode | null => {
+  let bareNode = node ?? null;
+
+  while (bareNode && WRAPPING_EXPRESSION.test(bareNode.type)) bareNode = children(bareNode)[0] ?? null;
+
+  return bareNode;
+};
+
+const callee = (node: SyntaxNode | null) =>
+  node?.type === 'call_expression' ? (field(node, 'function')?.text.replace(TYPE_ARGUMENTS, '') ?? '') : '';
 
 /** `inject(Foo)` : le champ est un Foo. `inject<Bar>(TOKEN)` : un Bar. */
-export function injected(v: N | null): string {
-  if (callee(v) !== 'inject') return '';
-  const typed = kids(kids(v).find((k) => k.type === 'type_arguments'))[0];
-  const first = kids(fld(v!, 'arguments'))[0];
+export function injected(node: SyntaxNode | null): string {
+  if (callee(node) !== 'inject') return '';
+  const typed = children(children(node).find((node) => node.type === 'type_arguments'))[0];
+  const first = children(field(node!, 'arguments'))[0];
+
   return typed ? compact(typed) : first?.type === 'identifier' ? first.text : '';
 }
 
 /** Une table de routes, quel que soit son nom : `const routes: Routes = […]`, `export default […] satisfies Routes`. */
-export const isRoutes = (type: string, v: N | null): boolean => /\bRoutes?\b/.test(type) || (v?.type === 'satisfies_expression' && /\bRoutes?\b/.test(kids(v).at(-1)?.text ?? ''));
+export const isRoutes = (type: string, node: SyntaxNode | null): boolean =>
+  ROUTES_TYPE.test(type) ||
+  (node?.type === 'satisfies_expression' && ROUTES_TYPE.test(children(node).at(-1)?.text ?? ''));
 
 /** Ce que rend une fonction : l'objet de `() => ({…})` ou de son `return`. */
-function returned(f: N): { obj: N | null; block: N | null } {
-  const body = bare(fld(f, 'body'));
-  if (body?.type !== 'statement_block') return { obj: body, block: null };
-  return { obj: bare(kids(kids(body).filter((k) => k.type === 'return_statement').at(-1))[0]), block: body };
+function returned(node: SyntaxNode): { object: SyntaxNode | null; block: SyntaxNode | null } {
+  const body = bare(field(node, 'body'));
+
+  if (body?.type !== 'statement_block') return { object: body, block: null };
+
+  return {
+    object: bare(
+      children(
+        children(body)
+          .filter((node) => node.type === 'return_statement')
+          .at(-1),
+      )[0],
+    ),
+    block: body,
+  };
 }
 
 /** Noms donnés au magasin dans une fabrique : `(store)` ou `({ value, load })`. */
-interface Names { self: string[]; members: Set<string>; config?: { name?: string; members: Set<string>; prefix: string } }
+interface Names {
+  self: string[];
+  members: Set<string>;
+  config?: { name?: string; members: Set<string>; prefix: string };
+}
 
-const swap = (text: string, n: Names): string => {
-  let s = text;
-  for (const x of n.self) s = s.replace(new RegExp(`(?<![\\w$.'"])${x}\\b(?!\\s*:)`, 'g'), 'this');
-  if (n.members.size) s = s.replace(new RegExp(`(?<![\\w$.'"])(${[...n.members].map((m) => m.replace(/\$/g, '\\$')).join('|')})\\b(?!\\s*:)`, 'g'), 'this.$1');
-  return s;
+const swap = (text: string, names: Names): string => {
+  let otherText = text;
+
+  for (const item of names.self)
+    otherText = otherText.replace(new RegExp(`(?<![\\w$.'"])${item}\\b(?!\\s*:)`, 'g'), 'this');
+  if (names.members.size)
+    otherText = otherText.replace(
+      new RegExp(
+        `(?<![\\w$.'"])(${[...names.members].map((member) => member.replace(DOLLARS, '\\$')).join('|')})\\b(?!\\s*:)`,
+        'g',
+      ),
+      'this.$1',
+    );
+
+  return otherText;
 };
 
 /** Récrit une fonction écrite dans une fabrique comme si c'était une méthode du magasin. */
-function asMethod(fn: Fn, n: Names): Fn {
-  for (const c of fn.calls) {
-    const cfg = n.config;
+function asMethod(callable: Callable, names: Names): Callable {
+  for (const call of callable.calls) {
+    const config = names.config;
+
     // `const loadOne = config.loadOne; … loadOne(id)`
-    const alias = c.recv === undefined && cfg?.name && new RegExp(`^${cfg.name}\\.(\\w+)$`).exec(fn.locals[c.name]?.text ?? '')?.[1];
-    if (alias) { c.recv = 'this'; c.name = cfg!.prefix + alias; continue; }
-    if (cfg && ((c.recv !== undefined && c.recv === cfg.name) || (c.recv === undefined && cfg.members.has(c.name)))) { c.recv = 'this'; c.name = cfg.prefix + c.name; continue; }
-    if (c.recv === undefined) { if (n.members.has(c.name)) c.recv = 'this'; } else c.recv = swap(c.recv, n);
-    for (const a of c.args) a.text = swap(a.text, n);
+    const alias =
+      call.receiver === undefined &&
+      config?.name &&
+      new RegExp(`^${config.name}\\.(\\w+)$`).exec(callable.locals[call.name]?.text ?? '')?.[1];
+
+    if (alias) {
+      call.receiver = 'this';
+      call.name = config!.prefix + alias;
+      continue;
+    }
+
+    if (
+      config &&
+      ((call.receiver !== undefined && call.receiver === config.name) ||
+        (call.receiver === undefined && config.members.has(call.name)))
+    ) {
+      call.receiver = 'this';
+      call.name = config.prefix + call.name;
+      continue;
+    }
+
+    if (call.receiver === undefined) {
+      if (names.members.has(call.name)) call.receiver = 'this';
+    } else call.receiver = swap(call.receiver, names);
+    for (const argument of call.argumentList) argument.text = swap(argument.text, names);
   }
-  for (const l of fn.loops) l.over = swap(l.over, n);
-  for (const l of Object.values(fn.locals)) l.text = swap(l.text, n);
-  fn.body = swap(fn.body, n);
-  return fn;
+
+  for (const loop of callable.loops) loop.over = swap(loop.over, names);
+  for (const local of Object.values(callable.locals)) local.text = swap(local.text, names);
+  callable.body = swap(callable.body, names);
+
+  return callable;
 }
 
 /** Un magasin `signalStore(…)`, ou un morceau réutilisable `signalStoreFeature(…)`, lu comme une classe. */
-export function signalStore(name: string, v: N | null, file: string, at: N, root: N, tools: Tools, owner?: N): TypeDecl | undefined {
-  const kind = callee(v);
-  if (kind !== 'signalStore' && kind !== 'signalStoreFeature') return undefined;
-  const t = emptyType(name, 'class', 'typescript', file, at);
-  t.annotations = [annotation(kind, kind)];
-  const add = (f: ReturnType<typeof mkField>) => { if (!t.fields.some((x) => x.name === f.name)) t.fields.push(f); };
-  const params = (f: N) => kids(fld(f, 'parameters') ?? fld(f, 'parameter'));
+export function signalStore(
+  name: string,
+  node: SyntaxNode | null,
+  file: string,
+  at: SyntaxNode,
+  root: SyntaxNode,
+  tools: Tools,
+  owner?: SyntaxNode,
+): TypeDeclaration | undefined {
+  return new SignalStoreReader(root, tools, owner).run(name, node, file, at);
+}
 
+class SignalStoreReader {
+  private readonly tools: Tools;
+  private readonly owner: SyntaxNode | undefined;
+  private readonly root: SyntaxNode;
+  private type!: TypeDeclaration;
   // `withX(config)` : ses appels à `config.load()` visent la fonction que donne le magasin.
-  let config: Names['config'];
-  if (owner) {
-    const p = params(owner)[0]; const pat = p && (fld(p, 'pattern') ?? p);
-    if (pat) config = { name: pat.type === 'identifier' ? pat.text : undefined, members: new Set(pat.type === 'object_pattern' ? kids(pat).map((k) => k.text.split(/[:=\s]/)[0]) : []), prefix: `$${name}$` };
+  private config: Names['config'] | undefined;
+
+  constructor(root: SyntaxNode, tools: Tools, owner?: SyntaxNode) {
+    this.tools = tools;
+    this.owner = owner;
+    this.root = root;
   }
 
-  const names = (f: N, block: N | null): Names => {
-    const n: Names = { self: [], members: new Set(), config };
-    params(f).forEach((p, i) => {
-      const pat = fld(p, 'pattern') ?? (p.type === 'identifier' ? p : null);
-      // `(store, http = inject(Http))` : un service donné par défaut est un champ comme un autre.
-      const type = injected(fld(p, 'value'));
-      if (pat?.type === 'identifier' && i > 0) { n.members.add(pat.text); add(mkField(pat.text, type || (fld(p, 'type')?.text.replace(/^:\s*/, '') ?? ''), p, { visibility: 'private', init: compact(fld(p, 'value')) })); }
-      else if (pat?.type === 'identifier') n.self.push(pat.text);
-      else for (const k of kids(pat)) n.members.add((k.type === 'pair_pattern' ? fld(k, 'key')! : k).text.split(/[=\s]/)[0]);
-    });
-    for (const k of kids(block)) {
-      if (k.type === 'function_declaration') n.members.add(fld(k, 'name')!.text);
-      for (const d of kids(k).filter((x) => x.type === 'variable_declarator')) if (isFn(fld(d, 'value')) || injected(fld(d, 'value'))) n.members.add(fld(d, 'name')!.text);
-    }
-    return n;
-  };
-  const method = (key: string, at: N, f: N, n: Names, hidden = false) => {
-    const m = asMethod(tools.fill(emptyFn(key, 'method', at), f), n);
-    if (hidden || key.startsWith('_') || key.startsWith('$')) m.visibility = 'private';
-    if (!t.methods.some((x) => x.name === key)) t.methods.push(m);
-  };
-  const objectNamed = (id: string): N | null => {
-    for (const scope of [owner, root]) for (const d of scope?.descendantsOfType('variable_declarator') ?? []) if (d && fld(d, 'name')?.text === id) return bare(fld(d, 'value'));
-    return null;
-  };
+  run(name: string, node: SyntaxNode | null, file: string, at: SyntaxNode): TypeDeclaration | undefined {
+    const kind = callee(node);
 
-  const feature = (x: N | null): void => {
-    const f = bare(x); const kind = callee(f);
-    if (!f || !kind) return;
-    const a = kids(fld(f, 'arguments')); const first = bare(a[0]);
-    if (kind === 'withFeature') { if (isFn(first)) { const r = returned(first); const n = names(first, r.block); custom(r.obj, n); } return; }
-    if (kind === 'withState') {
-      let o = isFn(first) ? returned(first).obj : first;
-      if (o?.type === 'identifier') o = objectNamed(o.text);
-      for (const p of kids(o)) { const k = fld(p, 'key')?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : ''); if (k) add(mkField(k, '', p, { init: compact(fld(p, 'value')), annotations: [annotation('état', '')] })); }
+    if (kind !== 'signalStore' && kind !== 'signalStoreFeature') return undefined;
+
+    this.type = emptyType(name, 'class', 'typescript', file, at);
+
+    this.type.annotations = [annotation(kind, kind)];
+
+    if (this.owner) {
+      const node = this.parametersOf(this.owner)[0];
+      const pattern = node && (field(node, 'pattern') ?? node);
+
+      if (pattern)
+        this.config = {
+          name: pattern.type === 'identifier' ? pattern.text : undefined,
+          members: new Set(
+            pattern.type === 'object_pattern'
+              ? children(pattern).map((node) => node.text.split(KEY_END)[0])
+              : [],
+          ),
+          prefix: `$${name}$`,
+        };
+    }
+
+    children(field(node!, 'arguments')).forEach(this.feature);
+
+    return this.type;
+  }
+
+  private readonly feature = (bareNode: SyntaxNode | null): void => {
+    const node = bare(bareNode);
+    const kind = callee(node);
+
+    if (!node || !kind) return;
+    const nodes = children(field(node, 'arguments'));
+    const first = bare(nodes[0]);
+
+    if (kind === 'withFeature') {
+      if (isFunction(first)) {
+        const store = returned(first);
+        const names = this.names(first, store.block);
+
+        this.custom(store.object, names);
+      }
+
       return;
     }
-    if (kind === 'withEntities') { for (const k of ['entities', 'entityMap', 'ids']) add(mkField(k, '', f, { annotations: [annotation('état', '')] })); return; }
-    if (!/^with(Computed|LinkedState|Props|Methods|Hooks)$/.test(kind)) { custom(f, { self: [], members: new Set() }); return; }
-    const r = isFn(first) ? returned(first) : { obj: first, block: null };
-    const n: Names = isFn(first) ? names(first, r.block) : { self: [], members: new Set(), config };
-    for (const k of kids(r.block)) {
-      if (isFn(k)) method(fld(k, 'name')!.text, k, k, n, true);
-      for (const d of kids(k).filter((q) => q.type === 'variable_declarator')) { const v = bare(fld(d, 'value')); if (isFn(v)) method(fld(d, 'name')!.text, d, v, n, true); else if (injected(v)) add(mkField(fld(d, 'name')!.text, injected(v), d, { visibility: 'private', init: compact(v) })); }
+
+    if (kind === 'withState') {
+      this.readState(first);
+
+      return;
     }
-    for (const p of kids(r.obj)) {
-      const key = (fld(p, 'key') ?? fld(p, 'name'))?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : '');
-      const val = p.type === 'method_definition' ? p : bare(fld(p, 'value'));
-      if (!key) continue;
-      if (p.type === 'shorthand_property_identifier') { const m = t.methods.find((q) => q.name === key); if (m) m.visibility = 'public'; continue; }
-      if (/^with(Methods|Hooks)$/.test(kind) && isFn(val)) {
-        const own = kind === 'withHooks' && !isFn(first) ? { ...n, self: params(val).map((q) => (fld(q, 'pattern') ?? q).text) } : n;
-        method(key, p, val, own);
-      } else if (val) add(mkField(key, injected(val), p, { init: swap(compact(val, 6000), n), visibility: key.startsWith('_') ? 'private' : 'public', annotations: kind === 'withComputed' ? [annotation('computed', '')] : [] }));
+
+    if (kind === 'withEntities') {
+      for (const key of ['entities', 'entityMap', 'ids'])
+        this.add(makeField(key, '', node, { annotations: [annotation('état', '')] }));
+
+      return;
+    }
+
+    if (!STORE_FEATURE_WITH_MEMBERS.test(kind)) {
+      this.custom(node, { self: [], members: new Set() });
+
+      return;
+    }
+
+    const store = isFunction(first) ? returned(first) : { object: first, block: null };
+
+    const names: Names = isFunction(first)
+      ? this.names(first, store.block)
+      : { self: [], members: new Set(), config: this.config };
+
+    this.readBlock(store, names);
+
+    for (const node of children(store.object)) {
+      this.readProperty(node, kind, first, names);
     }
   };
+
+  private readProperty(node: SyntaxNode, kind: string, first: SyntaxNode | null, names: Names): void {
+    const key =
+      (field(node, 'key') ?? field(node, 'name'))?.text ??
+      (node.type === 'shorthand_property_identifier' ? node.text : '');
+
+    const value = node.type === 'method_definition' ? node : bare(field(node, 'value'));
+
+    if (!key) return;
+
+    if (node.type === 'shorthand_property_identifier') {
+      const callable = this.type.methods.find((callable) => callable.name === key);
+
+      if (callable) callable.visibility = 'public';
+
+      return;
+    }
+
+    if (STORE_FEATURE_WITH_FUNCTIONS.test(kind) && isFunction(value)) {
+      const own =
+        kind === 'withHooks' && !isFunction(first)
+          ? { ...names, self: this.parametersOf(value).map((node) => (field(node, 'pattern') ?? node).text) }
+          : names;
+
+      this.method(key, node, value, own);
+    } else if (value)
+      this.add(
+        makeField(key, injected(value), node, {
+          initializer: swap(compact(value, MAX_INITIALIZER_TEXT), names),
+          visibility: key.startsWith('_') ? 'private' : 'public',
+          annotations: kind === 'withComputed' ? [annotation('computed', '')] : [],
+        }),
+      );
+  }
+
+  private readBlock(store: { object: SyntaxNode | null; block: SyntaxNode | null }, names: Names): void {
+    for (const node of children(store.block)) {
+      if (isFunction(node)) this.method(field(node, 'name')!.text, node, node, names, true);
+
+      for (const otherNode of children(node).filter((node) => node.type === 'variable_declarator')) {
+        const innerNode = bare(field(otherNode, 'value'));
+
+        if (isFunction(innerNode))
+          this.method(field(otherNode, 'name')!.text, otherNode, innerNode, names, true);
+        else if (injected(innerNode))
+          this.add(
+            makeField(field(otherNode, 'name')!.text, injected(innerNode), otherNode, {
+              visibility: 'private',
+              initializer: compact(innerNode),
+            }),
+          );
+      }
+    }
+  }
+
+  private readState(first: SyntaxNode | null): void {
+    let node = isFunction(first) ? returned(first).object : first;
+
+    if (node?.type === 'identifier') node = this.objectNamed(node.text);
+
+    for (const otherNode of children(node)) {
+      const key =
+        field(otherNode, 'key')?.text ??
+        (otherNode.type === 'shorthand_property_identifier' ? otherNode.text : '');
+
+      if (key)
+        this.add(
+          makeField(key, '', otherNode, {
+            initializer: compact(field(otherNode, 'value')),
+            annotations: [annotation('état', '')],
+          }),
+        );
+    }
+  }
+
+  private add(field: ReturnType<typeof makeField>): void {
+    if (!this.type.fields.some((otherField) => otherField.name === field.name)) this.type.fields.push(field);
+  }
+
+  private parametersOf(node: SyntaxNode): SyntaxNode[] {
+    return children(field(node, 'parameters') ?? field(node, 'parameter'));
+  }
+
+  private names(node: SyntaxNode, block: SyntaxNode | null): Names {
+    const names: Names = { self: [], members: new Set(), config: this.config };
+
+    this.parametersOf(node).forEach((node, index) => {
+      const pattern = field(node, 'pattern') ?? (node.type === 'identifier' ? node : null);
+      // `(store, http = inject(Http))` : un service donné par défaut est un champ comme un autre.
+      const type = injected(field(node, 'value'));
+
+      if (pattern?.type === 'identifier' && index > 0) {
+        names.members.add(pattern.text);
+
+        this.add(
+          makeField(pattern.text, type || (field(node, 'type')?.text.replace(TYPE_COLON, '') ?? ''), node, {
+            visibility: 'private',
+            initializer: compact(field(node, 'value')),
+          }),
+        );
+      } else if (pattern?.type === 'identifier') names.self.push(pattern.text);
+      else
+        for (const node of children(pattern))
+          names.members.add(
+            (node.type === 'pair_pattern' ? field(node, 'key')! : node).text.split(VALUE_START)[0],
+          );
+    });
+
+    for (const node of children(block)) {
+      if (node.type === 'function_declaration') names.members.add(field(node, 'name')!.text);
+      for (const otherNode of children(node).filter((bareNode) => bareNode.type === 'variable_declarator'))
+        if (isFunction(field(otherNode, 'value')) || injected(field(otherNode, 'value')))
+          names.members.add(field(otherNode, 'name')!.text);
+    }
+
+    return names;
+  }
+
+  private method(key: string, at: SyntaxNode, node: SyntaxNode, names: Names, hidden = false): void {
+    const callable = asMethod(this.tools.fill(emptyCallable(key, 'method', at), node), names);
+
+    if (hidden || key.startsWith('_') || key.startsWith('$')) callable.visibility = 'private';
+    if (!this.type.methods.some((callable) => callable.name === key)) this.type.methods.push(callable);
+  }
+
+  private objectNamed(id: string): SyntaxNode | null {
+    for (const scope of [this.owner, this.root])
+      for (const node of scope?.descendantsOfType('variable_declarator') ?? [])
+        if (node && field(node, 'name')?.text === id) return bare(field(node, 'value'));
+
+    return null;
+  }
+
   /** `withServerResource({ load: () => … })` : un parent, et les fonctions qu'on lui confie. */
-  const custom = (f: N | null, n: Names): void => {
-    const name = callee(f);
-    if (!/^with[A-Z]\w*$/.test(name)) return;
-    if (!t.extends.includes(name)) t.extends.push(name);
-    for (const a of kids(fld(f!, 'arguments'))) for (const p of kids(bare(a))) {
-      const v = p.type === 'method_definition' ? p : bare(fld(p, 'value')); const k = (fld(p, 'key') ?? fld(p, 'name'))?.text;
-      if (k && isFn(v)) method(`$${name}$${k}`, p, v, { ...n, config }, true);
-    }
-  };
-  kids(fld(v!, 'arguments')).forEach(feature);
-  return t;
+  private custom(node: SyntaxNode | null, names: Names): void {
+    const name = callee(node);
+
+    if (!STORE_FEATURE.test(name)) return;
+    if (!this.type.extends.includes(name)) this.type.extends.push(name);
+
+    for (const otherNode of children(field(node!, 'arguments')))
+      for (const innerNode of children(bare(otherNode))) {
+        const nestedNode =
+          innerNode.type === 'method_definition' ? innerNode : bare(field(innerNode, 'value'));
+
+        const key = (field(innerNode, 'key') ?? field(innerNode, 'name'))?.text;
+
+        if (key && isFunction(nestedNode))
+          this.method(`$${name}$${key}`, innerNode, nestedNode, { ...names, config: this.config }, true);
+      }
+  }
 }

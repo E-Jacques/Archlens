@@ -1,59 +1,292 @@
 // Atelier Mermaid : partir d'un diagramme du dépôt, d'un fichier ou d'une page blanche.
 import { useRef, useState } from 'preact/hooks';
 import { copy, toast } from '../lib/actions.ts';
-import { Ico } from '../lib/icons.tsx';
+import { Icon } from '../lib/icons.tsx';
 import { Term } from '../lib/pop.tsx';
-import { n } from '../lib/text.ts';
+import { counted } from '../lib/text.ts';
 import { packagesOf, typesOf } from './classes.ts';
-import { V } from './data.ts';
+import { VIEW } from './data.ts';
 import { code } from './map.ts';
 import { sourceOf } from './modules.tsx';
-import { Diagram, Page, type DiagramResult } from './parts.tsx';
+import { Diagram, Page, type DiagramResult, type Children } from './parts.tsx';
 import { ui } from './state.ts';
 
+const TYPING_DELAY = 400;
+
+const MERMAID_FENCE = /^[ \t]*```\s*mermaid[^\n]*\n([\s\S]*?)^[ \t]*```/m;
+const ERROR_LINE = /line (\d+)/i;
+
 const rows = (id: string) => typesOf(id);
+
 const all: [string, () => string][] = [
-  ['Modules du dépôt', () => V.diagrams.carte], ...(V.diagrams.sequence ? [['Séquence des échanges', () => V.diagrams.sequence!] as [string, () => string]] : []),
-  ...V.systems.filter((s) => s.modules.length > 1 && s.modules.flatMap(rows).length > 1).map((s): [string, () => string] => [`Classes du système ${s.name}`, () => sourceOf(s.modules.flatMap(rows), { byModule: true }).src]),
-  ...code.filter((p) => p.types > 1).map((p): [string, () => string] => [`Classes de ${p.name}`, () => sourceOf(rows(p.id)).src]),
-  ...V.projects.filter((p) => p.diagram && packagesOf(p.id).length > 1).map((p): [string, () => string] => [`Packages de ${p.name}`, () => p.diagram!]),
-  ...V.patterns.map((p): [string, () => string] => [`${p.pattern} : ${p.subject}`, () => p.diagram]),
+  ['Modules du dépôt', () => VIEW.diagrams.carte],
+  ...(VIEW.diagrams.sequence
+    ? [['Séquence des échanges', () => VIEW.diagrams.sequence!] as [string, () => string]]
+    : []),
+  ...VIEW.systems
+    .filter((system) => system.modules.length > 1 && system.modules.flatMap(rows).length > 1)
+    .map((system): [string, () => string] => [
+      `Classes du système ${system.name}`,
+      () => sourceOf(system.modules.flatMap(rows), { byModule: true }).source,
+    ]),
+  ...code
+    .filter((project) => project.types > 1)
+    .map((project): [string, () => string] => [
+      `Classes de ${project.name}`,
+      () => sourceOf(rows(project.id)).source,
+    ]),
+  ...VIEW.projects
+    .filter((project) => project.diagram && packagesOf(project.id).length > 1)
+    .map((project): [string, () => string] => [`Packages de ${project.name}`, () => project.diagram!]),
+  ...VIEW.patterns.map((project): [string, () => string] => [
+    `${project.pattern} : ${project.subject}`,
+    () => project.diagram,
+  ]),
 ];
 
-export function Workshop() {
-  const [from] = useState(() => { const d = ui.draft; ui.draft = undefined; return d; });
-  const [text, setText] = useState(() => from?.src ?? all[0][1]());
-  const [src, setSrc] = useState(text);
+/** Le texte Mermaid, et le dessin qui le suit avec un peu de retard. */
+function useSource() {
+  const [from] = useState(() => {
+    const draft = ui.draft;
+
+    ui.draft = undefined;
+
+    return draft;
+  });
+
+  const [text, setText] = useState(() => from?.source ?? all[0][1]());
+  const [source, setSource] = useState(text);
   const [result, setResult] = useState<DiagramResult>({});
-  const [over, setOver] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+
   // Oublier l'erreur d'avant : un diagramme caché ne se dessine jamais.
-  const show = (s: string) => { if (s !== src) setResult({}); setSrc(s); };
-  const type = (s: string) => { setText(s); clearTimeout(timer.current); timer.current = setTimeout(() => show(s), 400); };
-  const put = (s: string) => { clearTimeout(timer.current); setText(s); show(s); };
-  const take = async (f?: File) => { if (!f) return; const s = await f.text(); put(/^[ \t]*```\s*mermaid[^\n]*\n([\s\S]*?)^[ \t]*```/m.exec(s)?.[1] ?? s); toast(`${f.name} importé`); };
-  const blank = !src.trim();
-  const error = blank ? undefined : result.error;
-  const line = error && /line (\d+)/i.exec(error.message)?.[1];
-  const svg = blank ? undefined : result.svg;
-  const copySvg = () => { const c = svg!.cloneNode(true) as SVGSVGElement; c.style.transform = ''; void copy(new XMLSerializer().serializeToString(c), 'SVG copié'); };
+  const show = (text: string) => {
+    if (text !== source) setResult({});
+    setSource(text);
+  };
+
+  const type = (text: string) => {
+    setText(text);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => show(text), TYPING_DELAY);
+  };
+
+  const put = (text: string) => {
+    clearTimeout(timer.current);
+    setText(text);
+    show(text);
+  };
+
+  return { from, text, src: source, result, setResult, type, put };
+}
+
+function copySvg(svg: SVGSVGElement): void {
+  const element = svg.cloneNode(true) as SVGSVGElement;
+
+  element.style.transform = '';
+  void copy(new XMLSerializer().serializeToString(element), 'SVG copié');
+}
+
+/** Un fichier déposé sur l'atelier s'importe. */
+function DropZone({ take, children }: { take: (file?: File) => Promise<void>; children: Children }) {
+  const [over, setOver] = useState(false);
+
   return (
-    <Page title="Diagrammes" lead={<>{'Écrivez ou importez du '}<Term of="mermaid">Mermaid</Term>{', le dessin suit pendant que vous tapez.'}</>}>
-      <div class="puces outils">
-        <select aria-label="Partir d’un diagramme du dépôt" onChange={(e) => { const i = e.currentTarget.value; if (i) put(all[Number(i)][1]()); }}>{from ? <option value="">{from.name}</option> : null}{all.map(([l], i) => <option key={i} value={i}>{l}</option>)}</select>
-        <label class="btn" for="fichier">Importer un fichier</label><input class="cache" id="fichier" type="file" accept=".mmd,.mermaid,.md,.txt" onChange={(e) => { void take(e.currentTarget.files?.[0]); e.currentTarget.value = ''; }} />
-      </div>
-      <div class={`cols atelier${over ? ' depot' : ''}`} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); void take(e.dataTransfer?.files[0]); }}>
-        <section><label class="gras" for="code-mermaid">Code Mermaid</label><textarea id="code-mermaid" spellcheck={false} value={text} onInput={(e) => type(e.currentTarget.value)} /><p class="mal erreur" role="alert">{error ? <><Ico name="critique" /><span>{`${line ? `Ligne ${line} : ` : ''}archlens ne comprend pas ce passage. Exemple de lien : client --> serveur`}</span></> : null}</p></section>
-        <section class="pan">
-          <div class="entre"><span class="soft grow">{svg && result.nodes ? `${n(result.nodes, 'bloc')}, ${n(result.edges!, 'lien')}` : ''}</span><button class="btn" disabled={!svg} onClick={copySvg}>Copier en SVG</button><button class="cta petit" onClick={() => copy(text, 'Mermaid copié')}>Copier le Mermaid</button></div>
-          {blank ? <div class="attente"><h2>Page blanche</h2><p class="soft">Collez du Mermaid à gauche, importez un fichier ou partez d’un des diagrammes du dépôt.</p></div> : <>
-            {error ? <div class="attente"><h2>Le dessin attend une correction</h2><p class="soft">Dès que la ligne signalée est juste, le diagramme revient.</p></div> : null}
-            <div class="toile" hidden={!!error}><Diagram src={src} name="diagramme" max={620} onresult={setResult} /></div>
-          </>}
-        </section>
-      </div>
-      <p class="soft">{'Pour savoir si le code suit un schéma cible : '}<code>archlens import cible.mmd</code></p>
+    <div
+      class={`cols atelier${over ? ' depot' : ''}`}
+      onDragOver={(event) => {
+        event.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(event) => {
+        event.preventDefault();
+        setOver(false);
+        void take(event.dataTransfer?.files[0]);
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function Workshop() {
+  const { from, text, src: source, result, setResult, type, put } = useSource();
+
+  const take = async (file?: File) => {
+    if (!file) return;
+    const text = await file.text();
+
+    put(MERMAID_FENCE.exec(text)?.[1] ?? text);
+    toast(`${file.name} importé`);
+  };
+
+  const blank = !source.trim();
+  const error = blank ? undefined : result.error;
+  const line = error && ERROR_LINE.exec(error.message)?.[1];
+  const svg = blank ? undefined : result.svg;
+
+  return (
+    <Page title="Diagrammes" lead={<WorkshopLead />}>
+      <Sources put={put} from={from} take={take} />
+      <DropZone take={take}>
+        <Editor text={text} type={type} error={error} line={line} />
+        <Result
+          svg={svg}
+          result={result}
+          copySvg={() => copySvg(svg!)}
+          text={text}
+          blank={blank}
+          error={error}
+          source={source}
+          setResult={setResult}
+        />
+      </DropZone>
+      <p class="soft">
+        {'Pour savoir si le code suit un schéma cible : '}
+        <code>archlens import cible.mmd</code>
+      </p>
     </Page>
+  );
+}
+
+function WorkshopLead() {
+  return (
+    <>
+      {'Écrivez ou importez du '}
+      <Term of="mermaid">Mermaid</Term>
+      {', le dessin suit pendant que vous tapez.'}
+    </>
+  );
+}
+
+function DepotDiagrams() {
+  return (
+    <>
+      {all.map(([label], index) => (
+        <option key={index} value={index}>
+          {label}
+        </option>
+      ))}
+    </>
+  );
+}
+
+function Sources({
+  put,
+  from,
+  take,
+}: {
+  put: (text: string) => void;
+  from: { name: string; source: string } | undefined;
+  take: (file?: File) => Promise<void>;
+}) {
+  return (
+    <div class="puces outils">
+      <select
+        aria-label="Partir d’un diagramme du dépôt"
+        onChange={(event) => {
+          const name = event.currentTarget.value;
+
+          if (name) put(all[Number(name)][1]());
+        }}
+      >
+        {from ? <option value="">{from.name}</option> : null}
+        <DepotDiagrams />
+      </select>
+      <label class="btn" for="fichier">
+        Importer un fichier
+      </label>
+      <input
+        class="cache"
+        id="fichier"
+        type="file"
+        accept=".mmd,.mermaid,.md,.txt"
+        onChange={(event) => {
+          void take(event.currentTarget.files?.[0]);
+          event.currentTarget.value = '';
+        }}
+      />
+    </div>
+  );
+}
+
+interface EditorProps {
+  text: string;
+  type: (text: string) => void;
+  error: Error | undefined;
+  line: string | undefined;
+}
+
+function Editor({ text, type, error, line }: EditorProps) {
+  return (
+    <section>
+      <label class="gras" for="code-mermaid">
+        Code Mermaid
+      </label>
+      <textarea
+        id="code-mermaid"
+        spellcheck={false}
+        value={text}
+        onInput={(event) => type(event.currentTarget.value)}
+      />
+      <p class="mal erreur" role="alert">
+        {error ? (
+          <>
+            <Icon name="critique" />
+            <span>{`${line ? `Ligne ${line} : ` : ''}archlens ne comprend pas ce passage. Exemple de lien : client --> serveur`}</span>
+          </>
+        ) : null}
+      </p>
+    </section>
+  );
+}
+
+interface ResultProps {
+  svg: SVGSVGElement | undefined;
+  result: DiagramResult;
+  copySvg: () => void;
+  text: string;
+  blank: boolean;
+  error: Error | undefined;
+  source: string;
+  setResult: (value: DiagramResult) => void;
+}
+
+function Result({ svg, result, copySvg, text, blank, error, source, setResult }: ResultProps) {
+  return (
+    <section class="pan">
+      <div class="entre">
+        <span class="soft grow">
+          {svg && result.nodes ? `${counted(result.nodes, 'bloc')}, ${counted(result.edges!, 'lien')}` : ''}
+        </span>
+        <button class="btn" disabled={!svg} onClick={copySvg}>
+          Copier en SVG
+        </button>
+        <button class="cta petit" onClick={() => copy(text, 'Mermaid copié')}>
+          Copier le Mermaid
+        </button>
+      </div>
+      {blank ? (
+        <div class="attente">
+          <h2>Page blanche</h2>
+          <p class="soft">
+            Collez du Mermaid à gauche, importez un fichier ou partez d’un des diagrammes du dépôt.
+          </p>
+        </div>
+      ) : (
+        <>
+          {error ? (
+            <div class="attente">
+              <h2>Le dessin attend une correction</h2>
+              <p class="soft">Dès que la ligne signalée est juste, le diagramme revient.</p>
+            </div>
+          ) : null}
+          <div class="toile" hidden={!!error}>
+            <Diagram source={source} name="diagramme" max={620} onresult={setResult} />
+          </div>
+        </>
+      )}
+    </section>
   );
 }
