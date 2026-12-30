@@ -47,19 +47,7 @@ async function view(a: Extract<Ask, { kind: 'analyse' }>): Promise<View> {
       })
     ).view;
 
-  const gh = gitHub(
-    (p, signal) =>
-      fetch(`https://api.github.com/${p}`, {
-        signal,
-        headers: {
-          accept: 'application/vnd.github+json',
-          'user-agent': 'archlens',
-          'x-github-api-version': '2022-11-28',
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
-        },
-      }),
-    () => !!token,
-  );
+  const gh = client(token);
 
   const t = await gh.target(q.repo, q.number, '');
 
@@ -75,6 +63,22 @@ async function view(a: Extract<Ask, { kind: 'analyse' }>): Promise<View> {
       }),
     ),
     o.onProgress,
+  );
+}
+
+function client(token: string | undefined) {
+  return gitHub(
+    (p, signal) =>
+      fetch(`https://api.github.com/${p}`, {
+        signal,
+        headers: {
+          accept: 'application/vnd.github+json',
+          'user-agent': 'archlens',
+          'x-github-api-version': '2022-11-28',
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
+      }),
+    () => !!token,
   );
 }
 

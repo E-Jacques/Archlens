@@ -71,109 +71,146 @@ interface Body {
   bytes(): Promise<Uint8Array>;
 }
 
-/** Fichiers ordinaires d'un tar (ustar, avec les extensions pax et GNU pour les noms longs), sans tout garder en mémoire. */
-async function* entries(tar: ReadableStream<Uint8Array>): AsyncGenerator<[string, Body]> {
-  const reader = tar.getReader();
-  let buf: Uint8Array = new Uint8Array(0);
-  let at = 0;
+/** Un en-tête de tar, réduit à ce qui sert ici. */
+interface Header {
+  type: string;
+  size: number;
+  name: string;
+}
 
-  /** Les `n` octets suivants, ou rien si l'archive est finie. `keep` à faux : on les saute. */
-  const take = async (n: number, keep = true): Promise<Uint8Array | undefined> => {
+// Format ustar : des blocs de 512 octets, et des champs à place fixe dans l'en-tête.
+const BLOCK_SIZE = 512;
+const NAME_FIELD = { from: 0, length: 100 };
+const SIZE_FIELD = { from: 124, length: 12 };
+const PREFIX_FIELD = { from: 345, length: 155 };
+const TYPE_OFFSET = 156;
+
+const REGULAR_FILE = '0';
+const PAX_HEADER = 'x';
+const PAX_GLOBAL_HEADER = 'g';
+const GNU_LONG_NAME = 'L';
+
+const SPACE_CODE = 32;
+const PAX_PATH = 'path=';
+const TRUNCATED = 'fin inattendue';
+
+function field(b: Uint8Array, { from, length }: { from: number; length: number }): string {
+  const s = b.subarray(from, from + length);
+  const end = s.indexOf(0);
+
+  return text.decode(end < 0 ? s : s.subarray(0, end));
+}
+
+/** Le chemin donné par un enregistrement pax : « longueur clé=valeur\n », la longueur étant en octets. */
+function paxPath(b: Uint8Array): string | undefined {
+  let found: string | undefined;
+
+  for (let i = 0; i < b.length;) {
+    const space = b.indexOf(SPACE_CODE, i);
+    const length = parseInt(text.decode(b.subarray(i, space)), 10);
+
+    if (!(length > 0)) break;
+    const line = text.decode(b.subarray(space + 1, i + length - 1));
+
+    if (line.startsWith(PAX_PATH)) found = line.slice(PAX_PATH.length);
+    i += length;
+  }
+
+  return found;
+}
+
+function parseHeader(head: Uint8Array): Header {
+  const size = parseInt(field(head, SIZE_FIELD).trim() || '0', 8);
+
+  if (!Number.isSafeInteger(size)) throw new Error('en-tête invalide');
+  const prefix = field(head, PREFIX_FIELD);
+  const name = field(head, NAME_FIELD);
+
+  return {
+    type: String.fromCharCode(head[TYPE_OFFSET] || REGULAR_FILE.charCodeAt(0)),
+    size,
+    name: prefix ? `${prefix}/${name}` : name,
+  };
+}
+
+/** Lit un flux d'octets par morceaux de la taille demandée. */
+class ByteReader {
+  readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
+  #buffer: Uint8Array = new Uint8Array(0);
+  #at = 0;
+
+  constructor(stream: ReadableStream<Uint8Array>) {
+    this.#reader = stream.getReader();
+  }
+
+  /** Les `n` octets suivants, ou rien si le flux est fini. `keep` à faux : on les saute. */
+  async take(n: number, keep = true): Promise<Uint8Array | undefined> {
     const out = new Uint8Array(keep ? n : 0);
 
     for (let got = 0; got < n;) {
-      if (at === buf.length) {
-        const r = await reader.read();
+      if (this.#at === this.#buffer.length) {
+        const r = await this.#reader.read();
 
         if (r.done) {
-          if (got) throw new Error('fin inattendue');
+          if (got) throw new Error(TRUNCATED);
 
           return undefined;
         }
 
-        [buf, at] = [r.value, 0];
+        [this.#buffer, this.#at] = [r.value, 0];
         continue;
       }
 
-      const k = Math.min(n - got, buf.length - at);
+      const k = Math.min(n - got, this.#buffer.length - this.#at);
 
-      if (keep) out.set(buf.subarray(at, at + k), got);
+      if (keep) out.set(this.#buffer.subarray(this.#at, this.#at + k), got);
       got += k;
-      at += k;
+      this.#at += k;
     }
 
     return out;
-  };
+  }
 
-  const str = (b: Uint8Array, from: number, len: number) => {
-    const s = b.subarray(from, from + len);
-    const end = s.indexOf(0);
+  /** Vide la fin du flux, sinon la décompression ne signale pas une archive tronquée. */
+  async drain(): Promise<void> {
+    while (!(await this.#reader.read()).done);
+  }
+}
 
-    return text.decode(end < 0 ? s : s.subarray(0, end));
-  };
-
-  let long: string | undefined;
+/** Fichiers ordinaires d'un tar (ustar, avec les extensions pax et GNU pour les noms longs), sans tout garder en mémoire. */
+async function* entries(tar: ReadableStream<Uint8Array>): AsyncGenerator<[string, Body]> {
+  const reader = new ByteReader(tar);
+  let longName: string | undefined;
 
   for (;;) {
-    const head = await take(512);
+    const head = await reader.take(BLOCK_SIZE);
 
-    if (!head) throw new Error('fin inattendue');
+    if (!head) throw new Error(TRUNCATED);
     if (head.every((x) => x === 0)) break;
-    const size = parseInt(str(head, 124, 12).trim() || '0', 8);
+    const { type, size, name } = parseHeader(head);
+    const padding = (BLOCK_SIZE - (size % BLOCK_SIZE)) % BLOCK_SIZE;
 
-    if (!Number.isSafeInteger(size)) throw new Error('en-tête invalide');
-    const type = String.fromCharCode(head[156] || 48);
-    const pad = (512 - (size % 512)) % 512;
+    if (type === PAX_HEADER || type === GNU_LONG_NAME) {
+      const b = (await reader.take(size))!;
 
-    if (type === 'x' || type === 'L') {
-      const b = (await take(size))!;
+      longName = type === GNU_LONG_NAME ? field(b, { from: 0, length: size }) : (paxPath(b) ?? longName);
 
-      if (type === 'L') long = str(b, 0, size);
-      // Un enregistrement pax s'écrit « longueur clé=valeur\n », la longueur étant en octets.
-      else
-        for (let i = 0; i < b.length;) {
-          const sp = b.indexOf(32, i);
-          const len = parseInt(text.decode(b.subarray(i, sp)), 10);
-
-          if (!(len > 0)) break;
-          const line = text.decode(b.subarray(sp + 1, i + len - 1));
-
-          if (line.startsWith('path=')) long = line.slice(5);
-          i += len;
-        }
-
-      await take(pad, false);
+      await reader.take(padding, false);
       continue;
     }
 
-    let read = false;
+    let body: Uint8Array | undefined;
 
-    if (type === '0') {
-      const prefix = str(head, 345, 155);
-      const name = long ?? (prefix ? `${prefix}/${str(head, 0, 100)}` : str(head, 0, 100));
-      let body: Uint8Array | undefined;
+    if (type === REGULAR_FILE) {
+      const bytes = async () => (body ??= (await reader.take(size)) ?? new Uint8Array(0));
 
-      yield [
-        name,
-        {
-          size,
-          bytes: async () => {
-            if (!read) {
-              read = true;
-              body = (await take(size)) ?? new Uint8Array(0);
-            }
-
-            return body!;
-          },
-        },
-      ];
+      yield [longName ?? name, { size, bytes }];
     }
 
-    if (type !== 'g') long = undefined;
-    if (!read && size) await take(size, false);
-    if (pad) await take(pad, false);
+    if (type !== PAX_GLOBAL_HEADER) longName = undefined;
+    if (!body && size) await reader.take(size, false);
+    if (padding) await reader.take(padding, false);
   }
 
-  // Vider la fin du flux, sinon la décompression ne signale pas une archive tronquée.
-  while (!(await reader.read()).done);
+  await reader.drain();
 }

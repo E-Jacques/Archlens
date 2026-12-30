@@ -183,11 +183,7 @@ async function answer(
   if ('home' in m) return void vscode.commands.executeCommand('workbench.action.quickOpen', '>archlens: ');
 
   if ('save' in m) {
-    const uri = await vscode.window.showSaveDialog({
-      defaultUri: vscode.Uri.file(path.join(root, path.basename(m.save.name))),
-    });
-
-    if (uri) await vscode.workspace.fs.writeFile(uri, Buffer.from(m.save.text));
+    await savePage(root, m.save);
 
     return;
   }
@@ -221,6 +217,14 @@ async function answer(
       `archlens : ${m.open.file} n’est pas dans la copie de travail.`,
     );
   }
+}
+
+async function savePage(root: string, page: { name: string; text: string }): Promise<void> {
+  const uri = await vscode.window.showSaveDialog({
+    defaultUri: vscode.Uri.file(path.join(root, path.basename(page.name))),
+  });
+
+  if (uri) await vscode.workspace.fs.writeFile(uri, Buffer.from(page.text));
 }
 
 const folder = async (root: string): Promise<Folder> =>

@@ -49,7 +49,7 @@ export async function publish(
     );
   const at = `repos/${repo}`;
 
-  const post = async (p: Placement): Promise<Response> =>
+  const post: Post = async (p) =>
     p.sur === 'général'
       ? write(`${at}/issues/${number}/comments`, { body: p.corps })
       : write(`${at}/pulls/${number}/comments`, {
@@ -59,6 +59,36 @@ export async function publish(
           ...(p.sur === 'ligne' ? { line: p.ligne, side: 'RIGHT' } : { subject_type: 'file' }),
         });
 
+  return sendAll(post, remarks, places);
+}
+
+type Post = (p: Placement) => Promise<Response>;
+
+const HTTP = { unauthorized: 401, forbidden: 403, notFound: 404, unprocessable: 422 };
+
+/** Publie à la place demandée ; si elle est refusée, dit la même chose un cran plus haut. */
+async function postNearest(post: Post, p: Placement): Promise<Response> {
+  let a = await post(p);
+
+  if (a.status === HTTP.unprocessable && p.sur === 'ligne')
+    a = await post({ sur: 'fichier', fichier: p.fichier, corps: `Ligne ${p.ligne} : ${p.corps}` });
+  if (a.status === HTTP.unprocessable && p.sur !== 'général')
+    a = await post({ sur: 'général', corps: `\`${p.fichier}\` : ${p.corps}` });
+
+  return a;
+}
+
+/** Pourquoi le jeton est refusé, si c'est bien lui. */
+function tokenRefusal(status: number): string | undefined {
+  if (status === HTTP.unauthorized) return 'GitHub refuse ce jeton.';
+  if (status === HTTP.forbidden || status === HTTP.notFound)
+    return 'Ce jeton ne permet pas de commenter cette pull request. Il lui faut le droit « Pull requests : écriture ».';
+
+  return undefined;
+}
+
+/** Publie les remarques dans l'ordre, et s'arrête à la première panne qui toucherait aussi les suivantes. */
+async function sendAll(post: Post, remarks: Remark[], places: Map<string, Placement[]>): Promise<Sent[]> {
   const out: Sent[] = [];
 
   for (const r of remarks) {
@@ -70,12 +100,7 @@ export async function publish(
       let a: Response;
 
       try {
-        a = await post(p);
-        // La place est refusée : on dit la même chose un cran plus haut.
-        if (a.status === 422 && p.sur === 'ligne')
-          a = await post({ sur: 'fichier', fichier: p.fichier, corps: `Ligne ${p.ligne} : ${p.corps}` });
-        if (a.status === 422 && p.sur !== 'général')
-          a = await post({ sur: 'général', corps: `\`${p.fichier}\` : ${p.corps}` });
+        a = await postNearest(post, p);
       } catch {
         sent.error = 'GitHub ne répond pas.';
 
@@ -87,19 +112,13 @@ export async function publish(
         continue;
       }
 
-      if (a.status === 401 || a.status === 403 || a.status === 404) {
-        const why =
-          a.status === 401
-            ? 'GitHub refuse ce jeton.'
-            : 'Ce jeton ne permet pas de commenter cette pull request. Il lui faut le droit « Pull requests : écriture ».';
+      const why = tokenRefusal(a.status);
 
-        if (!out.some((s) => s.urls.length)) throw new Trouble(why, 'jeton');
-        sent.error = why;
+      sent.error = why ?? `GitHub a refusé ce commentaire (${a.status}).`;
+      if (!why) continue;
+      if (!out.some((s) => s.urls.length)) throw new Trouble(why, 'jeton');
 
-        return out;
-      }
-
-      sent.error = `GitHub a refusé ce commentaire (${a.status}).`;
+      return out;
     }
   }
 

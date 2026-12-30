@@ -210,6 +210,19 @@ export function gitChanges(root: string, baseSha: string, headSha?: string): Raw
     }
   }
 
+  countLines(parts, out);
+
+  if (!headSha)
+    for (const path of git(root, ['ls-files', '-z', '-o', '--exclude-standard'])
+      .toString()
+      .split('\0')
+      .filter(Boolean))
+      out.set(path, { path, status: 'ajouté', added: 0, removed: 0 });
+
+  return [...out.values()];
+}
+
+function countLines(parts: (args: string[]) => string[], out: Map<string, RawChange>): void {
   const num = parts(['--numstat']);
 
   for (let i = 0; i < num.length - 1; i++) {
@@ -225,13 +238,4 @@ export function gitChanges(root: string, baseSha: string, headSha?: string): Raw
 
     if (c) [c.added, c.removed] = [Number(a) || 0, Number(r) || 0];
   }
-
-  if (!headSha)
-    for (const path of git(root, ['ls-files', '-z', '-o', '--exclude-standard'])
-      .toString()
-      .split('\0')
-      .filter(Boolean))
-      out.set(path, { path, status: 'ajouté', added: 0, removed: 0 });
-
-  return [...out.values()];
 }

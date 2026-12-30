@@ -1,11 +1,12 @@
 #!/usr/bin/env node
+import type { Diagram } from '@archlens/core/mermaid/diagram.ts';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { adr, evaluate, fromFinding, parseDecision, toYaml } from '@archlens/core/decide.ts';
 import type { Inspection } from '@archlens/core/inspect.ts';
-import { conform } from '@archlens/core/mermaid/conform.ts';
+import { conform, type Conformity } from '@archlens/core/mermaid/conform.ts';
 import {
   classDiagram,
   interfacesSequence,
@@ -15,7 +16,14 @@ import {
   renderDiagram,
 } from '@archlens/core/mermaid/export.ts';
 import { parseMermaid } from '@archlens/core/mermaid/parse.ts';
-import { SEVERITIES, type Finding, type Severity, type Snapshot } from '@archlens/core/model.ts';
+import {
+  SEVERITIES,
+  type Finding,
+  type Severity,
+  type Snapshot,
+  type Project,
+  type TypeDecl,
+} from '@archlens/core/model.ts';
 import { analyzeMd, explainMd, reviewMd } from '@archlens/core/report/markdown.ts';
 import { UserError } from '@archlens/core/source/tree.ts';
 import { compareLocal, inspectLocal, situation } from '@archlens/node/repo.ts';
@@ -77,13 +85,13 @@ const slug = (s: string) =>
 
 type Format = 'md' | 'html' | 'json' | 'mermaid';
 
-async function main(argv: string[]): Promise<number> {
+/** Options et arguments de la ligne de commande. */
+function parseCommandLine(argv: string[]) {
   const str = { type: 'string' } as const;
   const bool = { type: 'boolean' } as const;
-  let parsed;
 
   try {
-    parsed = parseArgs({
+    return parseArgs({
       args: argv,
       allowPositionals: true,
       options: {
@@ -110,88 +118,320 @@ async function main(argv: string[]): Promise<number> {
   } catch (e) {
     throw new UserError(`${(e as Error).message}\nVoir « archlens --help ».`);
   }
+}
 
-  const { values: o, positionals } = parsed;
-  let [cmd, ...args] = positionals as [string | undefined, ...string[]];
+type Options = ReturnType<typeof parseCommandLine>['values'];
 
-  if (o.help) {
-    process.stdout.write(HELP);
+async function main(argv: string[]): Promise<number> {
+  const { values, positionals } = parseCommandLine(argv);
+
+  if (!values.help) return runCommand(values, positionals);
+  process.stdout.write(HELP);
+
+  return 0;
+}
+
+/** Compte rendu d'un diagramme comparé au code. `rank` le numérote quand il y en a plusieurs. */
+function conformityMd(c: Conformity, rank: string): string {
+  const g = (k: string, t: string) => {
+    const x = c.deviations.filter((d) => d.kind === k);
+
+    return x.length
+      ? [
+          `## ${t} (${x.length})`,
+          '',
+          ...x.map(
+            (d) =>
+              `- **${d.title}** — ${d.detail}${d.locs.length ? ` ${d.locs.map((l) => `\`${l.file}:${l.line}\``).join(', ')}` : ''}`,
+          ),
+          '',
+        ]
+      : [];
+  };
+
+  return [
+    `# Diagramme ${rank}comparé au code`,
+    '',
+    `${c.matched.length} élément(s) reconnu(s), ${c.respected} lien(s) respecté(s), ${c.deviations.length} écart(s).`,
+    '',
+    ...g('imprévu', 'Dans le code, pas dans le diagramme'),
+    ...g('manquant', 'Dans le diagramme, pas dans le code'),
+    ...g('inconnu', 'Éléments non reconnus'),
+  ].join('\n');
+}
+
+function runCommand(o: Options, positionals: string[]): Promise<number> {
+  return new Cli(o).run(positionals);
+}
+
+class Cli {
+  private readonly o: Options;
+  private args!: string[];
+  private readonly failOn: Severity | undefined;
+
+  constructor(o: Options) {
+    this.o = o;
+    this.failOn = this.o['fail-on'] as Severity | undefined;
+  }
+
+  async run(positionals: string[]): Promise<number> {
+    let cmd: string | undefined = positionals[0];
+
+    this.args = positionals.slice(1);
+
+    if (this.failOn && !SEVERITIES.includes(this.failOn))
+      throw new UserError(`--fail-on attend : ${SEVERITIES.join(', ')}.`);
+
+    // « archlens » seul, ou suivi d'un dossier.
+    if (!cmd || (!COMMANDS.includes(cmd) && existsSync(cmd) && statSync(cmd).isDirectory())) {
+      if (this.o.ref) [cmd, this.args] = ['analyze', cmd ? [cmd] : []];
+      else if (this.o.base || this.o.head) [cmd, this.args] = ['review', cmd ? [cmd] : []];
+      else {
+        this.arity(0);
+
+        return this.start(cmd ?? '.');
+      }
+    }
+
+    switch (cmd) {
+      case 'analyze': {
+        this.arity(1);
+
+        return this.emit(
+          await inspectLocal(this.args[0] ?? '.', { ...this.options(), ref: this.o.ref }),
+          'md',
+        );
+      }
+      case 'review':
+        return this.review();
+      case 'explain':
+        return this.explain();
+      case 'export':
+        return this.exportView();
+      case 'import':
+        return this.importDiagram();
+      case 'decide':
+        return this.decide();
+    }
+
+    throw new UserError(
+      `« ${cmd} » n’est ni une commande ni un dossier. Commandes : ${COMMANDS.join(', ')}.`,
+    );
+  }
+
+  private async exportView(): Promise<number> {
+    this.arity(2);
+    const view = this.args[0];
+
+    if (!['modules', 'interfaces', 'sequence', 'packages', 'classes', 'patterns'].includes(view))
+      throw new UserError(
+        `Vue inconnue : ${view ?? '(aucune)'}. Attendu : modules, interfaces, sequence, packages, classes, patterns.`,
+      );
+    const s = await this.snapshot(this.args[1]);
+
+    const p =
+      this.o.module &&
+      s.projects.find(
+        (x) => x.name === this.o.module || x.id === this.o.module || x.aliases.includes(this.o.module!),
+      );
+
+    if (this.o.module && !p)
+      throw new UserError(
+        `Module introuvable : ${this.o.module}. Disponibles : ${s.projects.map((x) => x.name).join(', ')}.`,
+      );
+    const types = this.selectTypes(s, p);
+
+    const named: [string, string][] = namedDiagrams(view, s, p, types);
+
+    if (!named.length) throw new UserError('Rien à exporter pour cette vue.');
+    if (this.formatOf('mermaid') === 'mermaid' && named.length === 1) this.write(named[0][1]);
+    // Un fichier .mmd ne contient qu'un diagramme : au-delà, on produit un Markdown.
+    else if (path.extname(this.o.output ?? '') === '.mmd')
+      throw new UserError(
+        `Cette vue produit ${named.length} diagrammes : utilisez une sortie .md, ou --module.`,
+      );
+    else this.write(named.map(([t, d]) => `## ${t}\n\n\`\`\`mermaid\n${d}\n\`\`\`\n`).join('\n'));
 
     return 0;
   }
 
-  const failOn = o['fail-on'] as Severity | undefined;
+  private async importDiagram(): Promise<number> {
+    this.arity(2);
+    if (!this.args[0]) throw new UserError('import attend un fichier Mermaid (.mmd ou .md).');
+    const ds = parseMermaid(this.read(this.args[0]));
 
-  if (failOn && !SEVERITIES.includes(failOn))
-    throw new UserError(`--fail-on attend : ${SEVERITIES.join(', ')}.`);
+    if (this.o.print) {
+      this.printDiagrams(ds, this.o.print);
 
-  const log = (m: string) => {
-    if (!o.quiet) process.stderr.write(m + '\n');
+      return 0;
+    }
+
+    const s = await this.snapshot(this.args[1]);
+    const res = ds.map((d) => conform(s, d));
+
+    if (this.formatOf('md') === 'json') this.write(JSON.stringify(res, null, 2));
+    else this.write(res.map((c, i) => conformityMd(c, ds.length > 1 ? `${i + 1} ` : '')).join('\n'));
+
+    return this.failOn && res.some((c) => c.deviations.length) ? 1 : 0;
+  }
+
+  private async explain(): Promise<number> {
+    this.arity(2);
+    if (!this.args[0]) throw new UserError('explain attend un nom de type.');
+    const s = await this.snapshot(this.args[1]);
+    const hits = s.types.filter((t) => t.id === this.args[0] || t.name === this.args[0]);
+
+    if (!hits.length) {
+      const near = s.types
+        .filter((t) => t.name.toLowerCase().includes(this.args[0].toLowerCase()))
+        .slice(0, 8)
+        .map((t) => t.name);
+
+      throw new UserError(
+        `Type introuvable : ${this.args[0]}.${near.length ? ` Proches : ${near.join(', ')}.` : ''}`,
+      );
+    }
+
+    this.write(hits.map((t) => explainMd(s, t.id)).join('\n---\n\n'));
+
+    return 0;
+  }
+
+  private selectTypes(s: Snapshot, p: '' | Project | undefined): TypeDecl[] {
+    let types = s.types.filter((t) => !p || t.project === p.id);
+
+    if (this.o.focus) {
+      const t = types.find((x) => x.name === this.o.focus);
+
+      if (!t) throw new UserError(`Type introuvable : ${this.o.focus}.`);
+
+      const near = new Set([
+        t.id,
+        ...s.typeEdges.filter((e) => e.from === t.id || e.to === t.id).flatMap((e) => [e.from, e.to]),
+      ]);
+
+      types = s.types.filter((x) => near.has(x.id));
+    }
+
+    return types;
+  }
+
+  private decide(): number {
+    this.arity(1);
+    if (!this.args[0])
+      throw new UserError('decide attend une fiche YAML (créée par « review --decisions <dir> »).');
+    const d = parseDecision(this.read(this.args[0]), this.args[0]);
+    const e = evaluate(d);
+
+    this.write(
+      this.formatOf('md') === 'json'
+        ? JSON.stringify({ ...d, evaluation: e }, null, 2)
+        : adr(d, e, new Date().toISOString().slice(0, 10)),
+    );
+
+    return 0;
+  }
+
+  private async review(): Promise<number> {
+    this.arity(1);
+    const at = situation(this.args[0] ?? '.');
+    const base = this.o.base ?? at.base;
+
+    if (!base)
+      throw new UserError(
+        'Rien à comparer : aucune différence avec la branche principale. Précisez --base <ref>, ou lancez « archlens analyze ».',
+      );
+
+    return this.emit(await this.runReview(at.root, base, at.branch), 'md');
+  }
+
+  private printDiagrams(ds: Diagram[], format: string): void {
+    if (!['json', 'mermaid'].includes(format)) throw new UserError('--print attend json ou mermaid.');
+    if (format === 'mermaid' && ds.length > 1)
+      this.write(ds.map((d) => `\`\`\`mermaid\n${renderDiagram(d)}\n\`\`\`\n`).join('\n'));
+    else this.write(format === 'json' ? JSON.stringify(ds, null, 2) : renderDiagram(ds[0]));
+  }
+
+  private readonly log = (m: string): void => {
+    if (!this.o.quiet) process.stderr.write(m + '\n');
   };
 
-  const formatOf = (dflt: Format): Format => {
+  private formatOf(dflt: Format): Format {
     const f =
-      o.format ??
+      this.o.format ??
       (
         { '.html': 'html', '.json': 'json', '.mmd': 'mermaid', '.mermaid': 'mermaid', '.md': 'md' } as Record<
           string,
           Format
         >
-      )[path.extname(o.output ?? '')] ??
+      )[path.extname(this.o.output ?? '')] ??
       dflt;
 
     if (!['md', 'html', 'json', 'mermaid'].includes(f))
       throw new UserError(`Format inconnu : ${f}. Attendu : md, html, json, mermaid.`);
 
     return f as Format;
-  };
+  }
 
-  const write = (s: string) => {
-    if (!o.output) {
+  private write(s: string): void {
+    if (!this.o.output) {
       process.stdout.write(s.endsWith('\n') ? s : s + '\n');
 
       return;
     }
 
-    mkdirSync(path.dirname(path.resolve(o.output)), { recursive: true });
-    writeFileSync(o.output, s);
-    log(`Écrit : ${o.output}`);
-  };
+    mkdirSync(path.dirname(path.resolve(this.o.output)), { recursive: true });
+    writeFileSync(this.o.output, s);
+    this.log(`Écrit : ${this.o.output}`);
+  }
 
-  const read = (f: string) => {
+  private read(f: string): string {
     try {
       return readFileSync(f, 'utf8');
     } catch {
       throw new UserError(`Fichier illisible : ${f}`);
     }
-  };
+  }
 
-  const options = () => ({
-    includeTests: o['include-tests'],
-    exclude: o.exclude,
-    onProgress: log,
-    reference: o.reference ? parseMermaid(read(o.reference))[0] : undefined,
-  });
+  private options() {
+    return {
+      includeTests: this.o['include-tests'],
+      exclude: this.o.exclude,
+      onProgress: this.log,
+      reference: this.o.reference ? parseMermaid(this.read(this.o.reference))[0] : undefined,
+    };
+  }
 
-  const snapshot = async (dir = '.'): Promise<Snapshot> =>
-    (await inspectLocal(dir, { ...options(), lenient: true, ref: o.ref })).snapshot;
+  private async snapshot(dir = '.'): Promise<Snapshot> {
+    return (await inspectLocal(dir, { ...this.options(), lenient: true, ref: this.o.ref })).snapshot;
+  }
 
-  const exit = (fs: Finding[]) =>
-    failOn && fs.some((f) => SEVERITIES.indexOf(f.severity) <= SEVERITIES.indexOf(failOn)) ? 1 : 0;
+  private exit(fs: Finding[]): 0 | 1 {
+    const { failOn } = this;
 
-  const arity = (n: number) => {
-    if (args.length > n) throw new UserError(`Argument en trop : « ${args[n]} ». Voir « archlens --help ».`);
-  };
+    return failOn && fs.some((f) => SEVERITIES.indexOf(f.severity) <= SEVERITIES.indexOf(failOn)) ? 1 : 0;
+  }
 
-  const runReview = async (root: string, base: string, label?: string): Promise<Inspection> => {
-    const x = await compareLocal(root, { ...options(), base, head: o.head, label, direct: o.direct });
+  private arity(n: number): void {
+    if (this.args.length > n)
+      throw new UserError(`Argument en trop : « ${this.args[n]} ». Voir « archlens --help ».`);
+  }
 
-    if (o.decisions) writeDecisions(x.findings, o.decisions);
+  private async runReview(root: string, base: string, label?: string): Promise<Inspection> {
+    const x = await compareLocal(root, {
+      ...this.options(),
+      base,
+      head: this.o.head,
+      label,
+      direct: this.o.direct,
+    });
+
+    if (this.o.decisions) this.writeDecisions(x.findings, this.o.decisions);
 
     return x;
-  };
+  }
 
-  const writeDecisions = (findings: Finding[], dir: string) => {
+  private writeDecisions(findings: Finding[], dir: string): void {
     mkdirSync(dir, { recursive: true });
     const ds = findings.filter((x) => x.decision);
 
@@ -208,13 +448,13 @@ async function main(argv: string[]): Promise<number> {
       }
     });
 
-    log(`${ds.length} fiche(s) de décision dans ${dir}`);
-  };
+    this.log(`${ds.length} fiche(s) de décision dans ${dir}`);
+  }
 
-  const emit = ({ snapshot: s, findings, review: r, view }: Inspection, dflt: Format) => {
-    const f = formatOf(dflt);
+  private emit({ snapshot: s, findings, review: r, view }: Inspection, dflt: Format): 0 | 1 {
+    const f = this.formatOf(dflt);
 
-    write(
+    this.write(
       f === 'md'
         ? r
           ? reviewMd(r)
@@ -226,20 +466,26 @@ async function main(argv: string[]): Promise<number> {
             : html(view),
     );
 
-    return exit(findings);
-  };
+    return this.exit(findings);
+  }
 
   /** Parcours sans option : l'application s'il y a quelqu'un, sinon un résumé et une page HTML. */
-  const start = async (dir: string): Promise<number> => {
+  private async start(dir: string): Promise<number> {
     const at = situation(dir);
 
-    if (!o.output && !o.format && !failOn && (interactive() || o.port)) {
-      const port = Number(o.port ?? 0);
+    if (!this.o.output && !this.o.format && !this.failOn && (interactive() || this.o.port)) {
+      const port = Number(this.o.port ?? 0);
 
       if (!Number.isInteger(port) || port < 0 || port > 65535)
         throw new UserError('--port attend un nombre entre 0 et 65535.');
-      const app = await serve(at.root, { port, exclude: o.exclude, includeTests: o['include-tests'] });
-      const opened = !o['no-open'] && openInBrowser(app.url);
+
+      const app = await serve(at.root, {
+        port,
+        exclude: this.o.exclude,
+        includeTests: this.o['include-tests'],
+      });
+
+      const opened = !this.o['no-open'] && openInBrowser(app.url);
 
       process.stdout.write(
         `\n  archlens ${opened ? 'est ouvert dans le navigateur' : 'est prêt'} : ${app.url}\n  Dossier : ${at.root}\n  Ctrl C pour arrêter.\n\n`,
@@ -250,14 +496,14 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
-    log(`archlens : ${at.why}.`);
+    this.log(`archlens : ${at.why}.`);
 
     const x =
       at.mode === 'review'
-        ? await runReview(at.root, at.base!, at.branch)
-        : await inspectLocal(at.root, options());
+        ? await this.runReview(at.root, at.base!, at.branch)
+        : await inspectLocal(at.root, this.options());
 
-    if (o.output || o.format) return emit(x, 'md');
+    if (this.o.output || this.o.format) return this.emit(x, 'md');
 
     const file = path.join(
       HOME,
@@ -271,191 +517,29 @@ async function main(argv: string[]): Promise<number> {
       `${terminal(x.view, !!process.stdout.isTTY && !process.env.NO_COLOR)}\n  Page à ouvrir : ${file}\n  Pour la garder ou la partager : archlens -o revue.html\n\n`,
     );
 
-    return exit(x.findings);
-  };
-
-  // « archlens » seul, ou suivi d'un dossier.
-  if (!cmd || (!COMMANDS.includes(cmd) && existsSync(cmd) && statSync(cmd).isDirectory())) {
-    if (o.ref) [cmd, args] = ['analyze', cmd ? [cmd] : []];
-    else if (o.base || o.head) [cmd, args] = ['review', cmd ? [cmd] : []];
-    else {
-      arity(0);
-
-      return start(cmd ?? '.');
-    }
+    return this.exit(x.findings);
   }
+}
 
-  switch (cmd) {
-    case 'analyze': {
-      arity(1);
-
-      return emit(await inspectLocal(args[0] ?? '.', { ...options(), ref: o.ref }), 'md');
-    }
-    case 'review': {
-      arity(1);
-      const at = situation(args[0] ?? '.');
-      const base = o.base ?? at.base;
-
-      if (!base)
-        throw new UserError(
-          'Rien à comparer : aucune différence avec la branche principale. Précisez --base <ref>, ou lancez « archlens analyze ».',
-        );
-
-      return emit(await runReview(at.root, base, at.branch), 'md');
-    }
-    case 'explain': {
-      arity(2);
-      if (!args[0]) throw new UserError('explain attend un nom de type.');
-      const s = await snapshot(args[1]);
-      const hits = s.types.filter((t) => t.id === args[0] || t.name === args[0]);
-
-      if (!hits.length) {
-        const near = s.types
-          .filter((t) => t.name.toLowerCase().includes(args[0].toLowerCase()))
-          .slice(0, 8)
-          .map((t) => t.name);
-
-        throw new UserError(
-          `Type introuvable : ${args[0]}.${near.length ? ` Proches : ${near.join(', ')}.` : ''}`,
-        );
-      }
-
-      write(hits.map((t) => explainMd(s, t.id)).join('\n---\n\n'));
-
-      return 0;
-    }
-    case 'export': {
-      arity(2);
-      const view = args[0];
-
-      if (!['modules', 'interfaces', 'sequence', 'packages', 'classes', 'patterns'].includes(view))
-        throw new UserError(
-          `Vue inconnue : ${view ?? '(aucune)'}. Attendu : modules, interfaces, sequence, packages, classes, patterns.`,
-        );
-      const s = await snapshot(args[1]);
-
-      const p =
-        o.module &&
-        s.projects.find((x) => x.name === o.module || x.id === o.module || x.aliases.includes(o.module!));
-
-      if (o.module && !p)
-        throw new UserError(
-          `Module introuvable : ${o.module}. Disponibles : ${s.projects.map((x) => x.name).join(', ')}.`,
-        );
-      let types = s.types.filter((t) => !p || t.project === p.id);
-
-      if (o.focus) {
-        const t = types.find((x) => x.name === o.focus);
-
-        if (!t) throw new UserError(`Type introuvable : ${o.focus}.`);
-
-        const near = new Set([
-          t.id,
-          ...s.typeEdges.filter((e) => e.from === t.id || e.to === t.id).flatMap((e) => [e.from, e.to]),
-        ]);
-
-        types = s.types.filter((x) => near.has(x.id));
-      }
-
-      const named: [string, string][] =
-        view === 'modules'
-          ? [['Modules', modulesMap(s, { external: true })]]
-          : view === 'interfaces'
-            ? [['Interfaces', modulesMap(s, { kinds: ['http', 'grpc', 'message'], external: true })]]
-            : view === 'sequence'
-              ? [['Séquence', interfacesSequence(s)]]
-              : view === 'packages'
-                ? s.projects
-                    .filter((x) => x.files && (!p || x === p))
-                    .map((x) => [x.name, packagesMap(s, x.id)])
-                : view === 'classes'
-                  ? [['Classes', classDiagram(s, types)]]
-                  : s.patterns
-                      .filter((x) => !p || x.project === p.id)
-                      .map((x) => [`${x.pattern} : ${x.subject}`, patternDiagram(s, x)]);
-
-      if (!named.length) throw new UserError('Rien à exporter pour cette vue.');
-      if (formatOf('mermaid') === 'mermaid' && named.length === 1) write(named[0][1]);
-      // Un fichier .mmd ne contient qu'un diagramme : au-delà, on produit un Markdown.
-      else if (path.extname(o.output ?? '') === '.mmd')
-        throw new UserError(
-          `Cette vue produit ${named.length} diagrammes : utilisez une sortie .md, ou --module.`,
-        );
-      else write(named.map(([t, d]) => `## ${t}\n\n\`\`\`mermaid\n${d}\n\`\`\`\n`).join('\n'));
-
-      return 0;
-    }
-    case 'import': {
-      arity(2);
-      if (!args[0]) throw new UserError('import attend un fichier Mermaid (.mmd ou .md).');
-      const ds = parseMermaid(read(args[0]));
-
-      if (o.print) {
-        if (!['json', 'mermaid'].includes(o.print)) throw new UserError('--print attend json ou mermaid.');
-        if (o.print === 'mermaid' && ds.length > 1)
-          write(ds.map((d) => `\`\`\`mermaid\n${renderDiagram(d)}\n\`\`\`\n`).join('\n'));
-        else write(o.print === 'json' ? JSON.stringify(ds, null, 2) : renderDiagram(ds[0]));
-
-        return 0;
-      }
-
-      const s = await snapshot(args[1]);
-      const res = ds.map((d) => conform(s, d));
-
-      if (formatOf('md') === 'json') write(JSON.stringify(res, null, 2));
-      else
-        write(
-          res
-            .map((c, i) => {
-              const g = (k: string, t: string) => {
-                const x = c.deviations.filter((d) => d.kind === k);
-
-                return x.length
-                  ? [
-                      `## ${t} (${x.length})`,
-                      '',
-                      ...x.map(
-                        (d) =>
-                          `- **${d.title}** — ${d.detail}${d.locs.length ? ` ${d.locs.map((l) => `\`${l.file}:${l.line}\``).join(', ')}` : ''}`,
-                      ),
-                      '',
-                    ]
-                  : [];
-              };
-
-              return [
-                `# Diagramme ${ds.length > 1 ? `${i + 1} ` : ''}comparé au code`,
-                '',
-                `${c.matched.length} élément(s) reconnu(s), ${c.respected} lien(s) respecté(s), ${c.deviations.length} écart(s).`,
-                '',
-                ...g('imprévu', 'Dans le code, pas dans le diagramme'),
-                ...g('manquant', 'Dans le diagramme, pas dans le code'),
-                ...g('inconnu', 'Éléments non reconnus'),
-              ].join('\n');
-            })
-            .join('\n'),
-        );
-
-      return failOn && res.some((c) => c.deviations.length) ? 1 : 0;
-    }
-    case 'decide': {
-      arity(1);
-      if (!args[0])
-        throw new UserError('decide attend une fiche YAML (créée par « review --decisions <dir> »).');
-      const d = parseDecision(read(args[0]), args[0]);
-      const e = evaluate(d);
-
-      write(
-        formatOf('md') === 'json'
-          ? JSON.stringify({ ...d, evaluation: e }, null, 2)
-          : adr(d, e, new Date().toISOString().slice(0, 10)),
-      );
-
-      return 0;
-    }
-  }
-
-  throw new UserError(`« ${cmd} » n’est ni une commande ni un dossier. Commandes : ${COMMANDS.join(', ')}.`);
+function namedDiagrams(
+  view: string,
+  s: Snapshot,
+  p: '' | Project | undefined,
+  types: TypeDecl[],
+): [string, string][] {
+  return view === 'modules'
+    ? [['Modules', modulesMap(s, { external: true })]]
+    : view === 'interfaces'
+      ? [['Interfaces', modulesMap(s, { kinds: ['http', 'grpc', 'message'], external: true })]]
+      : view === 'sequence'
+        ? [['Séquence', interfacesSequence(s)]]
+        : view === 'packages'
+          ? s.projects.filter((x) => x.files && (!p || x === p)).map((x) => [x.name, packagesMap(s, x.id)])
+          : view === 'classes'
+            ? [['Classes', classDiagram(s, types)]]
+            : s.patterns
+                .filter((x) => !p || x.project === p.id)
+                .map((x) => [`${x.pattern} : ${x.subject}`, patternDiagram(s, x)]);
 }
 
 process.stdout.on('error', (e: NodeJS.ErrnoException) => {

@@ -69,149 +69,111 @@ export function parseTarget(text: string): { repo: string; number?: number } | u
   return m ? { repo: `${m[1]}/${m[2]}`, number: m[3] ? Number(m[3]) : undefined } : undefined;
 }
 
-export function gitHub(transport: Transport, hasToken: () => boolean) {
-  async function get(path: string, signal?: AbortSignal): Promise<Response> {
-    let r: Response;
+const HTTP = { unauthorized: 401, forbidden: 403, notFound: 404 };
+/** Réponse de nos relais quand GitHub est injoignable. */
+const GATEWAY_FAILURE = 599;
+const MILLISECONDS = 1000;
 
-    try {
-      r = await transport(path, signal);
-    } catch (e) {
-      if (signal?.aborted) throw e;
-      throw new Trouble('GitHub ne répond pas. Vérifiez la connexion.', 'réseau');
-    }
+/** Ce qu'il faut dire à l'utilisateur d'une réponse en erreur. */
+function refusal(r: Response, known: boolean): Trouble {
+  if (r.status === GATEWAY_FAILURE)
+    return new Trouble('GitHub ne répond pas. Vérifiez la connexion.', 'réseau');
+  if (r.status === HTTP.unauthorized)
+    return new Trouble('GitHub refuse ce jeton. Il a peut-être expiré.', 'jeton');
 
-    if (r.ok) return r;
-    const known = hasToken();
+  if (r.headers.get('x-ratelimit-remaining') === '0') {
+    const at = new Date(Number(r.headers.get('x-ratelimit-reset')) * MILLISECONDS).toLocaleTimeString('fr', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
 
-    if (r.status === 599) throw new Trouble('GitHub ne répond pas. Vérifiez la connexion.', 'réseau');
-    if (r.status === 401) throw new Trouble('GitHub refuse ce jeton. Il a peut-être expiré.', 'jeton');
-
-    if (r.headers.get('x-ratelimit-remaining') === '0') {
-      const at = new Date(Number(r.headers.get('x-ratelimit-reset')) * 1000).toLocaleTimeString('fr', {
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-
-      throw new Trouble(
-        `La limite de lecture de GitHub est atteinte. Elle se lève à ${at}.${known ? '' : ' Avec un compte, elle est bien plus haute.'}`,
-        known ? '' : 'jeton',
-      );
-    }
-
-    if (r.status === 403)
-      throw new Trouble('GitHub refuse l’accès. L’organisation doit peut-être approuver ce jeton.', 'jeton');
-    if (r.status === 404)
-      throw new Trouble(
-        known
-          ? 'Introuvable, ou hors de portée de votre jeton.'
-          : 'Introuvable. S’il est privé, connectez-vous.',
-        known ? '' : 'jeton',
-      );
-    throw new Trouble(`GitHub a répondu par une erreur (${r.status}).`);
+    return new Trouble(
+      `La limite de lecture de GitHub est atteinte. Elle se lève à ${at}.${known ? '' : ' Avec un compte, elle est bien plus haute.'}`,
+      known ? '' : 'jeton',
+    );
   }
 
-  const json = async <T>(path: string, signal?: AbortSignal): Promise<T> =>
-    (await get(path, signal)).json() as Promise<T>;
-
-  /** Une page de résultats, et s'il en reste. */
-  const list = async <T>(
-    path: string,
-    page: number,
-    signal?: AbortSignal,
-  ): Promise<{ items: T[]; more: boolean }> => {
-    const r = await get(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`, signal);
-
-    return { items: (await r.json()) as T[], more: NEXT_PAGE.test(r.headers.get('link') ?? '') };
-  };
-
-  /** Repère les commits d'une pull request, ou la tête de la branche principale. `version` : celle d'archlens. */
-  async function target(
-    repo: string,
-    number: number | undefined,
-    version: string,
-    signal?: AbortSignal,
-  ): Promise<Target> {
-    const at = `repos/${enc(repo)}`;
-
-    if (number) {
-      const p = await json<Pull>(`${at}/pulls/${number}`, signal);
-      const labels = [p.head.ref, p.base.ref];
-
-      return {
-        repo,
-        number,
-        id: [version, p.head.sha, p.base.sha, ...labels].join(),
-        title: p.title,
-        sha: p.head.sha,
-        from: p.base.sha,
-        labels,
-        total: p.changed_files,
-        pr: { number: p.number, title: p.title, url: p.html_url, sha: p.head.sha },
-      };
-    }
-
-    const r = await json<Repo>(at, signal);
-
-    const { sha } = await json<{ sha: string }>(
-      `${at}/commits/${encodeURIComponent(r.default_branch)}`,
-      signal,
+  if (r.status === HTTP.forbidden)
+    return new Trouble('GitHub refuse l’accès. L’organisation doit peut-être approuver ce jeton.', 'jeton');
+  if (r.status === HTTP.notFound)
+    return new Trouble(
+      known
+        ? 'Introuvable, ou hors de portée de votre jeton.'
+        : 'Introuvable. S’il est privé, connectez-vous.',
+      known ? '' : 'jeton',
     );
 
+  return new Trouble(`GitHub a répondu par une erreur (${r.status}).`);
+}
+
+export function gitHub(transport: Transport, hasToken: () => boolean) {
+  return new GitHubClient(transport, hasToken).run();
+}
+
+class GitHubClient {
+  private readonly transport: Transport;
+  private readonly hasToken: () => boolean;
+
+  constructor(transport: Transport, hasToken: () => boolean) {
+    this.transport = transport;
+    this.hasToken = hasToken;
+  }
+
+  run() {
     return {
-      repo,
-      id: [version, sha, '', r.default_branch].join(),
-      title: `Architecture de ${r.name}`,
-      sha,
-      labels: [r.default_branch],
+      json: this.json,
+      list: this.list,
+      target: this.target,
+      load: this.load,
+      user: (signal?: AbortSignal) => this.json<{ login: string }>('user', signal),
+      repos: (page: number, signal?: AbortSignal) => this.list<Repo>('user/repos?sort=pushed', page, signal),
+      pulls: (repo: string, state: 'open' | 'closed', page: number, signal?: AbortSignal) =>
+        this.list<Pull>(`repos/${enc(repo)}/pulls?state=${state}&sort=updated&direction=desc`, page, signal),
     };
   }
 
   /** Télécharge les archives et la liste des fichiers. */
-  async function load(
+  private readonly load = async (
     t: Target,
     {
       signal,
       max = Infinity,
       onBytes,
     }: { signal?: AbortSignal; max?: number; onBytes?: (total: number) => void } = {},
-  ): Promise<Loaded> {
-    const at = `repos/${enc(t.repo)}`;
-    let from: string | undefined;
-    let files: GitHubFile[] | undefined;
+  ): Promise<Loaded> => {
+    const { at, from, files } = await this.comparedFiles(t, signal);
 
-    if (t.number) {
-      from = (
-        await json<{ merge_base_commit: { sha: string } }>(
-          `${at}/compare/${t.from}...${t.sha}?per_page=1`,
-          signal,
-        )
-      ).merge_base_commit.sha;
+    const { download, stop } = this.downloader(signal, at, onBytes, max);
 
-      files = [];
+    try {
+      const [h, b] = await Promise.all([download(t.sha), from ? download(from) : undefined]);
 
-      for (let page = 1; ; page++) {
-        const x = await list<GitHubFile>(`${at}/pulls/${t.number}/files`, page, signal);
-
-        files.push(
-          ...x.items.map(({ filename, status, previous_filename, additions, deletions }) => ({
-            filename,
-            status,
-            previous_filename,
-            additions,
-            deletions,
-          })),
-        );
-
-        if (!x.more) break;
-      }
+      return {
+        repo: t.repo.split('/')[1],
+        head: { gz: h, label: t.labels[0] },
+        base: b && { gz: b, label: t.labels[1] },
+        files,
+        total: t.total,
+        pr: t.pr,
+      };
+    } catch (e) {
+      stop.abort();
+      throw e;
     }
+  };
 
+  private downloader(
+    signal: AbortSignal | undefined,
+    at: string,
+    onBytes: ((total: number) => void) | undefined,
+    max: number,
+  ) {
     let bytes = 0;
     const stop = new AbortController();
     const both = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
 
     const download = async (commit: string): Promise<Blob> => {
-      const body = (await get(`${at}/tarball/${commit}`, both)).body!.getReader();
+      const body = (await this.get(`${at}/tarball/${commit}`, both)).body!.getReader();
       const parts: Uint8Array<ArrayBuffer>[] = [];
 
       for (;;) {
@@ -232,33 +194,113 @@ export function gitHub(transport: Transport, hasToken: () => boolean) {
       }
     };
 
-    try {
-      const [h, b] = await Promise.all([download(t.sha), from ? download(from) : undefined]);
-
-      return {
-        repo: t.repo.split('/')[1],
-        head: { gz: h, label: t.labels[0] },
-        base: b && { gz: b, label: t.labels[1] },
-        files,
-        total: t.total,
-        pr: t.pr,
-      };
-    } catch (e) {
-      stop.abort();
-      throw e;
-    }
+    return { download, stop };
   }
 
-  return {
-    json,
-    list,
-    target,
-    load,
-    user: (signal?: AbortSignal) => json<{ login: string }>('user', signal),
-    repos: (page: number, signal?: AbortSignal) => list<Repo>('user/repos?sort=pushed', page, signal),
-    pulls: (repo: string, state: 'open' | 'closed', page: number, signal?: AbortSignal) =>
-      list<Pull>(`repos/${enc(repo)}/pulls?state=${state}&sort=updated&direction=desc`, page, signal),
+  private async comparedFiles(t: Target, signal: AbortSignal | undefined) {
+    const at = `repos/${enc(t.repo)}`;
+    let from: string | undefined;
+    let files: GitHubFile[] | undefined;
+
+    if (t.number) {
+      from = (
+        await this.json<{ merge_base_commit: { sha: string } }>(
+          `${at}/compare/${t.from}...${t.sha}?per_page=1`,
+          signal,
+        )
+      ).merge_base_commit.sha;
+
+      files = [];
+
+      for (let page = 1; ; page++) {
+        const x = await this.list<GitHubFile>(`${at}/pulls/${t.number}/files`, page, signal);
+
+        files.push(
+          ...x.items.map(({ filename, status, previous_filename, additions, deletions }) => ({
+            filename,
+            status,
+            previous_filename,
+            additions,
+            deletions,
+          })),
+        );
+
+        if (!x.more) break;
+      }
+    }
+
+    return { at, from, files };
+  }
+
+  /** Repère les commits d'une pull request, ou la tête de la branche principale. `version` : celle d'archlens. */
+  private readonly target = async (
+    repo: string,
+    number: number | undefined,
+    version: string,
+    signal?: AbortSignal,
+  ): Promise<Target> => {
+    const at = `repos/${enc(repo)}`;
+
+    if (number) {
+      const p = await this.json<Pull>(`${at}/pulls/${number}`, signal);
+      const labels = [p.head.ref, p.base.ref];
+
+      return {
+        repo,
+        number,
+        id: [version, p.head.sha, p.base.sha, ...labels].join(),
+        title: p.title,
+        sha: p.head.sha,
+        from: p.base.sha,
+        labels,
+        total: p.changed_files,
+        pr: { number: p.number, title: p.title, url: p.html_url, sha: p.head.sha },
+      };
+    }
+
+    const r = await this.json<Repo>(at, signal);
+
+    const { sha } = await this.json<{ sha: string }>(
+      `${at}/commits/${encodeURIComponent(r.default_branch)}`,
+      signal,
+    );
+
+    return {
+      repo,
+      id: [version, sha, '', r.default_branch].join(),
+      title: `Architecture de ${r.name}`,
+      sha,
+      labels: [r.default_branch],
+    };
   };
+
+  /** Une page de résultats, et s'il en reste. */
+  private readonly list = async <T>(
+    path: string,
+    page: number,
+    signal?: AbortSignal,
+  ): Promise<{ items: T[]; more: boolean }> => {
+    const r = await this.get(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`, signal);
+
+    return { items: (await r.json()) as T[], more: NEXT_PAGE.test(r.headers.get('link') ?? '') };
+  };
+
+  private readonly json = async <T>(path: string, signal?: AbortSignal): Promise<T> =>
+    (await this.get(path, signal)).json() as Promise<T>;
+
+  private async get(path: string, signal?: AbortSignal): Promise<Response> {
+    let r: Response;
+
+    try {
+      r = await this.transport(path, signal);
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw new Trouble('GitHub ne répond pas. Vérifiez la connexion.', 'réseau');
+    }
+
+    if (r.ok) return r;
+    throw refusal(r, this.hasToken());
+  }
 }
 
 export type GitHub = ReturnType<typeof gitHub>;
