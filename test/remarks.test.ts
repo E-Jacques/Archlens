@@ -11,7 +11,7 @@ import {
   type Target,
 } from '../packages/core/src/remarks.ts';
 
-const m = (nom: string, ligne?: number, classe = 'Loans'): Target => ({
+const otherRemark = (nom: string, ligne?: number, classe = 'Loans'): Target => ({
   nature: 'méthode',
   nom,
   classe,
@@ -20,8 +20,8 @@ const m = (nom: string, ligne?: number, classe = 'Loans'): Target => ({
   fin: ligne && ligne + 4,
 });
 
-const cls: Target = { nature: 'classe', nom: 'Loans', fichier: 'src/loans.ts', ligne: 3 };
-const mod: Target = { nature: 'module', nom: 'web', fichier: 'web/package.json' };
+const classId: Target = { nature: 'classe', nom: 'Loans', fichier: 'src/loans.ts', ligne: 3 };
+const module: Target = { nature: 'module', nom: 'web', fichier: 'web/package.json' };
 const PATCH = '@@ -8,3 +8,4 @@ class\n a\n-b\n+c\n+d\n e\n@@ -40 +41,2 @@\n x\n+y';
 
 const can = new Map([
@@ -30,11 +30,11 @@ const can = new Map([
 ]);
 
 const go = (...elements: Target[]) =>
-  place({ texte: 'À revoir', elements }, can).map((p) =>
-    p.sur === 'ligne'
-      ? `ligne ${p.fichier}:${p.ligne}`
-      : p.sur === 'fichier'
-        ? `fichier ${p.fichier}`
+  place({ texte: 'À revoir', elements }, can).map((placed) =>
+    placed.sur === 'ligne'
+      ? `ligne ${placed.fichier}:${placed.ligne}`
+      : placed.sur === 'fichier'
+        ? `fichier ${placed.fichier}`
         : 'général',
   );
 
@@ -44,47 +44,56 @@ test('remarques : les lignes commentables d’un patch', () => {
 });
 
 test('remarques : chaque portée a sa place, et un repli', () => {
-  assert.deepEqual(go(m('add', 9)), ['ligne src/loans.ts:9']);
+  assert.deepEqual(go(otherRemark('add', 9)), ['ligne src/loans.ts:9']);
 
-  assert.deepEqual(go(m('add', 9), { ...m('late', 41), nature: 'propriété' }), [
+  assert.deepEqual(go(otherRemark('add', 9), { ...otherRemark('late', 41), nature: 'propriété' }), [
     'ligne src/loans.ts:9',
     'ligne src/loans.ts:41',
   ]);
 
-  assert.deepEqual(go(cls), ['fichier src/loans.ts']);
-  assert.deepEqual(go(mod), ['fichier web/package.json']);
-  assert.deepEqual(go(cls, mod), ['général']);
-  assert.deepEqual(go(m('add', 9), m('x', 10, 'Other')), ['général']);
-  assert.deepEqual(go(cls, { ...cls, nom: 'B' }), ['général']);
-  assert.deepEqual(go(m('corps', 5)), ['ligne src/loans.ts:8'], 'la première ligne modifiée de la méthode');
-  assert.deepEqual(go(m('loin', 20)), ['fichier src/loans.ts'], 'ligne hors du diff');
-  assert.deepEqual(go(m('parti')), ['fichier src/loans.ts'], 'membre retiré');
+  assert.deepEqual(go(classId), ['fichier src/loans.ts']);
+  assert.deepEqual(go(module), ['fichier web/package.json']);
+  assert.deepEqual(go(classId, module), ['général']);
+  assert.deepEqual(go(otherRemark('add', 9), otherRemark('x', 10, 'Other')), ['général']);
+  assert.deepEqual(go(classId, { ...classId, nom: 'B' }), ['général']);
+  assert.deepEqual(
+    go(otherRemark('corps', 5)),
+    ['ligne src/loans.ts:8'],
+    'la première ligne modifiée de la méthode',
+  );
+  assert.deepEqual(go(otherRemark('loin', 20)), ['fichier src/loans.ts'], 'ligne hors du diff');
+  assert.deepEqual(go(otherRemark('parti')), ['fichier src/loans.ts'], 'membre retiré');
 
   assert.deepEqual(
-    go({ ...cls, fichier: 'src/ailleurs.ts' }),
+    go({ ...classId, fichier: 'src/ailleurs.ts' }),
     ['général'],
     'fichier hors de la pull request',
   );
 });
 
 test('remarques : le fichier remis à un agent se suffit à lui-même', () => {
-  const f = JSON.parse(
+  const file = JSON.parse(
     remarksFile({ depot: 'shop', branche: 'feature', base: 'main' }, [
-      { id: 'r1', texte: 'Trop large', elements: [m('add', 9), m('late', 41)], le: '2026-01-01' },
+      {
+        id: 'r1',
+        texte: 'Trop large',
+        elements: [otherRemark('add', 9), otherRemark('late', 41)],
+        le: '2026-01-01',
+      },
     ]),
   );
 
-  assert.equal(f.format, 'archlens/remarques/1');
-  assert.ok(f.mode_emploi.length > 4);
-  assert.equal(f.remarques[0].portee, scopeOf([m('a', 1), m('b', 2)]));
-  assert.equal(f.remarques[0].elements[1].ligne, 41);
+  assert.equal(file.format, 'archlens/remarques/1');
+  assert.ok(file.mode_emploi.length > 4);
+  assert.equal(file.remarques[0].portee, scopeOf([otherRemark('a', 1), otherRemark('b', 2)]));
+  assert.equal(file.remarques[0].elements[1].ligne, 41);
 });
 
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 
 const reader = gitHub(
-  async (p) =>
-    /\/files/.test(p)
+  async (path) =>
+    /\/files/.test(path)
       ? reply(200, [{ filename: 'src/loans.ts', patch: PATCH }])
       : reply(200, { head: { sha: 'abc' } }),
   () => true,
@@ -97,14 +106,14 @@ test('remarques : publication, avec repli quand GitHub refuse la ligne', async (
 
   const sent = await publish(
     reader,
-    async (p, b: any) => {
-      seen.push([p, b]);
+    async (path, body: any) => {
+      seen.push([path, body]);
 
-      return b.line === 41 ? reply(422, {}) : reply(201, { html_url: `u${seen.length}` });
+      return body.line === 41 ? reply(422, {}) : reply(201, { html_url: `u${seen.length}` });
     },
     'moi/shop',
     7,
-    [remark('a', m('add', 9), m('late', 41)), remark('b', cls, mod)],
+    [remark('a', otherRemark('add', 9), otherRemark('late', 41)), remark('b', classId, module)],
   );
 
   assert.deepEqual(sent, [
@@ -124,7 +133,7 @@ test('remarques : publication, avec repli quand GitHub refuse la ligne', async (
 
 test('remarques : un jeton sans droit d’écriture se dit clairement', async () => {
   await assert.rejects(
-    publish(reader, async () => reply(403, {}), 'moi/shop', 7, [remark('a', cls)]),
+    publish(reader, async () => reply(403, {}), 'moi/shop', 7, [remark('a', classId)]),
     /écriture/,
   );
 });

@@ -30,44 +30,53 @@ export interface Inspection {
 /** Le calcul commun à toutes les applis : un dépôt seul, ou comparé à `base`. */
 export async function inspect(
   head: SourceTree,
-  o: InspectOptions,
+  options: InspectOptions,
   base?: { tree: SourceTree; changes: RawChange[] },
 ): Promise<Inspection> {
-  const c = loadConfig(head);
-  const ex = excludes(c, o.exclude);
-  const opts: AnalyzeOptions = { includeTests: o.includeTests, exclude: ex, onProgress: o.onProgress };
-  let ref = o.reference;
+  const config = loadConfig(head);
+  const patterns = excludes(config, options.exclude);
+  const otherOptions: AnalyzeOptions = {
+    includeTests: options.includeTests,
+    exclude: patterns,
+    onProgress: options.onProgress,
+  };
+  let reference = options.reference;
   const missing: string[] = [];
 
-  if (!ref && c.reference) {
-    const src = head.readAll([c.reference]).get(c.reference);
-    const text = `Diagramme de référence introuvable : ${c.reference} (archlens.json).`;
+  if (!reference && config.reference) {
+    const source = head.readAll([config.reference]).get(config.reference);
+    const text = `Diagramme de référence introuvable : ${config.reference} (archlens.json).`;
 
-    if (src !== undefined) ref = parseMermaid(src)[0];
-    else if (o.lenient) missing.push(text);
+    if (source !== undefined) reference = parseMermaid(source)[0];
+    else if (options.lenient) missing.push(text);
     else throw new UserError(text);
   }
 
-  const b = base && (await analyze(base.tree, opts));
-  const h = await analyze(head, opts);
+  const snapshot = base && (await analyze(base.tree, otherOptions));
+  const otherSnapshot = await analyze(head, otherOptions);
 
-  h.warnings.push(...missing, ...(o.warnings ?? []));
+  otherSnapshot.warnings.push(...missing, ...(options.warnings ?? []));
 
-  if (!base || !b) {
-    const findings = audit(h, c, ref).sort(
-      (x, y) => SEVERITIES.indexOf(x.severity) - SEVERITIES.indexOf(y.severity),
+  if (!base || !snapshot) {
+    const findings = audit(otherSnapshot, config, reference).sort(
+      (first, second) => SEVERITIES.indexOf(first.severity) - SEVERITIES.indexOf(second.severity),
     );
 
-    return { snapshot: h, findings, view: buildView(h, findings, o.repo) };
+    return { snapshot: otherSnapshot, findings, view: buildView(otherSnapshot, findings, options.repo) };
   }
 
-  const r = review(
-    b,
-    h,
-    base.changes.filter((x) => !ex.some((e) => e.test(x.path))),
-    c,
-    ref,
+  const otherReview = review(
+    snapshot,
+    otherSnapshot,
+    base.changes.filter((change) => !patterns.some((pattern) => pattern.test(change.path))),
+    config,
+    reference,
   );
 
-  return { snapshot: h, findings: r.findings, review: r, view: buildView(h, r.findings, o.repo, r) };
+  return {
+    snapshot: otherSnapshot,
+    findings: otherReview.findings,
+    review: otherReview,
+    view: buildView(otherSnapshot, otherReview.findings, options.repo, otherReview),
+  };
 }

@@ -1,20 +1,20 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { dir, type Files } from './helpers.ts';
+import { folder, type Files } from './helpers.ts';
 
 /** Prêts d'une bibliothèque : un portail TypeScript (Nx), un service Java (Maven), un worker Rust (Cargo). */
 const pom = (id: string, parent: string, more: string) =>
   `<project><modelVersion>4.0.0</modelVersion>${parent && `<parent><groupId>org.library</groupId><artifactId>${parent}</artifactId><version>1</version></parent>`}<groupId>org.library</groupId><artifactId>${id}</artifactId><version>1</version>${more}</project>`;
 
-const dep = (id: string) =>
+const dependency = (id: string) =>
   `<dependencies><dependency><groupId>org.library</groupId><artifactId>${id}</artifactId><version>1</version></dependency></dependencies>`;
 
-const nx = (name: string, type: 'app' | 'lib') =>
+const nxProject = (name: string, type: 'app' | 'lib') =>
   JSON.stringify({ name, projectType: type === 'app' ? 'application' : 'library', tags: [`type:${type}`] });
 
-const java = (module: string, pkg: string, name: string, body: string): Files => ({
-  [`backend/${module}/src/main/java/org/library/${pkg.replaceAll('.', '/')}/${name}.java`]: `package org.library.${pkg};\n${body}\n`,
+const java = (module: string, packageName: string, name: string, body: string): Files => ({
+  [`backend/${module}/src/main/java/org/library/${packageName.replaceAll('.', '/')}/${name}.java`]: `package org.library.${packageName};\n${body}\n`,
 });
 
 const loan = (imports: string, method: string) =>
@@ -61,10 +61,10 @@ public class LoanController {
 }`,
   );
 
-const repository = (pkg: string, name: string, mark = '') =>
+const repository = (packageName: string, name: string, mark = '') =>
   java(
     'loans-service',
-    pkg,
+    packageName,
     name,
     `import org.library.loans.model.Loan;
 import org.library.loans.port.LoanRepository;
@@ -91,10 +91,10 @@ const MAIN: Files = {
     '{"compilerOptions":{"baseUrl":".","paths":{"@library/fines":["libs/fines/src/index.ts"]}}}',
   'eslint.config.mjs':
     "export default [{ rules: { '@nx/enforce-module-boundaries': ['error', { depConstraints: [{ sourceTag: 'type:app', onlyDependOnLibsWithTags: ['type:lib'] }] }] } }];\n",
-  'libs/fines/project.json': nx('fines', 'lib'),
+  'libs/fines/project.json': nxProject('fines', 'lib'),
   'libs/fines/src/index.ts': "export * from './fines';\n",
   'libs/fines/src/fines.ts': fines('return days * this.rate;'),
-  'apps/portal/project.json': nx('portal', 'app'),
+  'apps/portal/project.json': nxProject('portal', 'app'),
   'apps/portal/src/main.ts':
     "import express from 'express';\nimport { DailyFine } from '@library/fines';\nimport { LoansClient } from './loans/loans.client';\nimport { listen } from './reminders/reminders';\n\nconst app = express();\nconst loans = new LoansClient();\napp.get('/api/fines/:days', (req, res) => res.json(new DailyFine(0.2).fine(Number(req.params.days))));\napp.post('/api/desk', async (req, res) => res.json(await loans.open(req.body)));\nlisten();\napp.listen(3000);\n",
   'apps/portal/src/loans/loans.client.ts':
@@ -107,8 +107,8 @@ const MAIN: Files = {
     '<packaging>pom</packaging><modules><module>calendar</module><module>loans-core</module><module>loans-service</module></modules>',
   ),
   'backend/calendar/pom.xml': pom('calendar', 'backend', ''),
-  'backend/loans-core/pom.xml': pom('loans-core', 'backend', dep('calendar')),
-  'backend/loans-service/pom.xml': pom('loans-service', 'backend', dep('loans-core')),
+  'backend/loans-core/pom.xml': pom('loans-core', 'backend', dependency('calendar')),
+  'backend/loans-service/pom.xml': pom('loans-service', 'backend', dependency('loans-core')),
   ...java(
     'calendar',
     'calendar',
@@ -150,7 +150,7 @@ const MAIN: Files = {
 
 /** La branche : un défaut par règle vérifiée, et un changement purement interne (`DailyFine`). */
 const FEATURE: Files = {
-  'apps/alerts/project.json': nx('alerts', 'app'),
+  'apps/alerts/project.json': nxProject('alerts', 'app'),
   'apps/alerts/src/main.ts':
     "import { Kafka } from 'kafkajs';\nimport { TOPICS } from '../../portal/src/reminders/reminders';\n\nconst consumer = new Kafka({ brokers: ['kafka:9092'] }).consumer({ groupId: 'alerts' });\nasync function start(): Promise<void> {\n  await consumer.subscribe({ topics: [TOPICS.sent, 'loans.closed'] });\n  await consumer.run({ eachMessage: async () => undefined });\n}\nstart();\n",
   'libs/fines/src/fines.ts': fines('const due = days * this.rate; return Math.round(due * 100) / 100;'),
@@ -176,9 +176,9 @@ const FEATURE: Files = {
 
 /** Dépôt git dans un dossier `library` : `main`, puis `feature`, extraite. */
 export function libraryRepo(): string {
-  const root = path.join(dir(), 'library');
+  const root = path.join(folder(), 'library');
 
-  const git = (...a: string[]) =>
+  const git = (...argumentList: string[]) =>
     execFileSync(
       'git',
       [
@@ -190,15 +190,15 @@ export function libraryRepo(): string {
         'commit.gpgsign=false',
         '-c',
         'core.hooksPath=/dev/null',
-        ...a,
+        ...argumentList,
       ],
       { cwd: root, stdio: 'pipe' },
     );
 
   const commit = (files: Files, message: string) => {
-    for (const [f, src] of Object.entries(files)) {
-      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
-      writeFileSync(path.join(root, f), src);
+    for (const [file, source] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      writeFileSync(path.join(root, file), source);
     }
 
     git('add', '-A');

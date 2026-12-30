@@ -25,10 +25,10 @@ const ICON = { ...PATHS, info: PATHS.faible, close: PATHS.fix };
 
 export type IconName = keyof typeof ICON;
 
-export const Ico = ({ name, size = 20 }: { name: IconName; size?: number }) => (
+export const Icon = ({ name, size = 20 }: { name: IconName; size?: number }) => (
   <svg class="ico" viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
-    {ICON[name].map((d) => (
-      <path key={d} d={d} />
+    {ICON[name].map((path) => (
+      <path key={path} d={path} />
     ))}
   </svg>
 );

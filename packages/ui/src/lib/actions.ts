@@ -2,21 +2,21 @@ import { STORED } from './keys.ts';
 import { HOST } from './host.ts';
 import { typo } from './text.ts';
 
-const TOAST_MS = 1800;
+const TOAST_MILLISECONDS = 1800;
 /** Le temps que le navigateur ait lu le fichier. */
 const DOWNLOAD_MS = 1000;
 
 export const store = {
-  get<T>(k: string): T | null {
+  get<T>(key: string): T | null {
     try {
-      return JSON.parse(localStorage.getItem(k)!) as T;
+      return JSON.parse(localStorage.getItem(key)!) as T;
     } catch {
       return null;
     }
   },
-  set(k: string, v: unknown): void {
+  set(key: string, error: unknown): void {
     try {
-      localStorage.setItem(k, JSON.stringify(v));
+      localStorage.setItem(key, JSON.stringify(error));
     } catch {
       /* stockage refusé : la page reste utilisable */
     }
@@ -34,19 +34,19 @@ export function toast(text: string): void {
   box.textContent = typo(text);
   box.classList.add('on');
   clearTimeout(timer);
-  timer = setTimeout(() => box.classList.remove('on'), TOAST_MS);
+  timer = setTimeout(() => box.classList.remove('on'), TOAST_MILLISECONDS);
 }
 
 export function save(name: string, text: string, type = 'text/plain'): void {
   if (HOST?.save) return HOST.save(name, type, text);
 
-  const a = Object.assign(document.createElement('a'), {
+  const element = Object.assign(document.createElement('a'), {
     href: URL.createObjectURL(new Blob([text], { type })),
     download: name,
   });
 
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), DOWNLOAD_MS);
+  element.click();
+  setTimeout(() => URL.revokeObjectURL(element.href), DOWNLOAD_MS);
 }
 
 export async function copy(text: string, done = 'Copié'): Promise<void> {
@@ -55,25 +55,25 @@ export async function copy(text: string, done = 'Copié'): Promise<void> {
     toast(done);
   } catch {
     // file:// sans presse-papiers : on retombe sur la sélection.
-    const t = Object.assign(document.createElement('textarea'), { value: text });
+    const theme = Object.assign(document.createElement('textarea'), { value: text });
 
-    t.style.cssText = 'position:fixed;opacity:0';
-    document.body.append(t);
-    t.select();
+    theme.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(theme);
+    theme.select();
     toast(document.execCommand('copy') ? done : 'Copie refusée par le navigateur');
-    t.remove();
+    theme.remove();
   }
 }
 
 export const isDark = (): boolean => document.documentElement.dataset.theme !== 'light';
 
 export function flipTheme(): void {
-  const t = isDark() ? 'light' : 'dark';
+  const theme = isDark() ? 'light' : 'dark';
 
-  document.documentElement.dataset.theme = t;
+  document.documentElement.dataset.theme = theme;
 
   try {
-    localStorage.setItem(STORED.theme, t);
+    localStorage.setItem(STORED.theme, theme);
   } catch {
     /* idem */
   }

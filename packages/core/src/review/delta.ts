@@ -1,7 +1,15 @@
 import { roleOf } from '../analysis/roles.ts';
-import type { EdgeKind, Fn, InterfacePoint, Snapshot, TypeDecl, FileFacts, BuildSystem } from '../model.ts';
+import type {
+  EdgeKind,
+  Callable,
+  InterfacePoint,
+  Snapshot,
+  TypeDeclaration,
+  FileFacts,
+  BuildSystem,
+} from '../model.ts';
 import { isSource, isTest } from '../extract/index.ts';
-import { msig, type Review, type FileChange } from './diff.ts';
+import { messageSignature, type Review, type FileChange } from './diff.ts';
 import { projectName } from './audit.ts';
 
 const MAX_NAMES = 4;
@@ -129,24 +137,24 @@ const whyQuiet = (path: string) =>
             ? 'réglage d’éditeur ou de git'
             : undefined;
 
-const callName = (c: Fn['calls'][number]) => {
-  const recv = c.receiver?.replace(SELF_PREFIX, '');
+const callName = (call: Callable['calls'][number]) => {
+  const receiver = call.receiver?.replace(SELF_PREFIX, '');
 
-  return c.isNew
-    ? `new ${c.name}`
-    : recv && SHORT_RECEIVER.test(recv) && recv !== 'this' && recv !== 'self'
-      ? `${recv}.${c.name}`
-      : c.name;
+  return call.isNew
+    ? `new ${call.name}`
+    : receiver && SHORT_RECEIVER.test(receiver) && receiver !== 'this' && receiver !== 'self'
+      ? `${receiver}.${call.name}`
+      : call.name;
 };
 
 /** Ce qu'un corps de fonction se met à faire, ou cesse de faire, d'après ses appels. */
-function behaviour(a: Fn, b: Fn): string[] {
-  const [x, y] = [new Set(a.calls.map(callName)), new Set(b.calls.map(callName))];
-  const more = [...y].filter((c) => !x.has(c));
-  const less = [...x].filter((c) => !y.has(c));
+function behaviour(first: Callable, second: Callable): string[] {
+  const [firstCalls, secondCalls] = [new Set(first.calls.map(callName)), new Set(second.calls.map(callName))];
+  const more = [...secondCalls].filter((character) => !firstCalls.has(character));
+  const less = [...firstCalls].filter((character) => !secondCalls.has(character));
 
-  const list = (xs: string[]) =>
-    `${xs.slice(0, MAX_NAMES).join(', ')}${xs.length > MAX_NAMES ? ` et ${xs.length - MAX_NAMES} autres` : ''}`;
+  const list = (items: string[]) =>
+    `${items.slice(0, MAX_NAMES).join(', ')}${items.length > MAX_NAMES ? ` et ${items.length - MAX_NAMES} autres` : ''}`;
 
   return [
     more.length ? `appelle désormais ${list(more)}` : '',
@@ -154,175 +162,210 @@ function behaviour(a: Fn, b: Fn): string[] {
   ].filter(Boolean);
 }
 
-const marks = (f: Fn) =>
-  f.annotations
-    .map((x) => x.text)
+const marks = (callable: Callable) =>
+  callable.annotations
+    .map((annotation) => annotation.text)
     .sort()
     .join('\n');
 
-const same = (a: Fn, b: Fn) => a.code === b.code && marks(a) === marks(b);
-const label = (m: Fn) => (m.kind === 'constructor' ? `new ${msig(m)}` : msig(m));
+const same = (first: Callable, second: Callable) =>
+  first.code === second.code && marks(first) === marks(second);
+const label = (callable: Callable) =>
+  callable.kind === 'constructor' ? `new ${messageSignature(callable)}` : messageSignature(callable);
 
 /** Compare des fonctions par signature, puis rapproche par nom celles dont seule la signature a bougé. */
-function functions(a: Fn[], b: Fn[]): { after?: Fn; before?: Fn }[] {
-  const old = [...a];
-  const out: { after?: Fn; before?: Fn }[] = [];
-  const rest: Fn[] = [];
+function functions(first: Callable[], second: Callable[]): { after?: Callable; before?: Callable }[] {
+  const old = [...first];
+  const out: { after?: Callable; before?: Callable }[] = [];
+  const rest: Callable[] = [];
 
-  const take = (ok: (x: Fn) => boolean) => {
-    const i = old.findIndex(ok);
+  const take = (ok: (callable: Callable) => boolean) => {
+    const index = old.findIndex(ok);
 
-    return i < 0 ? undefined : old.splice(i, 1)[0];
+    return index < 0 ? undefined : old.splice(index, 1)[0];
   };
 
-  for (const m of b) {
-    const o = take((x) => msig(x) === msig(m) && x.kind === m.kind);
+  for (const callable of second) {
+    const otherCallable = take(
+      (otherCallable) =>
+        messageSignature(otherCallable) === messageSignature(callable) &&
+        otherCallable.kind === callable.kind,
+    );
 
-    if (o) {
-      if (!same(o, m)) out.push({ after: o, before: m });
-    } else rest.push(m);
+    if (otherCallable) {
+      if (!same(otherCallable, callable)) out.push({ after: otherCallable, before: callable });
+    } else rest.push(callable);
   }
 
-  for (const m of rest) out.push({ after: take((x) => x.name === m.name && x.kind === m.kind), before: m });
+  for (const callable of rest)
+    out.push({
+      after: take(
+        (otherCallable) => otherCallable.name === callable.name && otherCallable.kind === callable.kind,
+      ),
+      before: callable,
+    });
 
-  return [...out, ...old.map((o) => ({ after: o }))];
+  return [...out, ...old.map((callable) => ({ after: callable }))];
 }
 
-function fnPart({ after: a, before: b }: { after?: Fn; before?: Fn }): Part {
-  if (!a || !b) return { status: a ? 'retiré' : 'ajouté', text: label((b ?? a)!) };
+function functionPart({
+  after: callable,
+  before: otherCallable,
+}: {
+  after?: Callable;
+  before?: Callable;
+}): Part {
+  if (!callable || !otherCallable)
+    return { status: callable ? 'retiré' : 'ajouté', text: label((otherCallable ?? callable)!) };
 
   return {
     status: 'modifié',
-    text: label(b),
+    text: label(otherCallable),
     notes: [
-      msig(a) !== msig(b) ? `était ${label(a)}` : '',
-      ...behaviour(a, b),
-      marks(a) !== marks(b) ? 'annotations différentes' : '',
+      messageSignature(callable) !== messageSignature(otherCallable) ? `était ${label(callable)}` : '',
+      ...behaviour(callable, otherCallable),
+      marks(callable) !== marks(otherCallable) ? 'annotations différentes' : '',
     ].filter(Boolean),
   };
 }
 
-const realMethods = (t: TypeDecl) => t.methods.filter((m) => m.name !== '<init>');
+const realMethods = (type: TypeDeclaration) => type.methods.filter((callable) => callable.name !== '<init>');
 
-const show = (f: TypeDecl['fields'][number]) =>
-  f.name === '=' ? f.type : `${f.name}${f.type ? `: ${f.type}` : ''}`;
+const show = (field: TypeDeclaration['fields'][number]) =>
+  field.name === '=' ? field.type : `${field.name}${field.type ? `: ${field.type}` : ''}`;
 
 type TypeParts = { marks: Part[]; methods: Part[]; fields: Part[]; values: Part[] };
 
-const flat = (p: TypeParts) => [
-  ...p.marks.filter((x) => INHERITANCE_TEXT.test(x.text)),
-  ...p.methods,
-  ...p.fields,
-  ...p.values,
-  ...p.marks.filter((x) => !INHERITANCE_TEXT.test(x.text)),
+const flat = (parts: TypeParts) => [
+  ...parts.marks.filter((part) => INHERITANCE_TEXT.test(part.text)),
+  ...parts.methods,
+  ...parts.fields,
+  ...parts.values,
+  ...parts.marks.filter((part) => !INHERITANCE_TEXT.test(part.text)),
 ];
 
-function typeParts(a: TypeDecl, b: TypeDecl): TypeParts {
+function typeParts(first: TypeDeclaration, second: TypeDeclaration): TypeParts {
   const [out, methods, fields, values]: Part[][] = [[], [], [], []];
 
-  const lists = (verb: string, x: string[], y: string[], out: Part[]) => {
-    for (const v of y) if (!x.includes(v)) out.push({ status: 'ajouté', text: `${verb} ${v}`.trim() });
-    for (const v of x) if (!y.includes(v)) out.push({ status: 'retiré', text: `${verb} ${v}`.trim() });
+  const lists = (verb: string, firstText: string[], secondText: string[], out: Part[]) => {
+    for (const value of secondText)
+      if (!firstText.includes(value)) out.push({ status: 'ajouté', text: `${verb} ${value}`.trim() });
+    for (const value of firstText)
+      if (!secondText.includes(value)) out.push({ status: 'retiré', text: `${verb} ${value}`.trim() });
   };
 
-  lists('hérite de', a.extends, b.extends, out);
-  lists('réalise', a.implements, b.implements, out);
-  methods.push(...functions(realMethods(a), realMethods(b)).map(fnPart));
-  compareFields(a, b, fields);
-  lists('valeur', a.variants, b.variants, values);
+  lists('hérite de', first.extends, second.extends, out);
+  lists('réalise', first.implements, second.implements, out);
+  methods.push(...functions(realMethods(first), realMethods(second)).map(functionPart));
+  compareFields(first, second, fields);
+  lists('valeur', first.variants, second.variants, values);
 
-  const ann = (t: TypeDecl) =>
-    t.annotations.map((x) => (x.text.length > MAX_ANNOTATION ? `${x.name}(…)` : x.text));
+  const annotation = (type: TypeDeclaration) =>
+    type.annotations.map((annotation) =>
+      annotation.text.length > MAX_ANNOTATION ? `${annotation.name}(…)` : annotation.text,
+    );
 
-  const [x, y] = [a, b].map((t) => t.annotations.map((n) => n.text).join('\n'));
+  const [firstText, secondText] = [first, second].map((type) =>
+    type.annotations.map((annotation) => annotation.text).join('\n'),
+  );
   // L'annotation qui donne son rôle à la classe est déjà dite par ce rôle : on n'en parle que si rien d'autre ne change.
-  const role = roleOf(b)?.by;
-  const other = (t: TypeDecl) => ann(t).filter((v) => !role || !new RegExp(`^@?${role}\\b`).test(v));
+  const role = roleOf(second)?.by;
+  const other = (type: TypeDeclaration) =>
+    annotation(type).filter((value) => !role || !new RegExp(`^@?${role}\\b`).test(value));
 
-  if (x !== y) {
-    const n = out.length;
+  if (firstText !== secondText) {
+    const count = out.length;
 
-    lists('annotation', other(a), other(b), out);
-    if (out.length === n && !out.length && !methods.length && !fields.length && !values.length)
+    lists('annotation', other(first), other(second), out);
+    if (out.length === count && !out.length && !methods.length && !fields.length && !values.length)
       out.push({
         status: 'modifié',
-        text: role ? `réglages @${role}` : `annotation ${b.annotations.map((n) => n.name).join(', ')}`,
+        text: role
+          ? `réglages @${role}`
+          : `annotation ${second.annotations.map((annotation) => annotation.name).join(', ')}`,
       });
   }
 
-  if (a.isAbstract !== b.isAbstract)
-    out.push({ status: 'modifié', text: b.isAbstract ? 'devient abstrait' : 'devient concret' });
-  if (a.isExported !== b.isExported)
+  if (first.isAbstract !== second.isAbstract)
+    out.push({ status: 'modifié', text: second.isAbstract ? 'devient abstrait' : 'devient concret' });
+  if (first.isExported !== second.isExported)
     out.push({
       status: 'modifié',
-      text: b.isExported ? 'devient visible hors du fichier' : 'n’est plus exporté',
+      text: second.isExported ? 'devient visible hors du fichier' : 'n’est plus exporté',
     });
-  if (!out.length && !methods.length && !fields.length && !values.length && a.code !== b.code)
+  if (!out.length && !methods.length && !fields.length && !values.length && first.code !== second.code)
     out.push({ status: 'modifié', text: 'déclaration' });
 
   return { marks: out, methods, fields, values };
 }
 
-function compareFields(a: TypeDecl, b: TypeDecl, fields: Part[]): void {
-  const was = new Map(a.fields.map((f) => [f.name, f]));
+function compareFields(first: TypeDeclaration, second: TypeDeclaration, fields: Part[]): void {
+  const was = new Map(first.fields.map((field) => [field.name, field]));
 
-  for (const f of b.fields) {
-    const o = was.get(f.name);
+  for (const field of second.fields) {
+    const foundField = was.get(field.name);
 
-    was.delete(f.name);
-    if (!o) fields.push({ status: 'ajouté', text: show(f) });
-    else if (o.type !== f.type)
-      fields.push({ status: 'modifié', text: show(f), notes: [`était ${show(o)}`] });
-    else if (o.initializer !== f.initializer)
-      fields.push({ status: 'modifié', text: show(f), notes: ['valeur initiale différente'] });
+    was.delete(field.name);
+    if (!foundField) fields.push({ status: 'ajouté', text: show(field) });
+    else if (foundField.type !== field.type)
+      fields.push({ status: 'modifié', text: show(field), notes: [`était ${show(foundField)}`] });
+    else if (foundField.initializer !== field.initializer)
+      fields.push({ status: 'modifié', text: show(field), notes: ['valeur initiale différente'] });
   }
 
-  for (const f of was.values()) fields.push({ status: 'retiré', text: show(f) });
+  for (const field of was.values()) fields.push({ status: 'retiré', text: show(field) });
 }
 
 /** Une classe ajoutée ou retirée montre tout ce qu'elle contient ; une classe modifiée, seulement ce qui bouge. */
-function classNode(t: TypeDecl, status?: Status, p?: TypeParts): ClassNode {
-  const rows = (xs: Part[]): Row[] =>
-    xs.map((x) => ({ status: x.status, text: x.text.replace(VALUE_PREFIX, '') }));
+function classNode(type: TypeDeclaration, status?: Status, parts?: TypeParts): ClassNode {
+  const rows = (items: Part[]): Row[] =>
+    items.map((part) => ({ status: part.status, text: part.text.replace(VALUE_PREFIX, '') }));
 
   const whole = status === 'ajouté' || status === 'retiré';
-  const [fields, methods] = [[...t.fields.map(show), ...t.variants], realMethods(t).map(label)];
-  const kept = (all: number, xs: Part[]) => all - xs.filter((x) => x.status !== 'retiré').length;
+  const [fields, methods] = [[...type.fields.map(show), ...type.variants], realMethods(type).map(label)];
+  const kept = (all: number, items: Part[]) => all - items.filter((part) => part.status !== 'retiré').length;
 
   return {
-    id: t.id,
-    name: t.name,
-    kind: t.markup ? 'composant' : t.kind,
-    role: roleOf(t)?.role,
-    abstract: t.isAbstract || undefined,
+    id: type.id,
+    name: type.name,
+    kind: type.markup ? 'composant' : type.kind,
+    role: roleOf(type)?.role,
+    abstract: type.isAbstract || undefined,
     status,
-    project: t.project,
-    package: t.module,
-    fields: whole ? fields.map((text) => ({ status, text })) : p ? rows([...p.fields, ...p.values]) : [],
-    methods: whole ? methods.map((text) => ({ status, text })) : p ? rows(p.methods) : [],
-    marks: p ? rows(p.marks) : [],
-    still: p
-      ? { fields: kept(fields.length, [...p.fields, ...p.values]), methods: kept(methods.length, p.methods) }
+    project: type.project,
+    package: type.module,
+    fields: whole
+      ? fields.map((text) => ({ status, text }))
+      : parts
+        ? rows([...parts.fields, ...parts.values])
+        : [],
+    methods: whole ? methods.map((text) => ({ status, text })) : parts ? rows(parts.methods) : [],
+    marks: parts ? rows(parts.marks) : [],
+    still: parts
+      ? {
+          fields: kept(fields.length, [...parts.fields, ...parts.values]),
+          methods: kept(methods.length, parts.methods),
+        }
       : undefined,
   };
 }
 
-const kindOf = (f: Fn, path: string) =>
-  TSX_FILE.test(path) && UPPERCASE_START.test(f.name)
+const kindOf = (callable: Callable, path: string) =>
+  TSX_FILE.test(path) && UPPERCASE_START.test(callable.name)
     ? 'composant'
-    : HOOK_NAME.test(f.name)
+    : HOOK_NAME.test(callable.name)
       ? 'hook'
       : 'fonction';
 
 const POINT = { server: 'route', client: 'appel', publish: 'message émis', subscribe: 'message écouté' };
 
-export function delta(r: Review): Delta {
-  return new DeltaBuilder(r).run();
+export function delta(review: Review): Delta {
+  return new DeltaBuilder(review).run();
 }
 
 class DeltaBuilder {
   private readonly review: Review;
-  private baseTypes!: Map<string, TypeDecl>;
+  private baseTypes!: Map<string, TypeDeclaration>;
   private edges!: { from: string; to: string; kind: string; status: 'ajouté' | 'retiré' }[];
   private classes!: { nodes: ClassNode[]; relations: Relation[] };
   private head!: Snapshot;
@@ -342,23 +385,23 @@ class DeltaBuilder {
   // ---- Liens entre modules
   private readonly links = new Map<string, TouchedLink>();
 
-  constructor(r: Review) {
-    this.review = r;
+  constructor(review: Review) {
+    this.review = review;
   }
 
   run(): Delta {
     ({ head: this.head, base: this.base } = this.review);
 
     [this.baseFiles, this.headFiles] = [this.base, this.head].map(
-      (s) => new Map(s.files.map((f) => [f.path, f])),
+      (snapshot) => new Map(snapshot.files.map((file) => [file.path, file])),
     );
 
     this.readTypes();
 
-    this.files = this.review.files.filter((c) => {
-      const why = whyQuiet(c.path);
+    this.files = this.review.files.filter((change) => {
+      const why = whyQuiet(change.path);
 
-      if (why) this.quiet.push({ path: c.path, why });
+      if (why) this.quiet.push({ path: change.path, why });
 
       return !why;
     });
@@ -386,17 +429,17 @@ class DeltaBuilder {
 
   private touchedModules(): TouchedModule[] {
     // ---- Modules : ceux qui portent un élément touché, et les bouts de liens qui changent
-    const added = new Set(this.review.modules.added.map((p) => p.id));
+    const added = new Set(this.review.modules.added.map((project) => project.id));
 
-    const removed = new Set(this.review.modules.removed.map((p) => p.id));
+    const removed = new Set(this.review.modules.removed.map((project) => project.id));
 
     const touched = new Set([
-      ...this.touches.map((t) => t.project),
-      ...this.review.modules.added.filter((p) => p.files).map((p) => p.id),
-      ...this.review.modules.removed.filter((p) => p.files).map((p) => p.id),
+      ...this.touches.map((touch) => touch.project),
+      ...this.review.modules.added.filter((project) => project.files).map((project) => project.id),
+      ...this.review.modules.removed.filter((project) => project.files).map((project) => project.id),
     ]);
 
-    const all = new Set([...touched, ...[...this.links.values()].flatMap((l) => [l.from, l.to])]);
+    const all = new Set([...touched, ...[...this.links.values()].flatMap((link) => [link.from, link.to])]);
 
     return [...all]
       .map((id): TouchedModule => ({
@@ -411,278 +454,300 @@ class DeltaBuilder {
               ? 'modifié'
               : undefined,
       }))
-      .sort((a, b) => a.id.localeCompare(b.id));
+      .sort((first, second) => first.id.localeCompare(second.id));
   }
 
-  private readonly key = (e: { from: string; to: string; kind: string }): string =>
-    `${this.now(e.from)}\n${this.now(e.to)}\n${e.kind}`;
+  private readonly key = (edge: { from: string; to: string; kind: string }): string =>
+    `${this.now(edge.from)}\n${this.now(edge.to)}\n${edge.kind}`;
 
   private readTypes(): void {
-    for (const c of this.review.types) {
-      if (c.status === 'ajouté') this.type(c.type, 'ajouté');
-      else if (c.status === 'supprimé') this.type(c.type, 'retiré');
+    for (const change of this.review.types) {
+      if (change.status === 'ajouté') this.type(change.type, 'ajouté');
+      else if (change.status === 'supprimé') this.type(change.type, 'retiré');
       else {
-        this.moved.set(c.old!.id, c.type.id);
-        this.type(c.type, 'modifié', typeParts(c.old!, c.type), c.from);
+        this.moved.set(change.old!.id, change.type.id);
+        this.type(change.type, 'modifié', typeParts(change.old!, change.type), change.from);
       }
     }
 
-    this.baseTypes = new Map(this.base.types.map((t) => [t.id, t]));
+    this.baseTypes = new Map(this.base.types.map((type) => [type.id, type]));
 
-    for (const t of this.head.types) {
-      const o = this.baseTypes.get(t.id);
+    for (const type of this.head.types) {
+      const foundType = this.baseTypes.get(type.id);
 
-      if (o && !this.known.has(t.id)) {
-        const parts = typeParts(o, t);
+      if (foundType && !this.known.has(type.id)) {
+        const parts = typeParts(foundType, type);
 
-        if (flat(parts).length) this.type(t, 'modifié', parts);
+        if (flat(parts).length) this.type(type, 'modifié', parts);
       }
     }
   }
 
   private readFiles(): void {
-    for (const c of this.files) {
-      this.readFile(c);
+    for (const change of this.files) {
+      this.readFile(change);
     }
   }
 
-  private readFile(c: FileChange): void {
-    if (!isSource(c.path) && !(c.from && isSource(c.from))) {
-      this.recordPlainFile(c);
+  private readFile(change: FileChange): void {
+    if (!isSource(change.path) && !(change.from && isSource(change.from))) {
+      this.recordPlainFile(change);
 
       return;
     }
 
     const before = this.touches.length + this.lost.length + this.fresh.length;
-    const [a, b] = [this.baseFiles.get(c.from ?? c.path), this.headFiles.get(c.path)];
+    const [file, otherFile] = [
+      this.baseFiles.get(change.from ?? change.path),
+      this.headFiles.get(change.path),
+    ];
 
-    for (const p of functions(a?.functions ?? [], b?.functions ?? [])) {
-      if (p.after && p.before) {
-        const part = fnPart(p);
+    for (const functionName of functions(file?.functions ?? [], otherFile?.functions ?? [])) {
+      if (functionName.after && functionName.before) {
+        const part = functionPart(functionName);
 
-        this.put(c.path, this.head, p.before, kindOf(p.before, c.path), 'modifié', [
-          { ...part, notes: part.notes?.length ? part.notes : undefined },
-        ]);
-      } else if (p.after) this.lost.push({ callable: p.after, path: a!.path });
-      else this.fresh.push({ callable: p.before!, path: b!.path });
+        this.put(
+          change.path,
+          this.head,
+          functionName.before,
+          kindOf(functionName.before, change.path),
+          'modifié',
+          [{ ...part, notes: part.notes?.length ? part.notes : undefined }],
+        );
+      } else if (functionName.after) this.lost.push({ callable: functionName.after, path: file!.path });
+      else this.fresh.push({ callable: functionName.before!, path: otherFile!.path });
     }
 
-    this.readStatics(a, b, c);
+    this.readStatics(file, otherFile, change);
 
-    this.recordRest(c, a, b, before);
+    this.recordRest(change, file, otherFile, before);
   }
 
-  private recordRest(c: FileChange, a: any, b: any, before: number): void {
+  private recordRest(change: FileChange, first: any, second: any, before: number): void {
     const annotated = this.touches.some(
-      (t) => t.file === c.path && t.parts.some((p) => p.text.startsWith('annotation')),
+      (touch) => touch.file === change.path && touch.parts.some((part) => part.text.startsWith('annotation')),
     );
 
-    if (a && b && a.code !== b.code && !annotated)
+    if (first && second && first.code !== second.code && !annotated)
       this.put(
-        c.path,
+        change.path,
         this.head,
-        { name: c.path.split('/').pop()!, line: 1, endLine: 0 },
+        { name: change.path.split('/').pop()!, line: 1, endLine: 0 },
         'fichier',
         'modifié',
         [{ status: 'modifié', text: 'code hors des fonctions et des classes' }],
       );
     if (
       this.touches.length + this.lost.length + this.fresh.length === before &&
-      !this.touches.some((t) => t.file === c.path || t.file === c.from)
+      !this.touches.some((touch) => touch.file === change.path || touch.file === change.from)
     )
       this.quiet.push({
-        path: c.path,
+        path: change.path,
         why:
-          !a && !b
+          !first && !second
             ? 'non analysé'
-            : c.status === 'déplacé'
+            : change.status === 'déplacé'
               ? 'déplacé tel quel'
-              : c.status === 'modifié'
+              : change.status === 'modifié'
                 ? 'commentaires, imports ou mise en forme'
                 : 'imports et réexports seulement',
       });
   }
 
-  private recordPlainFile(c: FileChange): void {
-    const status: Status = c.status === 'ajouté' ? 'ajouté' : c.status === 'supprimé' ? 'retiré' : 'modifié';
+  private recordPlainFile(change: FileChange): void {
+    const status: Status =
+      change.status === 'ajouté' ? 'ajouté' : change.status === 'supprimé' ? 'retiré' : 'modifié';
 
-    if (c.status === 'déplacé' && !c.added && !c.removed) {
-      this.quiet.push({ path: c.path, why: 'déplacé tel quel' });
+    if (change.status === 'déplacé' && !change.added && !change.removed) {
+      this.quiet.push({ path: change.path, why: 'déplacé tel quel' });
 
       return;
     }
 
     this.touches.push({
-      id: `${c.path}#fichier`,
-      name: c.path.split('/').pop()!,
-      kind: c.impact === 'build' ? 'configuration' : 'fichier',
+      id: `${change.path}#fichier`,
+      name: change.path.split('/').pop()!,
+      kind: change.impact === 'build' ? 'configuration' : 'fichier',
       status,
-      project: c.project,
-      file: c.path,
+      project: change.project,
+      file: change.path,
       line: 1,
       endLine: 1,
-      from: c.from,
-      parts: c.reasons.map((x) => ({
-        status: x.startsWith('+') ? 'ajouté' : x.startsWith('−') ? 'retiré' : undefined,
-        text: x.replace(ADDED_OR_REMOVED_MARK, ''),
+      from: change.from,
+      parts: change.reasons.map((firstText) => ({
+        status: firstText.startsWith('+') ? 'ajouté' : firstText.startsWith('−') ? 'retiré' : undefined,
+        text: firstText.replace(ADDED_OR_REMOVED_MARK, ''),
       })),
       dependents: 0,
     });
   }
 
-  private readStatics(a: FileFacts | undefined, b: FileFacts | undefined, c: FileChange): void {
-    const was = new Map((a?.statics ?? []).map((s) => [s.name, s]));
+  private readStatics(first: FileFacts | undefined, second: FileFacts | undefined, change: FileChange): void {
+    const was = new Map((first?.statics ?? []).map((field) => [field.name, field]));
 
-    for (const s of b?.statics ?? []) {
-      const o = was.get(s.name);
+    for (const field of second?.statics ?? []) {
+      const foundField = was.get(field.name);
 
-      was.delete(s.name);
-      if (!o) this.put(c.path, this.head, s, 'constante', 'ajouté', []);
-      else if (o.code !== s.code)
-        this.put(c.path, this.head, s, 'constante', 'modifié', [{ status: 'modifié', text: 'valeur' }]);
+      was.delete(field.name);
+      if (!foundField) this.put(change.path, this.head, field, 'constante', 'ajouté', []);
+      else if (foundField.code !== field.code)
+        this.put(change.path, this.head, field, 'constante', 'modifié', [
+          { status: 'modifié', text: 'valeur' },
+        ]);
     }
 
-    for (const s of was.values()) this.put(a!.path, this.base, s, 'constante', 'retiré', []);
+    for (const field of was.values()) this.put(first!.path, this.base, field, 'constante', 'retiré', []);
   }
 
   private matchMoved(): void {
     // Une fonction de même nom et de même code, ailleurs : elle a déménagé.
-    for (const { callable: fn, path } of this.fresh) {
-      const i = this.lost.findIndex(
-        (l) =>
-          l.callable.name === fn.name &&
-          (l.callable.code === fn.code || msig(l.callable) === msig(fn)) &&
-          fn.name !== 'default',
+    for (const { callable: callable, path } of this.fresh) {
+      const index = this.lost.findIndex(
+        (bit) =>
+          bit.callable.name === callable.name &&
+          (bit.callable.code === callable.code ||
+            messageSignature(bit.callable) === messageSignature(callable)) &&
+          callable.name !== 'default',
       );
 
-      if (i < 0) {
-        this.put(path, this.head, fn, kindOf(fn, path), 'ajouté', []);
+      if (index < 0) {
+        this.put(path, this.head, callable, kindOf(callable, path), 'ajouté', []);
         continue;
       }
 
-      const [old] = this.lost.splice(i, 1);
+      const [old] = this.lost.splice(index, 1);
 
       this.put(
         path,
         this.head,
-        fn,
-        kindOf(fn, path),
+        callable,
+        kindOf(callable, path),
         'modifié',
-        old.callable.code === fn.code ? [] : [fnPart({ after: old.callable, before: fn })],
+        old.callable.code === callable.code ? [] : [functionPart({ after: old.callable, before: callable })],
         old.path,
       );
     }
 
-    for (const { callable: fn, path } of this.lost)
-      this.put(path, this.base, fn, kindOf(fn, path), 'retiré', []);
+    for (const { callable: callable, path } of this.lost)
+      this.put(path, this.base, callable, kindOf(callable, path), 'retiré', []);
   }
 
   private readInterfaces(): void {
-    for (const i of this.review.interfaces) {
-      const p = i.point;
-      const gone = i.status === 'supprimée';
+    for (const change of this.review.interfaces) {
+      const point = change.point;
+      const gone = change.status === 'supprimée';
 
       // Un appel vers un module du dépôt se voit déjà comme un lien.
-      if (p.role === 'client' && this.linked(p, gone ? this.base : this.head)) continue;
+      if (point.role === 'client' && this.linked(point, gone ? this.base : this.head)) continue;
 
-      const text = i.details.map((d): Part => ({
-        status: d.startsWith('+')
+      const text = change.details.map((detail): Part => ({
+        status: detail.startsWith('+')
           ? 'ajouté'
-          : d.startsWith('−')
+          : detail.startsWith('−')
             ? 'retiré'
-            : d.startsWith('~')
+            : detail.startsWith('~')
               ? 'modifié'
               : undefined,
-        text: d.replace(CHANGE_MARK, ''),
+        text: detail.replace(CHANGE_MARK, ''),
       }));
 
       this.touches.push({
-        id: `${p.key}${gone ? ':retiré' : ''}`,
-        name: p.label,
-        kind: POINT[p.role],
-        status: gone ? 'retiré' : i.status === 'ajoutée' ? 'ajouté' : 'modifié',
-        project: p.project,
-        file: p.loc.file,
-        line: p.loc.line,
-        endLine: p.loc.line,
+        id: `${point.key}${gone ? ':retiré' : ''}`,
+        name: point.label,
+        kind: POINT[point.role],
+        status: gone ? 'retiré' : change.status === 'ajoutée' ? 'ajouté' : 'modifié',
+        project: point.project,
+        file: point.loc.file,
+        line: point.loc.line,
+        endLine: point.loc.line,
         parts: text,
-        dependents: i.consumers.length,
-        alert: i.breaking && i.consumers.length ? `Encore utilisé par ${i.consumers.join(', ')}` : undefined,
+        dependents: change.consumers.length,
+        alert:
+          change.breaking && change.consumers.length
+            ? `Encore utilisé par ${change.consumers.join(', ')}`
+            : undefined,
       });
     }
   }
 
   private readLinks(): void {
-    for (const x of this.review.refs.added)
-      this.link(x.from, x.to, 'ajouté', 'code', x.uses ? 'utilise' : 'déclare');
+    for (const reference of this.review.refs.added)
+      this.link(reference.from, reference.to, 'ajouté', 'code', reference.uses ? 'utilise' : 'déclare');
 
-    for (const x of this.review.refs.removed)
-      this.link(x.from, x.to, 'retiré', 'code', x.uses ? 'utilisait' : 'déclarait');
+    for (const reference of this.review.refs.removed)
+      this.link(reference.from, reference.to, 'retiré', 'code', reference.uses ? 'utilisait' : 'déclarait');
 
     const cut = new Set(
-      this.review.interfaces.filter((i) => i.status === 'supprimée' && i.breaking).map((i) => i.point.key),
+      this.review.interfaces
+        .filter((change) => change.status === 'supprimée' && change.breaking)
+        .map((change) => change.point.key),
     );
 
-    for (const l of this.review.links.added)
-      if (l.kind !== 'library') this.link(l.from, l.to, 'ajouté', l.kind, l.label);
+    for (const link of this.review.links.added)
+      if (link.kind !== 'library') this.link(link.from, link.to, 'ajouté', link.kind, link.label);
 
-    for (const l of this.review.links.removed)
-      if (l.kind !== 'library')
+    for (const link of this.review.links.removed)
+      if (link.kind !== 'library')
         this.link(
-          l.from,
-          l.to,
+          link.from,
+          link.to,
           'retiré',
-          l.kind,
-          l.label,
-          cut.has(l.target ?? '') ||
-            (l.kind === 'message' &&
+          link.kind,
+          link.label,
+          cut.has(link.target ?? '') ||
+            (link.kind === 'message' &&
               this.review.interfaces.some(
-                (i) =>
-                  i.breaking &&
-                  i.status === 'supprimée' &&
-                  i.point.role === 'publish' &&
-                  i.point.project === l.from &&
-                  i.point.label === l.label,
+                (change) =>
+                  change.breaking &&
+                  change.status === 'supprimée' &&
+                  change.point.role === 'publish' &&
+                  change.point.project === link.from &&
+                  change.point.label === link.label,
               )),
         );
 
     const contracts = new Set(
-      this.review.interfaces.filter((i) => i.status === 'contrat modifié').map((i) => i.point.key),
+      this.review.interfaces
+        .filter((change) => change.status === 'contrat modifié')
+        .map((change) => change.point.key),
     );
 
-    for (const l of this.head.links)
-      if (l.kind !== 'library' && contracts.has(l.target ?? ''))
-        this.link(l.from, l.to, 'modifié', l.kind, l.label);
+    for (const link of this.head.links)
+      if (link.kind !== 'library' && contracts.has(link.target ?? ''))
+        this.link(link.from, link.to, 'modifié', link.kind, link.label);
   }
 
   private compareEdges(): void {
     // ---- Liens entre éléments touchés
-    const ids = new Set(this.touches.map((t) => t.id));
+    const ids = new Set(this.touches.map((touch) => touch.id));
 
-    const [be, he] = [new Set(this.base.typeEdges.map(this.key)), new Set(this.head.typeEdges.map(this.key))];
+    const [baseEdges, headEdges] = [
+      new Set(this.base.typeEdges.map(this.key)),
+      new Set(this.head.typeEdges.map(this.key)),
+    ];
 
     this.edges = [
-      ...[...he].filter((k) => !be.has(k)).map((k) => [k, 'ajouté'] as const),
-      ...[...be].filter((k) => !he.has(k)).map((k) => [k, 'retiré'] as const),
+      ...[...headEdges].filter((key) => !baseEdges.has(key)).map((key) => [key, 'ajouté'] as const),
+      ...[...baseEdges].filter((key) => !headEdges.has(key)).map((key) => [key, 'retiré'] as const),
     ]
-      .map(([k, status]) => {
-        const [from, to, kind] = k.split('\n');
+      .map(([key, status]) => {
+        const [from, to, kind] = key.split('\n');
 
         return { from, to, kind, status };
       })
-      .filter((e) => e.from !== e.to && ids.has(e.from) && ids.has(e.to));
+      .filter((edge) => edge.from !== edge.to && ids.has(edge.from) && ids.has(edge.to));
   }
 
   private drawRelations(): void {
-    const [br, hr] = [this.byPair(this.base), this.byPair(this.head)];
+    const [baseRelations, headRelations] = [this.byPair(this.base), this.byPair(this.head)];
 
-    const ht = new Map(this.head.types.map((t) => [t.id, t]));
+    const headTypes = new Map(this.head.types.map((type) => [type.id, type]));
 
     const relations: Relation[] = [];
 
-    for (const k of new Set([...hr.keys(), ...br.keys()])) {
-      const [from, to] = k.split('\n');
-      const [was, is] = [br.get(k), hr.get(k)];
+    for (const key of new Set([...headRelations.keys(), ...baseRelations.keys()])) {
+      const [from, to] = key.split('\n');
+      const [was, is] = [baseRelations.get(key), headRelations.get(key)];
       const both = this.nodes.get(from)?.status && this.nodes.get(to)?.status;
 
       if (was === is ? !both : !this.nodes.get(from)?.status && !this.nodes.get(to)?.status) continue;
@@ -696,9 +761,9 @@ class DeltaBuilder {
       });
 
       for (const id of [from, to]) {
-        const t = ht.get(id) ?? this.baseTypes.get(id);
+        const type = headTypes.get(id) ?? this.baseTypes.get(id);
 
-        if (t && !this.nodes.has(id)) this.nodes.set(id, classNode(t));
+        if (type && !this.nodes.has(id)) this.nodes.set(id, classNode(type));
       }
     }
 
@@ -706,7 +771,7 @@ class DeltaBuilder {
 
     this.classes = {
       nodes: [...this.nodes.values()],
-      relations: relations.filter((x) => this.nodes.has(x.from) && this.nodes.has(x.to)),
+      relations: relations.filter((relation) => this.nodes.has(relation.from) && this.nodes.has(relation.to)),
     };
   }
 
@@ -715,100 +780,102 @@ class DeltaBuilder {
     const drawn = new Set(
       relations
         .filter(
-          (x) =>
-            x.status &&
-            (x.kind === 'extends' ||
-              x.kind === 'implements' ||
-              x.was === 'extends' ||
-              x.was === 'implements'),
+          (relation) =>
+            relation.status &&
+            (relation.kind === 'extends' ||
+              relation.kind === 'implements' ||
+              relation.was === 'extends' ||
+              relation.was === 'implements'),
         )
-        .map((x) => `${x.from}\n${this.nodes.get(x.to)?.name}`),
+        .map((relation) => `${relation.from}\n${this.nodes.get(relation.to)?.name}`),
     );
 
-    for (const c of this.nodes.values())
-      c.marks = c.marks.filter((m) => {
-        const p = INHERITED_TYPE.exec(m.text)?.[1].split('.').pop();
+    for (const classNode of this.nodes.values())
+      classNode.marks = classNode.marks.filter((mark) => {
+        const path = INHERITED_TYPE.exec(mark.text)?.[1].split('.').pop();
 
-        return !p || !drawn.has(`${c.id}\n${p}`);
+        return !path || !drawn.has(`${classNode.id}\n${path}`);
       });
   }
 
   private sortTouches(): void {
     this.touches.sort(
-      (a, b) =>
-        a.project.localeCompare(b.project) || this.weight(b) - this.weight(a) || a.name.localeCompare(b.name),
+      (first, second) =>
+        first.project.localeCompare(second.project) ||
+        this.weight(second) - this.weight(first) ||
+        first.name.localeCompare(second.name),
     );
   }
 
   private name(id: string): string {
-    return projectName(this.head.projects.some((p) => p.id === id) ? this.head : this.base, id);
+    return projectName(this.head.projects.some((project) => project.id === id) ? this.head : this.base, id);
   }
 
-  private fan(s: Snapshot, t: TypeDecl): number {
-    return s.metrics[t.id]?.fanIn ?? 0;
+  private fan(snapshot: Snapshot, type: TypeDeclaration): number {
+    return snapshot.metrics[type.id]?.fanIn ?? 0;
   }
 
-  private type(t: TypeDecl, status: Status, p?: TypeParts, from?: string): void {
-    const parts = p ? flat(p) : [];
+  private type(type: TypeDeclaration, status: Status, otherParts?: TypeParts, from?: string): void {
+    const parts = otherParts ? flat(otherParts) : [];
 
-    this.known.add(t.id);
-    this.nodes.set(t.id, classNode(t, status, p));
+    this.known.add(type.id);
+    this.nodes.set(type.id, classNode(type, status, otherParts));
 
     this.touches.push({
-      id: t.id,
-      name: t.name,
-      kind: t.markup ? 'composant' : t.kind,
-      role: roleOf(t)?.role,
+      id: type.id,
+      name: type.name,
+      kind: type.markup ? 'composant' : type.kind,
+      role: roleOf(type)?.role,
       status,
-      project: t.project,
-      package: t.module,
-      file: t.file,
-      line: t.line,
-      endLine: t.endLine,
+      project: type.project,
+      package: type.module,
+      file: type.file,
+      line: type.line,
+      endLine: type.endLine,
       from,
       parts,
-      dependents: this.fan(status === 'retiré' ? this.base : this.head, t),
+      dependents: this.fan(status === 'retiré' ? this.base : this.head, type),
       hasType: status !== 'retiré' || undefined,
     });
   }
 
   private module(path: string, side: Snapshot): FileFacts | undefined {
-    return side.files.find((f) => f.path === path);
+    return side.files.find((file) => file.path === path);
   }
 
   private put(
     path: string,
     side: Snapshot,
-    x: { name: string; line: number; endLine?: number },
+    place: { name: string; line: number; endLine?: number },
     kind: string,
     status: Status,
     parts: Part[],
     from?: string,
   ): void {
-    const f = this.module(path, side);
+    const file = this.module(path, side);
 
     this.touches.push({
-      id: `${path}#${kind}:${x.name}${status === 'retiré' ? ':retiré' : ''}`,
-      name: x.name,
+      id: `${path}#${kind}:${place.name}${status === 'retiré' ? ':retiré' : ''}`,
+      name: place.name,
       kind,
       status,
-      project: f!.project,
-      package: f!.module,
+      project: file!.project,
+      package: file!.module,
       file: path,
-      line: x.line,
-      endLine: x.endLine ?? x.line,
+      line: place.line,
+      endLine: place.endLine ?? place.line,
       from,
       parts,
       dependents: 0,
     });
   }
 
-  private linked(p: InterfacePoint, s: Snapshot): boolean {
-    return s.links.some(
-      (l) =>
-        l.from === p.project &&
-        l.kind === p.kind &&
-        l.evidence.some((e) => e.file === p.loc.file && e.line === p.loc.line),
+  private linked(point: InterfacePoint, snapshot: Snapshot): boolean {
+    return snapshot.links.some(
+      (link) =>
+        link.from === point.project &&
+        link.kind === point.kind &&
+        link.evidence.some((edge) => edge.file === point.loc.file && edge.line === point.loc.line),
     );
   }
 
@@ -821,41 +888,43 @@ class DeltaBuilder {
     broken = false,
   ): void {
     if (from === to) return;
-    const k = [from, to, status, kind].join('\n');
-    const l = this.links.get(k) ?? this.links.set(k, { from, to, status, kind, labels: [] }).get(k)!;
+    const key = [from, to, status, kind].join('\n');
+    const link = this.links.get(key) ?? this.links.set(key, { from, to, status, kind, labels: [] }).get(key)!;
 
-    if (!l.labels.includes(text)) l.labels.push(text);
-    if (broken) l.broken = true;
+    if (!link.labels.includes(text)) link.labels.push(text);
+    if (broken) link.broken = true;
   }
 
   private now(id: string): string {
     return this.moved.get(id) ?? id;
   }
 
-  private byPair(s: Snapshot): Map<string, EdgeKind> {
+  private byPair(snapshot: Snapshot): Map<string, EdgeKind> {
     return new Map(
-      s.typeEdges
-        .filter((e) => e.from !== e.to)
-        .map((e) => [`${this.now(e.from)}\n${this.now(e.to)}`, e.kind]),
+      snapshot.typeEdges
+        .filter((edge) => edge.from !== edge.to)
+        .map((edge) => [`${this.now(edge.from)}\n${this.now(edge.to)}`, edge.kind]),
     );
   }
 
   private build(id: string): BuildSystem {
-    return (this.head.projects.find((p) => p.id === id) ?? this.base.projects.find((p) => p.id === id))!
-      .build;
+    return (this.head.projects.find((project) => project.id === id) ??
+      this.base.projects.find((project) => project.id === id))!.build;
   }
 
-  private weight(t: Touch): number {
+  private weight(touch: Touch): number {
     return (
-      (t.alert ? 100 : 0) +
-      Math.min(t.dependents, MAX_DEPENDENTS_WEIGHT) +
-      (t.kind === 'route' || t.kind.startsWith('message') ? CONTRACT_WEIGHT : 0) -
-      (t.kind === 'constante' || t.kind === 'fichier' || t.kind === 'configuration' ? PLAIN_DATA_WEIGHT : 0)
+      (touch.alert ? 100 : 0) +
+      Math.min(touch.dependents, MAX_DEPENDENTS_WEIGHT) +
+      (touch.kind === 'route' || touch.kind.startsWith('message') ? CONTRACT_WEIGHT : 0) -
+      (touch.kind === 'constante' || touch.kind === 'fichier' || touch.kind === 'configuration'
+        ? PLAIN_DATA_WEIGHT
+        : 0)
     );
   }
 }
 
 interface Bit {
-  callable: Fn;
+  callable: Callable;
   path: string;
 }

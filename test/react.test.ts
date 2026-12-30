@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Screen, Snapshot } from '../packages/core/src/model.ts';
-import { snap, type Files } from './helpers.ts';
+import { snapshot, type Files } from './helpers.ts';
 
 const SHARED: Files = {
   'package.json': '{"name":"shop","dependencies":{"react":"19"}}',
@@ -32,49 +32,54 @@ export default function LoansPage() {
   'src/done.page.tsx': `export const DonePage = () => <p>Fait</p>;`,
 };
 
-const at = (s: Snapshot, path: string): Screen => {
-  const x = s.screens.find((y) => y.path === path);
+const at = (analysis: Snapshot, path: string): Screen => {
+  const screen = analysis.screens.find((screen) => screen.path === path);
 
-  assert.ok(x, `${path} parmi ${s.screens.map((y) => y.path)}`);
+  assert.ok(screen, `${path} parmi ${analysis.screens.map((screen) => screen.path)}`);
 
-  return x;
+  return screen;
 };
 
-const reach = (s: Screen, action: string): string[] => {
-  const n = s.nodes.find((x) => x.side === 'agit' && x.name === action);
+const reach = (screen: Screen, action: string): string[] => {
+  const node = screen.nodes.find((node) => node.side === 'agit' && node.name === action);
 
-  assert.ok(n, `${action} parmi ${s.nodes.filter((x) => x.side === 'agit').map((x) => x.name)}`);
-  const use = s.uses.find((u) => u.node === n.id)!;
+  assert.ok(
+    node,
+    `${action} parmi ${screen.nodes.filter((node) => node.side === 'agit').map((node) => node.name)}`,
+  );
+  const use = screen.uses.find((use) => use.node === node.id)!;
 
   assert.ok(use.sequence, `séquence de ${action}`);
 
-  return s.edges
+  return screen.edges
     .filter(
-      (e) =>
-        use.edges.includes(`${e.from}→${e.to}`) ||
-        use.edges.some((k) => k.includes(e.from) && k.includes(e.to)),
+      (edge) =>
+        use.edges.includes(`${edge.from}→${edge.to}`) ||
+        use.edges.some((otherEdge) => otherEdge.includes(edge.from) && otherEdge.includes(edge.to)),
     )
-    .map((e) => s.nodes.find((x) => x.id === e.to)!.name);
+    .map((edge) => screen.nodes.find((node) => node.id === edge.to)!.name);
 };
 
-const check = (s: Snapshot) => {
-  const p = at(s, '/loans');
+const check = (analysis: Snapshot) => {
+  const screen = at(analysis, '/loans');
 
-  assert.ok(reach(p, 'Prolonger').includes('PATCH /v1/loans/{}'), 'la mutation mène au serveur');
-  assert.ok(reach(p, 'Prolonger').includes('Done'), 'puis à l’écran suivant');
+  assert.ok(reach(screen, 'Prolonger').includes('PATCH /v1/loans/{}'), 'la mutation mène au serveur');
+  assert.ok(reach(screen, 'Prolonger').includes('Done'), 'puis à l’écran suivant');
 
   assert.ok(
-    reach(p, 'Vider le panier').includes('useCart'),
+    reach(screen, 'Vider le panier').includes('useCart'),
     'le bouton de l’enfant porte le texte du parent',
   );
 
-  assert.ok(reach(p, 'Ouvrir l’écran').includes('useCart'), 'useEffect remplit le magasin');
-  assert.ok(reach(p, 'Détail').includes('Loan'), 'le lien ouvre l’écran');
-  reach(p, 'Chercher');
-  const seen = p.nodes.filter((n) => n.side === 'voit').map((n) => `${n.name}:${(n.shows ?? []).join()}`);
+  assert.ok(reach(screen, 'Ouvrir l’écran').includes('useCart'), 'useEffect remplit le magasin');
+  assert.ok(reach(screen, 'Détail').includes('Loan'), 'le lien ouvre l’écran');
+  reach(screen, 'Chercher');
+  const seen = screen.nodes
+    .filter((node) => node.side === 'voit')
+    .map((node) => `${node.name}:${(node.shows ?? []).join()}`);
 
   assert.ok(
-    seen.some((x) => /^loans:.*title/.test(x)),
+    seen.some((item) => /^loans:.*title/.test(item)),
     seen.join(' ; '),
   );
 
@@ -83,7 +88,7 @@ const check = (s: Snapshot) => {
 
 test('React Router, TanStack Query et Zustand : gestes, données et appels', async () => {
   check(
-    await snap({
+    await snapshot({
       ...SHARED,
       'src/router.tsx': `import { createBrowserRouter } from 'react-router'; import { LoanPage } from './loan.page'; import { DonePage } from './done.page';
 export const router = createBrowserRouter([{ path: '/', element: <Layout />, children: [{ path: 'loans', lazy: () => import('./loans.page') }, { path: 'loans/:id', element: <LoanPage /> }, { path: 'done', Component: DonePage }] }]);`,
@@ -93,7 +98,7 @@ export const router = createBrowserRouter([{ path: '/', element: <Layout />, chi
 
 test('les routes écrites en JSX', async () => {
   check(
-    await snap({
+    await snapshot({
       ...SHARED,
       'src/app.tsx': `import { Routes, Route } from 'react-router-dom'; import { lazy } from 'react'; import { LoanPage } from './loan.page'; import { DonePage } from './done.page'; const Loans = lazy(() => import('./loans.page'));
 export function App() { return <Routes><Route path="/"><Route path="loans" element={<Loans />} /><Route path="loans/:id" element={<LoanPage />} /><Route path="done" element={<DonePage />} /></Route></Routes>; }`,
@@ -102,7 +107,7 @@ export function App() { return <Routes><Route path="/"><Route path="loans" eleme
 });
 
 test('TanStack Router : un fichier par route', async () => {
-  const s = await snap({
+  const analysis = await snapshot({
     ...SHARED,
     'src/routes/_app/route.tsx': `import { createFileRoute, redirect } from '@tanstack/react-router'; import { useCart } from '../../cart.store'; export const Route = createFileRoute('/_app')({ beforeLoad: () => { useCart.getState().load(); throw redirect({ to: '/done' }); }, component: Frame }); function Frame() { return <Outlet />; }`,
     'src/routes/_app/loans.index.tsx': `import { createFileRoute } from '@tanstack/react-router'; import LoansPage from '../../loans.page'; export const Route = createFileRoute('/_app/loans/')({ component: LoansPage });`,
@@ -110,7 +115,7 @@ test('TanStack Router : un fichier par route', async () => {
     'src/routes/done.tsx': `import { createFileRoute } from '@tanstack/react-router'; import { DonePage } from '../done.page'; export const Route = createFileRoute('/done')({ component: DonePage });`,
   });
 
-  check(s);
-  assert.deepEqual(s.screens.map((x) => x.path).sort(), ['/done', '/loans', '/loans/:id']);
-  assert.ok(reach(at(s, '/loans'), 'Ouvrir l’écran').includes('Done'), 'la garde du cadre redirige');
+  check(analysis);
+  assert.deepEqual(analysis.screens.map((screen) => screen.path).sort(), ['/done', '/loans', '/loans/:id']);
+  assert.ok(reach(at(analysis, '/loans'), 'Ouvrir l’écran').includes('Done'), 'la garde du cadre redirige');
 });

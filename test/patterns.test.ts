@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { snap } from './helpers.ts';
+import { snapshot } from './helpers.ts';
 
 /** Exemples écrits comme dans un manuel, chacun dans un langage : le pattern attendu doit sortir. */
 const CASES: [pattern: string, file: string, src: string][] = [
@@ -149,35 +149,41 @@ abstract class User { protected ChatMediator mediator; User(ChatMediator m) { me
   ],
 ];
 
-const manifest = (f: string): Record<string, string> =>
-  f.endsWith('.rs') ? { 'Cargo.toml': '[package]\nname = "x"\nversion = "0.1.0"\n' } : {};
+const manifest = (file: string): Record<string, string> =>
+  file.endsWith('.rs') ? { 'Cargo.toml': '[package]\nname = "x"\nversion = "0.1.0"\n' } : {};
 
-for (const [pattern, file, src] of CASES)
+for (const [pattern, file, source] of CASES)
   test(`${pattern} reconnu (${file.split('.').pop()})`, async () => {
-    const s = await snap({ ...manifest(file), [file]: src });
-    const p = s.patterns.find((x) => x.pattern === pattern);
+    const analysis = await snapshot({ ...manifest(file), [file]: source });
+    const foundPattern = analysis.patterns.find((otherPattern) => otherPattern.pattern === pattern);
 
-    assert.ok(p, `trouvé : ${s.patterns.map((x) => `${x.pattern}:${x.subject}`).join(', ') || 'rien'}`);
-    assert.ok(p.roles.length && p.evidence.length && p.usage.length, 'fiche complète');
+    assert.ok(
+      foundPattern,
+      `trouvé : ${analysis.patterns.map((pattern) => `${pattern.pattern}:${pattern.subject}`).join(', ') || 'rien'}`,
+    );
+    assert.ok(
+      foundPattern.roles.length && foundPattern.evidence.length && foundPattern.usage.length,
+      'fiche complète',
+    );
   });
 
 test('du code ordinaire ne déclenche aucun pattern GoF', async () => {
-  const s = await snap({
+  const analysis = await snapshot({
     'a.ts': `export interface User { id: string; name: string } export class UserService { constructor(private api: Api) {} find(id: string) { return this.api.get(id); } } export class Api { get(id: string): string { return id; } } export const total = (xs: number[]) => xs.reduce((a, b) => a + b, 0);`,
     'B.java': `import java.util.*; class Cart { private final List<Item> items = new ArrayList<>(); void add(Item i) { items.add(i); } int total() { int t = 0; for (Item i : items) t += i.price(); return t; } } record Item(String name, int price) {}`,
   });
 
   assert.deepEqual(
-    s.patterns.map((p) => `${p.pattern}:${p.subject}`),
+    analysis.patterns.map((pattern) => `${pattern.pattern}:${pattern.subject}`),
     [],
   );
 });
 
 test('un identifiant qui existe sur Object.prototype ne fait pas échouer l’analyse', async () => {
-  const s = await snap({
+  const analysis = await snapshot({
     'A.java': `class A { Object constructor; String toString(A o) { return o.toString() + hasOwnProperty(o).valueOf(); } }`,
     'b.ts': `const constructor = 1; export function valueOf(x: { toString(): string }) { return x.toString() + constructor; }`,
   });
 
-  assert.equal(s.types.length, 1);
+  assert.equal(analysis.types.length, 1);
 });

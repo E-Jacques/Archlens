@@ -5,24 +5,24 @@ import type { Command } from '../analysis/commands.ts';
 import { answers, outgoingCalls, sequencer, type Opening, type Entry } from '../analysis/sequences.ts';
 import type { Index } from '../analysis/index.ts';
 import type { PointSite } from '../analysis/interfaces.ts';
-import { isRef, type Resolver, type Target } from '../analysis/resolver.ts';
+import { isReference, type Resolver, type Target } from '../analysis/resolver.ts';
 import {
   edgeId,
-  type Arg,
+  type Argument,
   type Call,
   type Field,
   type FileFacts,
-  type Fn,
+  type Callable,
   type InterfacePoint,
-  type Loc,
+  type SourceLocation,
   type Screen,
   type ScreenEdge,
   type ScreenNode,
   type ScreenUse,
-  type TypeDecl,
+  type TypeDeclaration,
   type Sequence,
 } from '../model.ts';
-import * as P from '../posix.ts';
+import * as posix from '../posix.ts';
 import type { SourceTree } from '../source/tree.ts';
 import { angularRouter, joined, written } from './angular/router.ts';
 import { angularState } from './angular/state.ts';
@@ -31,8 +31,8 @@ import { address, reactRouter } from './react/router.ts';
 import { reactState } from './react/state.ts';
 import { reactView } from './react/view.ts';
 import type {
-  Act,
-  Ctx,
+  Action,
+  FrontContext,
   Route,
   Routing,
   Show,
@@ -85,13 +85,13 @@ const THIS_CALL = /this\.([\w$#]+)\(/;
 const FIRST_STRING = /^[^'"`]*['"`]([^'"`]+)['"`]/;
 
 /** Une combinaison d'outils, et ce qui la signale dans un dépôt. */
-const STACKS: { used(ix: Index): boolean; stack: Stack }[] = [
+const STACKS: { used(index: Index): boolean; stack: Stack }[] = [
   {
-    used: (ix) => ix.types.some((t) => component(t)),
+    used: (index) => index.types.some((type) => component(type)),
     stack: { router: angularRouter, view: angularView, state: angularState },
   },
   {
-    used: (ix) => ix.types.some((t) => t.markup),
+    used: (index) => index.types.some((type) => type.markup),
     stack: { router: reactRouter, view: reactView, state: reactState },
   },
 ];
@@ -104,30 +104,30 @@ interface Source {
 }
 const none = (): Source => ({ nodes: new Set(), links: new Map() });
 
-const pour = (into: Source, s: Source) => {
-  s.nodes.forEach((n) => into.nodes.add(n));
-  s.links.forEach((l, k) => into.links.set(k, l));
+const pour = (into: Source, source: Source) => {
+  source.nodes.forEach((node) => into.nodes.add(node));
+  source.links.forEach((edge, index) => into.links.set(index, edge));
 };
 
-const tie = (m: Map<string, Link>, from: string, to: string, kind: Link['kind']) => {
-  if (from !== to) m.set(edgeId({ from, to }), { from, to, kind });
+const tie = (edges: Map<string, Link>, from: string, to: string, kind: Link['kind']) => {
+  if (from !== to) edges.set(edgeId({ from, to }), { from, to, kind });
 };
 
 /** Une expression du gabarit, comme si c'était une méthode du composant. */
-function handler(name: string, code: string, at: Loc): Fn {
+function handler(name: string, code: string, at: SourceLocation): Callable {
   const calls: Call[] = [];
 
-  for (const m of code.matchAll(THIS_CALL_CHAIN)) {
-    const path = m[1].replace(QUESTION_MARKS, '').split('.').filter(Boolean);
-    const { args, i } = readArgs(m, code);
+  for (const match of code.matchAll(THIS_CALL_CHAIN)) {
+    const path = match[1].replace(QUESTION_MARKS, '').split('.').filter(Boolean);
+    const { args: argumentList, i: index } = readArgumentList(match, code);
 
     calls.push({
       name: path.at(-1)!,
       receiver: ['this', ...path.slice(0, -1)].join('.'),
-      argumentList: args,
+      argumentList: argumentList,
       line: at.line,
-      start: m.index,
-      end: i,
+      start: match.index,
+      end: index,
     });
   }
 
@@ -152,13 +152,13 @@ function handler(name: string, code: string, at: Loc): Fn {
   };
 }
 
-function readArgs(m: RegExpExecArray, code: string) {
-  const open = m.index + m[0].length;
-  let d = 1;
-  let q = '';
+function readArgumentList(match: RegExpExecArray, code: string) {
+  const open = match.index + match[0].length;
+  let depth = 1;
+  let quote = '';
   let from = open;
   let position = open;
-  const argumentList: Arg[] = [];
+  const argumentList: Argument[] = [];
 
   const push = (to: number) => {
     const text = code.slice(from, to).trim();
@@ -166,20 +166,20 @@ function readArgs(m: RegExpExecArray, code: string) {
     if (text) argumentList.push({ text, start: from, end: to });
   };
 
-  for (; position < code.length && d; position++) {
-    const c = code[position];
+  for (; position < code.length && depth; position++) {
+    const character = code[position];
 
-    if (q) {
-      if (c === q) q = '';
+    if (quote) {
+      if (character === quote) quote = '';
       continue;
     }
 
-    if (ANY_QUOTE.test(c)) q = c;
-    else if (OPENING.includes(c)) d++;
-    else if (CLOSING.includes(c)) {
-      d--;
-      if (!d) push(position);
-    } else if (c === ',' && d === 1) {
+    if (ANY_QUOTE.test(character)) quote = character;
+    else if (OPENING.includes(character)) depth++;
+    else if (CLOSING.includes(character)) {
+      depth--;
+      if (!depth) push(position);
+    } else if (character === ',' && depth === 1) {
       push(position);
       from = position + 1;
     }
@@ -196,20 +196,20 @@ interface Access {
 }
 
 /** Position qui suit la parenthèse fermant celle où l'on est. */
-function after(code: string, i: number): number {
-  for (let d = 0, q = ''; i < code.length; i++) {
-    const c = code[i];
+function after(code: string, index: number): number {
+  for (let depth = 0, quote = ''; index < code.length; index++) {
+    const character = code[index];
 
-    if (q) {
-      if (c === q) q = '';
+    if (quote) {
+      if (character === quote) quote = '';
       continue;
     }
 
-    if (ANY_QUOTE.test(c)) q = c;
-    else if (OPENING.includes(c)) d++;
-    else if (CLOSING.includes(c)) {
-      if (!d) return i + 1;
-      d--;
+    if (ANY_QUOTE.test(character)) quote = character;
+    else if (OPENING.includes(character)) depth++;
+    else if (CLOSING.includes(character)) {
+      if (!depth) return index + 1;
+      depth--;
     }
   }
 
@@ -219,16 +219,16 @@ function after(code: string, i: number): number {
 const EMPTY_CALL = '()';
 
 function accesses(code: string): Access[] {
-  return [...code.matchAll(THIS_MEMBERS)].map((m) => readAccess(code, m));
+  return [...code.matchAll(THIS_MEMBERS)].map((match) => readAccess(code, match));
 }
 
 /** Parenthèses de groupement juste avant : la lecture reprend après elles. */
 function openGroups(code: string, at: number): number {
   let open = 0;
 
-  for (let k = at - 1; k >= 0 && CALL_OR_BLANK.test(code[k]); k--)
-    if (code[k] === '(') {
-      if (EXPRESSION_END.test(code.slice(0, k).trimEnd().at(-1) ?? '')) break;
+  for (let scale = at - 1; scale >= 0 && CALL_OR_BLANK.test(code[scale]); scale--)
+    if (code[scale] === '(') {
+      if (EXPRESSION_END.test(code.slice(0, scale).trimEnd().at(-1) ?? '')) break;
       open++;
     }
 
@@ -236,33 +236,33 @@ function openGroups(code: string, at: number): number {
 }
 
 /** Suit une chaîne d'accès : `this.user()?.address!.city` donne `user`, puis `address`, `city`. */
-function readAccess(code: string, m: RegExpExecArray): Access {
+function readAccess(code: string, match: RegExpExecArray): Access {
   const path: string[] = [];
-  let i = m.index + m[0].length;
-  let open = openGroups(code, m.index);
+  let index = match.index + match[0].length;
+  let open = openGroups(code, match.index);
 
   for (;;) {
-    const rest = code.slice(i);
+    const rest = code.slice(index);
     const id = MEMBER_ACCESS.exec(rest);
 
-    if (rest.startsWith(EMPTY_CALL)) i += EMPTY_CALL.length;
-    else if (rest[0] === '!' && NON_NULL_ACCESS.test(rest)) i++;
+    if (rest.startsWith(EMPTY_CALL)) index += EMPTY_CALL.length;
+    else if (rest[0] === '!' && NON_NULL_ACCESS.test(rest)) index++;
     else if (id) {
-      i += id[0].length;
+      index += id[0].length;
 
-      if (code[i] === '(' && code[i + 1] !== ')') return { root: m[1], path, call: id[1] };
+      if (code[index] === '(' && code[index + 1] !== ')') return { root: match[1], path, call: id[1] };
       path.push(id[1] === 'length' ? 'nombre' : id[1]);
-    } else if (rest[0] === '[') i = after(code, i + 1);
+    } else if (rest[0] === '[') index = after(code, index + 1);
     else if (open) {
-      i = after(code, i);
+      index = after(code, index);
       open--;
-    } else return { root: m[1], path };
+    } else return { root: match[1], path };
   }
 }
 
 export function front(
-  ix: Index,
-  rs: Resolver,
+  index: Index,
+  resolver: Resolver,
   tree: SourceTree,
   all: string[],
   points: InterfacePoint[],
@@ -271,34 +271,38 @@ export function front(
   const out: Screen[] = [];
 
   for (const { used, stack } of STACKS) {
-    if (!used(ix)) continue;
+    if (!used(index)) continue;
     const here = new Set(all);
 
-    const wanted = ix.types.flatMap((t) => {
-      const u = component(t)?.properties.templateUrl?.text.replace(OUTER_QUOTES, '');
-      const p = u && P.normalize(P.join(P.dirname(t.file), u));
+    const wanted = index.types.flatMap((type) => {
+      const url = component(type)?.properties.templateUrl?.text.replace(OUTER_QUOTES, '');
+      const path = url && posix.normalize(posix.join(posix.dirname(type.file), url));
 
-      return p && here.has(p) ? [p] : [];
+      return path && here.has(path) ? [path] : [];
     });
 
     const texts = tree.readAll([...new Set(wanted)]);
 
-    out.push(...trace({ index: ix, resolver: rs, html: (p) => texts.get(p) }, stack, points, sites));
+    out.push(
+      ...trace({ index: index, resolver: resolver, html: (path) => texts.get(path) }, stack, points, sites),
+    );
   }
 
-  return out.sort((a, b) => a.app.localeCompare(b.app) || a.path.localeCompare(b.path));
+  return out.sort(
+    (first, second) => first.app.localeCompare(second.app) || first.path.localeCompare(second.path),
+  );
 }
 
 const isScreaming = /(?<![\w$.'"])([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b/g;
-const fileOf = (ix: Index, t: TypeDecl): FileFacts => ix.byPath.get(t.file)!;
-const slot = (r: Route) => `${r.app}|${r.path}`;
+const fileOf = (index: Index, type: TypeDeclaration): FileFacts => index.byPath.get(type.file)!;
+const slot = (route: Route) => `${route.app}|${route.path}`;
 
-function trace(cx: Ctx, stack: Stack, points: InterfacePoint[], sites: PointSite[]): Screen[] {
-  return new ScreenTracer(cx).run(stack, points, sites);
+function trace(context: FrontContext, stack: Stack, points: InterfacePoint[], sites: PointSite[]): Screen[] {
+  return new ScreenTracer(context).run(stack, points, sites);
 }
 
 class ScreenTracer {
-  readonly context: Ctx;
+  readonly context: FrontContext;
   index!: Index;
   resolver!: Resolver;
   state!: StateAdapter;
@@ -306,13 +310,13 @@ class ScreenTracer {
   view!: ViewAdapter;
   private routing!: Routing;
   outgoing!: Map<Call, InterfacePoint>;
-  who!: (q: InterfacePoint) => { name: string; next?: string };
+  who!: (point: InterfacePoint) => { name: string; next?: string };
   route!: Route;
-  sequences!: { all: (commands?: Command[]) => Sequence[]; entry: (e: Entry) => Sequence };
+  sequences!: { all: (commands?: Command[]) => Sequence[]; entry: (entry: Entry) => Sequence };
   private readonly reached = new Map<string, Set<InterfacePoint>>();
 
-  constructor(cx: Ctx) {
-    this.context = cx;
+  constructor(context: FrontContext) {
+    this.context = context;
   }
 
   run(stack: Stack, points: InterfacePoint[], sites: PointSite[]): Screen[] {
@@ -328,163 +332,186 @@ class ScreenTracer {
 
     this.who = answers(this.index, points);
 
-    this.sequences = sequencer(this.index, this.resolver, points, sites, (c, at) => {
-      const p = this.router.opens(c, at, this.context);
+    this.sequences = sequencer(this.index, this.resolver, points, sites, (call, at) => {
+      const paths = this.router.opens(call, at, this.context);
 
-      return p?.length ? this.goes(p)[0] : undefined;
+      return paths?.length ? this.goes(paths)[0] : undefined;
     });
 
-    return this.routing.routes.map((r) => drawScreen(r, this));
+    return this.routing.routes.map((route) => drawScreen(route, this));
   }
 
-  titleOf(r: Route): string {
-    if (r.title) return r.title;
+  titleOf(route: Route): string {
+    if (route.title) return route.title;
 
-    const n = r.view.name.replace(VIEW_SUFFIX, '').replace(CAMEL_CASE_BOUNDARY, '$1 $2');
+    const name = route.view.name.replace(VIEW_SUFFIX, '').replace(CAMEL_CASE_BOUNDARY, '$1 $2');
 
-    if (!ANONYMOUS_VIEW.test(n)) return n;
+    if (!ANONYMOUS_VIEW.test(name)) return name;
 
     // Un composant sans vrai nom : l'adresse en dit plus.
     const last =
-      r.path
+      route.path
         .split('/')
-        .filter((x) => x && !PARAMETER_SEGMENT.test(x))
+        .filter((segment) => segment && !PARAMETER_SEGMENT.test(segment))
         .at(-1) ?? 'accueil';
 
     return last[0].toUpperCase() + last.slice(1).replace(DASHES, ' ');
   }
 
-  keyOf(r: Route): string {
-    const twins = this.routing.routes.filter((x) => slot(x) === slot(r));
+  keyOf(route: Route): string {
+    const twins = this.routing.routes.filter((otherRoute) => slot(otherRoute) === slot(route));
 
-    return twins.length > 1 ? `${slot(r)}|${r.view.name}` : slot(r);
+    return twins.length > 1 ? `${slot(route)}|${route.view.name}` : slot(route);
   }
 
   /** Une adresse vide reste sur le même écran. */
   goes(paths: string[]): Opening[] {
     return paths
-      .filter((p) => p && p !== '.' && p !== './')
-      .map((p) => {
-        const r = findRoute(this.routing, this.route, p);
+      .filter((path) => path && path !== '.' && path !== './')
+      .map((path) => {
+        const route = findRoute(this.routing, this.route, path);
 
-        return r ? { name: this.titleOf(r), next: this.keyOf(r) } : { name: p };
+        return route ? { name: this.titleOf(route), next: this.keyOf(route) } : { name: path };
       });
   }
 
-  lineage(t: TypeDecl): TypeDecl[] {
-    return [t, ...this.index.supers(t), ...this.index.supers(t).flatMap((s) => this.index.supers(s))];
+  lineage(type: TypeDeclaration): TypeDeclaration[] {
+    return [
+      type,
+      ...this.index.supers(type),
+      ...this.index.supers(type).flatMap((type) => this.index.supers(type)),
+    ];
   }
 
-  fieldOf(t: TypeDecl, name: string): { field: Field; type: TypeDecl } | undefined {
-    for (const x of this.lineage(t)) {
-      const f = x.fields.find((y) => y.name === name);
+  fieldOf(type: TypeDeclaration, name: string): { field: Field; type: TypeDeclaration } | undefined {
+    for (const ancestor of this.lineage(type)) {
+      const field = ancestor.fields.find((field) => field.name === name);
 
-      if (f) return { field: f, type: x };
+      if (field) return { field: field, type: ancestor };
     }
 
     return undefined;
   }
 
-  methodOf(t: TypeDecl, name: string): Target | undefined {
-    for (const x of this.lineage(t)) {
-      const m = x.methods.find((y) => y.name === name && y.kind === 'method');
+  methodOf(type: TypeDeclaration, name: string): Target | undefined {
+    for (const ancestor of this.lineage(type)) {
+      const callable = ancestor.methods.find(
+        (callable) => callable.name === name && callable.kind === 'method',
+      );
 
-      if (m) return { file: this.index.homeOf(x, m), callable: m, owner: x, self: t };
+      if (callable)
+        return {
+          file: this.index.homeOf(ancestor, callable),
+          callable: callable,
+          owner: ancestor,
+          self: type,
+        };
     }
 
     return undefined;
   }
 
-  holds(t: TypeDecl): boolean {
-    return this.lineage(t).some((x) => x.fields.some((f) => STATE_KIND.test(this.state.member(f).kind)));
+  holds(type: TypeDeclaration): boolean {
+    return this.lineage(type).some((ancestor) =>
+      ancestor.fields.some((field) => STATE_KIND.test(this.state.member(field).kind)),
+    );
   }
 
-  typeOf(f: Field, t: TypeDecl): TypeDecl | undefined {
-    return this.resolver.type(f.type.replace(OPTIONAL_MARK, ''), t.file)?.type;
+  typeOf(field: Field, type: TypeDeclaration): TypeDeclaration | undefined {
+    return this.resolver.type(field.type.replace(OPTIONAL_MARK, ''), type.file)?.type;
   }
 
   /** Appels écrits dans la valeur d'un champ. */
-  initCalls(f: Field, t: TypeDecl): Target | undefined {
-    const i = t.methods.find((m) => m.name === '<init>');
-    const calls = i?.calls.filter((c) => c.line >= f.line && c.line <= (f.endLine ?? f.line));
+  initCalls(field: Field, type: TypeDeclaration): Target | undefined {
+    const callable = type.methods.find((callable) => callable.name === '<init>');
+    const calls = callable?.calls.filter(
+      (call) => call.line >= field.line && call.line <= (field.endLine ?? field.line),
+    );
 
-    return i && calls?.length
-      ? { file: fileOf(this.index, t), callable: { ...i, calls }, owner: t, self: t }
+    return callable && calls?.length
+      ? { file: fileOf(this.index, type), callable: { ...callable, calls }, owner: type, self: type }
       : undefined;
   }
 
   /** Tous les appels sortants que déclenche une méthode, aussi loin qu'on la suive. */
-  fetches(t: Target, path: Fn[] = []): Set<InterfacePoint> {
-    const key = `${t.file.path}|${t.owner?.id}|${t.self?.id}|${t.callable.name}|${t.callable.line}|${t.callable.calls.length}`;
+  fetches(target: Target, path: Callable[] = []): Set<InterfacePoint> {
+    const key = `${target.file.path}|${target.owner?.id}|${target.self?.id}|${target.callable.name}|${target.callable.line}|${target.callable.calls.length}`;
     const old = this.reached.get(key);
 
     if (old) return old;
-    const r = new Set<InterfacePoint>();
+    const points = new Set<InterfacePoint>();
 
-    if (path.length > MAX_CALL_PATH || path.includes(t.callable)) return r;
+    if (path.length > MAX_CALL_PATH || path.includes(target.callable)) return points;
 
-    for (const c of t.callable.calls) {
-      const p = this.outgoing.get(c);
+    for (const call of target.callable.calls) {
+      const point = this.outgoing.get(call);
 
-      if (p) {
-        r.add(p);
+      if (point) {
+        points.add(point);
         continue;
       }
 
-      const n = this.resolver.call(c, t);
+      const otherTarget = this.resolver.call(call, target);
 
-      if (n) this.fetches(n, [...path, t.callable]).forEach((x) => r.add(x));
+      if (otherTarget)
+        this.fetches(otherTarget, [...path, target.callable]).forEach((point) => points.add(point));
     }
 
-    if (!path.length) this.reached.set(key, r);
+    if (!path.length) this.reached.set(key, points);
 
-    return r;
+    return points;
   }
 
   /** Se sert-elle d'une autre classe partagée qui compte ? Alors elle orchestre : ce n'est pas un simple passage vers le serveur. */
-  leads(t: Target, own: TypeDecl, path: Fn[] = []): boolean {
+  leads(target: Target, own: TypeDeclaration, path: Callable[] = []): boolean {
     return (
       path.length < MAX_SHORT_PATH &&
-      !path.includes(t.callable) &&
-      t.callable.calls.some((c) => {
-        if (this.outgoing.has(c)) return false;
-        const n = this.resolver.call(c, t);
+      !path.includes(target.callable) &&
+      target.callable.calls.some((call) => {
+        if (this.outgoing.has(call)) return false;
+        const otherTarget = this.resolver.call(call, target);
 
-        if (!n) return false;
-        if (n.self && n.self.id !== own.id && this.state.shared(n.self) && this.holds(n.self)) return true;
+        if (!otherTarget) return false;
+        if (
+          otherTarget.self &&
+          otherTarget.self.id !== own.id &&
+          this.state.shared(otherTarget.self) &&
+          this.holds(otherTarget.self)
+        )
+          return true;
 
-        return this.leads(n, own, [...path, t.callable]);
+        return this.leads(otherTarget, own, [...path, target.callable]);
       })
     );
   }
 
-  reads(ps: Iterable<InterfacePoint>): InterfacePoint[] {
-    return [...ps].filter((p) => p.kind === 'http' && READ_METHOD.test(p.method!));
+  reads(points: Iterable<InterfacePoint>): InterfacePoint[] {
+    return [...points].filter((point) => point.kind === 'http' && READ_METHOD.test(point.method!));
   }
 }
 
-function drawScreen(r: Route, app: ScreenTracer): Screen {
-  return new ScreenBuilder(r, app).run();
+function drawScreen(route: Route, app: ScreenTracer): Screen {
+  return new ScreenBuilder(route, app).run();
 }
 
 interface LinkMemberInput {
   source: Source;
   id: string;
   initializer: string;
-  type: TypeDecl;
-  x: { field: Field; type: TypeDecl };
+  type: TypeDeclaration;
+  x: { field: Field; type: TypeDeclaration };
   feed: { name: string; does: Target } | undefined;
   kind: string;
 }
 
 interface AddMemberInput {
-  type: TypeDecl;
+  type: TypeDeclaration;
   name: string;
   feed: { name: string; does: Target } | undefined;
   note: string;
   kind: string;
   initializer: string;
-  x: { field: Field; type: TypeDecl };
+  x: { field: Field; type: TypeDeclaration };
 }
 
 interface FollowCallInput {
@@ -492,21 +519,21 @@ interface FollowCallInput {
   at: Target;
   sink: Map<string, Link>;
   node: string;
-  go: (t: Target) => void;
+  go: (target: Target) => void;
 }
 
 interface AddActionInput {
   id: string;
-  action: Act;
+  action: Action;
   within: string | undefined;
   sink: Map<string, ScreenEdge>;
-  type: TypeDecl;
+  type: TypeDeclaration;
   paths: () => string[];
   at: Target;
 }
 
 interface ShowMethodInput {
-  type: TypeDecl;
+  type: TypeDeclaration;
   single: string;
   method: Target;
   within: string | undefined;
@@ -516,14 +543,14 @@ interface ShowMethodInput {
 }
 
 interface CollectShownInput {
-  type: TypeDecl;
+  type: TypeDeclaration;
   root: string;
   path: string[];
   within: string | undefined;
   call: string | undefined;
   seen: Map<
     string,
-    { name: string; note: string; source: Source; details: Set<string>; at: Loc; of?: string }
+    { name: string; note: string; source: Source; details: Set<string>; at: SourceLocation; of?: string }
   >;
   shown: Show;
 }
@@ -533,7 +560,7 @@ interface AddShownInput {
   note: string;
   name: string;
   details: Set<string>;
-  at: Loc;
+  at: SourceLocation;
   of: string | undefined;
   source: Source;
 }
@@ -553,15 +580,15 @@ class ScreenBuilder {
   /** Ce qu'on voit : une ligne par donnée lue dans le gabarit, avec ce qu'on en montre. */
   private readonly constants = new Set<string>();
   // ---- L'écran, puis les composants qu'il contient
-  private order!: TypeDecl[];
+  private order!: TypeDeclaration[];
   private readonly seenViews = new Map<string, View>();
   private readonly start = new Map<string, Link>();
   private readonly open = 'a:|Ouvrir l’écran|ouverture';
   private does!: Target[];
 
-  constructor(r: Route, app: ScreenTracer) {
+  constructor(route: Route, app: ScreenTracer) {
     this.tracer = app;
-    this.route = r;
+    this.route = route;
   }
 
   run(): Screen {
@@ -575,23 +602,23 @@ class ScreenBuilder {
 
     this.does = [
       ...this.route.before,
-      ...new Map(this.route.feeds.map((f) => [f.does.callable.line, f.does])).values(),
+      ...new Map(this.route.feeds.map((feed) => [feed.does.callable.line, feed.does])).values(),
     ];
 
     this.readOpening();
     this.showOpening();
-    this.readActs();
-    for (const t of this.order) this.shows(this.seenViews.get(t.id)!.shows, t);
+    this.readActions();
+    for (const type of this.order) this.shows(this.seenViews.get(type.id)!.shows, type);
 
     this.showConstants();
     this.describeNodes();
 
     const kept = new Set([
-      ...this.uses.map((u) => u.node),
-      ...[...this.links.values()].flatMap((l) => [l.from, l.to]),
+      ...this.uses.map((use) => use.node),
+      ...[...this.links.values()].flatMap((edge) => [edge.from, edge.to]),
     ]);
 
-    const list = [...this.nodes.values()].filter((n) => kept.has(n.id));
+    const list = [...this.nodes.values()].filter((node) => kept.has(node.id));
 
     return {
       key: this.tracer.keyOf(this.route),
@@ -605,90 +632,100 @@ class ScreenBuilder {
       nodes: list,
       edges: [...this.links.values()],
       uses: this.uses,
-      opens: [...new Set(list.filter((n) => n.side === 'écran' && n.next).map((n) => n.next!))],
+      opens: [
+        ...new Set(list.filter((node) => node.side === 'écran' && node.next).map((node) => node.next!)),
+      ],
     };
   }
 
   private readViews(): void {
-    for (let i = 0; i < this.order.length && i < MAX_NODES; i++) {
-      const v = this.tracer.view.read(this.order[i], this.tracer.context);
+    for (let index = 0; index < this.order.length && index < MAX_NODES; index++) {
+      const view = this.tracer.view.read(this.order[index], this.tracer.context);
 
-      this.seenViews.set(this.order[i].id, v);
-      for (const c of v.children) if (!this.order.includes(c)) this.order.push(c);
+      this.seenViews.set(this.order[index].id, view);
+      for (const type of view.children) if (!this.order.includes(type)) this.order.push(type);
     }
 
     this.order.length = Math.min(this.order.length, MAX_NODES);
 
-    this.order.forEach((t) => this.inside.add(t.id));
+    this.order.forEach((type) => this.inside.add(type.id));
   }
 
   private readOpening(): void {
-    for (const t of this.order) {
-      const first = this.tracer
-        .lineage(t)
-        .flatMap((x) =>
-          x.methods
-            .filter((m) => this.tracer.view.entering.test(m.kind === 'constructor' ? 'constructor' : m.name))
-            .map((fn): Target => ({
-              file: this.tracer.index.homeOf(x, fn),
-              callable: fn,
-              owner: x,
-              self: t,
-            })),
-        );
+    for (const type of this.order) {
+      const first = this.tracer.lineage(type).flatMap((ancestor) =>
+        ancestor.methods
+          .filter((callable) =>
+            this.tracer.view.entering.test(callable.kind === 'constructor' ? 'constructor' : callable.name),
+          )
+          .map((callable): Target => ({
+            file: this.tracer.index.homeOf(ancestor, callable),
+            callable: callable,
+            owner: ancestor,
+            self: type,
+          })),
+      );
 
-      for (const e of [...(t === this.route.view ? this.does : []), ...first]) {
-        const m = new Map<string, Link>();
+      for (const target of [...(type === this.route.view ? this.does : []), ...first]) {
+        const edges = new Map<string, Link>();
 
-        this.follow(e, this.open, m, new Set());
-        if (t === this.route.view || this.beyond(m)) m.forEach((l, k) => this.start.set(k, l));
+        this.follow(target, this.open, edges, new Set());
+        if (type === this.route.view || this.beyond(edges))
+          edges.forEach((edge, index) => this.start.set(index, edge));
       }
 
-      if (t === this.route.view) this.does.push(...first);
+      if (type === this.route.view) this.does.push(...first);
 
-      for (const f of this.tracer.lineage(t).flatMap((x) => x.fields.map((y) => ({ field: y, x })))) {
-        this.openField(f, t);
+      for (const member of this.tracer
+        .lineage(type)
+        .flatMap((ancestor) => ancestor.fields.map((field) => ({ field: field, x: ancestor })))) {
+        this.openField(member, type);
       }
 
-      if (t === this.route.view)
-        for (const f of this.route.feeds)
-          if (this.tracer.fieldOf(t, f.name)) {
-            const s = this.member(t, f.name);
+      if (type === this.route.view)
+        for (const feed of this.route.feeds)
+          if (this.tracer.fieldOf(type, feed.name)) {
+            const source = this.member(type, feed.name);
 
-            s.links.forEach((l, k) => this.start.set(k, l));
-            s.nodes.forEach((n) => tie(this.start, this.open, n, 'action'));
+            source.links.forEach((edge, index) => this.start.set(index, edge));
+            source.nodes.forEach((node) => tie(this.start, this.open, node, 'action'));
           }
     }
   }
 
-  private openField(f: { field: Field; x: TypeDecl }, t: TypeDecl): void {
-    const { kind } = this.tracer.state.member(f.field);
+  private openField(member: { field: Field; x: TypeDeclaration }, type: TypeDeclaration): void {
+    const { kind } = this.tracer.state.member(member.field);
 
     if (kind === 'chargement') {
-      const s = this.member(t, f.field.name);
+      const source = this.member(type, member.field.name);
 
-      s.links.forEach((l, k) => this.start.set(k, l));
-      s.nodes.forEach((n) => tie(this.start, this.open, n, 'action'));
+      source.links.forEach((edge, index) => this.start.set(index, edge));
+      source.nodes.forEach((node) => tie(this.start, this.open, node, 'action'));
     }
 
-    this.wakeService(kind, f);
+    this.wakeService(kind, member);
   }
 
-  private wakeService(kind: string, f: { field: Field; x: TypeDecl }): void {
-    const g = kind === 'service' ? this.tracer.typeOf(f.field, f.x) : undefined;
-    const note = g && this.tracer.state.shared(g);
+  private wakeService(kind: string, member: { field: Field; x: TypeDeclaration }): void {
+    const type = kind === 'service' ? this.tracer.typeOf(member.field, member.x) : undefined;
+    const note = type && this.tracer.state.shared(type);
 
-    if (g && note && this.tracer.holds(g))
-      for (const o of this.tracer.lineage(g))
-        for (const m of o.methods)
-          if (this.tracer.state.wakes.test(m.kind === 'constructor' ? 'constructor' : m.name))
-            for (const p of this.tracer.reads(
-              this.tracer.fetches({ file: this.tracer.index.homeOf(o, m), callable: m, owner: o, self: g }),
+    if (type && note && this.tracer.holds(type))
+      for (const otherType of this.tracer.lineage(type))
+        for (const callable of otherType.methods)
+          if (this.tracer.state.wakes.test(callable.kind === 'constructor' ? 'constructor' : callable.name))
+            for (const point of this.tracer.reads(
+              this.tracer.fetches({
+                file: this.tracer.index.homeOf(otherType, callable),
+                callable: callable,
+                owner: otherType,
+                self: type,
+              }),
             )) {
-              const n = this.shared(g, note);
+              const name = this.shared(type, note);
 
-              tie(this.start, this.open, n, 'action');
-              tie(this.start, this.outside(p), n, 'donnée');
+              tie(this.start, this.open, name, 'action');
+              tie(this.start, this.outside(point), name, 'donnée');
             }
   }
 
@@ -701,7 +738,7 @@ class ScreenBuilder {
         side: 'agit',
         name: 'Ouvrir l’écran',
         note: 'ouverture',
-        code: this.does.map((d) => d.callable.code ?? '').join(),
+        code: this.does.map((target) => target.callable.code ?? '').join(),
         at,
       });
 
@@ -723,25 +760,27 @@ class ScreenBuilder {
     }
   }
 
-  private readActs(): void {
-    for (const t of this.order) {
-      const v = this.seenViews.get(t.id)!;
+  private readActions(): void {
+    for (const type of this.order) {
+      const view = this.seenViews.get(type.id)!;
 
-      v.actions.forEach((a) => this.act({ ...a, label: this.buttonOf(a) ?? a.label }, t));
+      view.actions.forEach((action) =>
+        this.act({ ...action, label: this.buttonOf(action) ?? action.label }, type),
+      );
     }
   }
 
   private showConstants(): void {
     if (this.constants.size) {
-      const xs = [...this.constants].sort();
+      const constants = [...this.constants].sort();
 
       const id = this.put({
         id: 'v:constantes',
         side: 'voit',
-        name: xs.length > 1 ? `${xs.length} constantes` : xs[0],
-        note: xs.length > 1 ? 'écrites dans le code' : 'constante du code',
-        code: xs.join(),
-        shows: xs,
+        name: constants.length > 1 ? `${constants.length} constantes` : constants[0],
+        note: constants.length > 1 ? 'écrites dans le code' : 'constante du code',
+        code: constants.join(),
+        shows: constants,
         at: { file: this.route.view.file, line: this.route.view.line },
       });
 
@@ -750,14 +789,14 @@ class ScreenBuilder {
   }
 
   private describeNodes(): void {
-    for (const [id, c] of this.codes) {
-      const n = this.nodes.get(id);
+    for (const [id, codes] of this.codes) {
+      const node = this.nodes.get(id);
 
-      if (n) {
-        n.parts = Object.fromEntries(c);
-        if (n.side === 'global')
-          n.code = [...c]
-            .map(([k, v]) => k + v)
+      if (node) {
+        node.parts = Object.fromEntries(codes);
+        if (node.side === 'global')
+          node.code = [...codes]
+            .map(([key, value]) => key + value)
             .sort()
             .join();
       }
@@ -769,165 +808,186 @@ class ScreenBuilder {
     (this.codes.get(node) ?? this.codes.set(node, new Map()).get(node)!).set(name, code);
   }
 
-  private called(node: string, t: Target): void {
-    if (t.callable.name !== '<init>' && t.callable.name !== '<module>')
+  private called(node: string, target: Target): void {
+    if (target.callable.name !== '<init>' && target.callable.name !== '<module>')
       this.mark(
         node,
-        `${t.self && !this.inside.has(t.self.id) && node !== `g:${t.self.id}` ? `${t.self.name}.` : ''}${t.callable.name}()`,
-        t.callable.code ?? '',
+        `${target.self && !this.inside.has(target.self.id) && node !== `g:${target.self.id}` ? `${target.self.name}.` : ''}${target.callable.name}()`,
+        target.callable.code ?? '',
       );
   }
 
-  private put(n: ScreenNode): string {
-    if (!this.nodes.has(n.id)) this.nodes.set(n.id, n);
+  private put(node: ScreenNode): string {
+    if (!this.nodes.has(node.id)) this.nodes.set(node.id, node);
 
-    return n.id;
+    return node.id;
   }
 
-  private outside(q: InterfacePoint): string {
-    const w = this.tracer.who(q);
+  private outside(point: InterfacePoint): string {
+    const called = this.tracer.who(point);
 
     return this.put({
-      id: `x:${q.kind === 'message' ? q.channel : q.label}`,
+      id: `x:${point.kind === 'message' ? point.channel : point.label}`,
       side: 'externe',
-      name: q.kind === 'message' ? q.channel! : q.label,
-      note: w.name,
-      code: q.label,
-      at: q.loc,
-      next: w.next,
+      name: point.kind === 'message' ? point.channel! : point.label,
+      note: called.name,
+      code: point.label,
+      at: point.loc,
+      next: called.next,
     });
   }
 
-  private shared(t: TypeDecl, note: string): string {
+  private shared(type: TypeDeclaration, note: string): string {
     return this.put({
-      id: `g:${t.id}`,
+      id: `g:${type.id}`,
       side: 'global',
-      name: t.name,
+      name: type.name,
       note,
       code: '',
-      at: { file: t.file, line: t.line },
-      type: t.id,
+      at: { file: type.file, line: type.line },
+      type: type.id,
     });
   }
 
-  private screen(o: Opening): string {
+  private screen(opening: Opening): string {
     return this.put({
-      id: `s:${o.next ?? o.name}`,
+      id: `s:${opening.next ?? opening.name}`,
       side: 'écran',
-      name: o.name,
-      note: o.next ? 'écran' : 'adresse',
-      code: o.name,
-      next: o.next,
+      name: opening.name,
+      note: opening.next ? 'écran' : 'adresse',
+      code: opening.name,
+      next: opening.next,
     });
   }
 
-  private read(text: string, t: TypeDecl): Source {
-    const s = none();
+  private read(text: string, type: TypeDeclaration): Source {
+    const source = none();
 
-    for (const m of text.matchAll(THIS_READ)) pour(s, this.member(t, m[1], LAST_MEMBER.exec(m[2])?.[1]));
-    const f = fileOf(this.tracer.index, t);
+    for (const match of text.matchAll(THIS_READ))
+      pour(source, this.member(type, match[1], LAST_MEMBER.exec(match[2])?.[1]));
+    const file = fileOf(this.tracer.index, type);
 
     for (const [, name] of text.matchAll(isScreaming))
       if (
-        f.top.locals[name] ||
-        f.imports.some((i) => i.local === name && this.tracer.index.resolveTsImport(i.source, f.path)?.file)
+        file.top.locals[name] ||
+        file.imports.some(
+          (imported) =>
+            imported.local === name && this.tracer.index.resolveTsImport(imported.source, file.path)?.file,
+        )
       )
-        s.nodes.add(
+        source.nodes.add(
           this.put({
             id: `c:${name}`,
             side: 'dedans',
             name,
             note: 'constante du code',
-            code: f.top.locals[name]?.text ?? name,
+            code: file.top.locals[name]?.text ?? name,
           }),
         );
 
-    return s;
+    return source;
   }
 
-  private member(t: TypeDecl, name: string, then?: string): Source {
-    const key = `${t.id}|${name}|${then ?? ''}`;
+  private member(type: TypeDeclaration, name: string, then?: string): Source {
+    const key = `${type.id}|${name}|${then ?? ''}`;
     const old = this.known.get(key);
 
     if (old) return old;
-    const s = none();
+    const source = none();
 
-    this.known.set(key, s);
-    const x = this.tracer.fieldOf(t, name);
+    this.known.set(key, source);
+    const member = this.tracer.fieldOf(type, name);
 
-    if (!x) {
-      const m = this.tracer.methodOf(t, name);
+    if (!member) {
+      const method = this.tracer.methodOf(type, name);
 
-      if (m) pour(s, this.read(m.callable.body, t));
+      if (method) pour(source, this.read(method.callable.body, type));
 
-      return s;
+      return source;
     }
 
-    const { kind, note } = this.tracer.state.member(x.field);
-    const init = x.field.initializer ?? '';
+    const { kind, note } = this.tracer.state.member(member.field);
+    const initial = member.field.initializer ?? '';
 
-    if (kind === 'rien') return s;
+    if (kind === 'rien') return source;
 
     if (kind === 'service') {
-      const g = this.tracer.typeOf(x.field, x.type);
+      const type = this.tracer.typeOf(member.field, member.type);
 
-      if (g) pour(s, this.service(g, then));
-      else if (ACTIVATED_ROUTE.test(x.field.type))
-        s.nodes.add(
+      if (type) pour(source, this.service(type, then));
+      else if (ACTIVATED_ROUTE.test(member.field.type))
+        source.nodes.add(
           this.put({ id: 'url', side: 'global', name: 'Adresse', note: 'paramètres de la route', code: '' }),
         );
 
-      return s;
+      return source;
     }
 
     if (kind === 'valeur') {
-      pour(s, this.read(init, t));
-      const c = this.tracer.initCalls(x.field, x.type);
+      pour(source, this.read(initial, type));
+      const target = this.tracer.initCalls(member.field, member.type);
 
-      if (c)
-        for (const p of this.tracer.reads(this.tracer.fetches(c)))
-          if (!s.nodes.size) s.nodes.add(this.outside(p));
+      if (target)
+        for (const point of this.tracer.reads(this.tracer.fetches(target)))
+          if (!source.nodes.size) source.nodes.add(this.outside(point));
 
-      return s;
+      return source;
     }
 
     // L'entrée d'un composant enfant est déjà donnée par son parent.
-    if (kind === 'entrée' && t.id !== this.route.view.id) return s;
-    const feed = kind === 'entrée' ? this.route.feeds.find((f) => f.name === name) : undefined;
+    if (kind === 'entrée' && type.id !== this.route.view.id) return source;
+    const feed = kind === 'entrée' ? this.route.feeds.find((feed) => feed.name === name) : undefined;
 
-    const id = this.addMember({ type: t, name, feed, note, kind, initializer: init, x });
+    const id = this.addMember({ type: type, name, feed, note, kind, initializer: initial, x: member });
 
-    this.linkMember({ source: s, id, initializer: init, type: t, x, feed, kind });
+    this.linkMember({ source: source, id, initializer: initial, type: type, x: member, feed, kind });
 
-    return s;
+    return source;
   }
 
-  private linkMember({ source: s, id, initializer: init, type: t, x, feed, kind }: LinkMemberInput): void {
-    s.nodes.add(id);
-    const up = this.read(init, t);
+  private linkMember({
+    source: source,
+    id,
+    initializer: initial,
+    type: type,
+    x: member,
+    feed,
+    kind,
+  }: LinkMemberInput): void {
+    source.nodes.add(id);
+    const up = this.read(initial, type);
 
-    for (const c of this.tracer.initCalls(x.field, x.type)?.callable.calls ?? []) {
-      const n = this.tracer.resolver.call(c, {
-        file: fileOf(this.tracer.index, x.type),
-        callable: x.type.methods.find((m) => m.name === '<init>')!,
-        owner: x.type,
-        self: x.type,
+    for (const call of this.tracer.initCalls(member.field, member.type)?.callable.calls ?? []) {
+      const target = this.tracer.resolver.call(call, {
+        file: fileOf(this.tracer.index, member.type),
+        callable: member.type.methods.find((callable) => callable.name === '<init>')!,
+        owner: member.type,
+        self: member.type,
       });
 
-      if (n && !(n.self && this.tracer.state.shared(n.self))) this.called(id, n);
+      if (target && !(target.self && this.tracer.state.shared(target.self))) this.called(id, target);
     }
 
-    const c = feed?.does ?? (kind === 'entrée' ? undefined : this.tracer.initCalls(x.field, x.type));
+    const target =
+      feed?.does ?? (kind === 'entrée' ? undefined : this.tracer.initCalls(member.field, member.type));
 
-    if (c && (feed || kind === 'chargement' || !up.nodes.size))
-      for (const p of this.tracer.reads(this.tracer.fetches(c))) up.nodes.add(this.outside(p));
-    up.links.forEach((l, k) => s.links.set(k, l));
-    up.nodes.forEach((n) => tie(s.links, n, id, 'donnée'));
+    if (target && (feed || kind === 'chargement' || !up.nodes.size))
+      for (const point of this.tracer.reads(this.tracer.fetches(target))) up.nodes.add(this.outside(point));
+    up.links.forEach((edge, index) => source.links.set(index, edge));
+    up.nodes.forEach((node) => tie(source.links, node, id, 'donnée'));
   }
 
-  private addMember({ type: t, name, feed, note, kind, initializer: init, x }: AddMemberInput): string {
+  private addMember({
+    type: type,
+    name,
+    feed,
+    note,
+    kind,
+    initializer: initial,
+    x: member,
+  }: AddMemberInput): string {
     const id = this.put({
-      id: `m:${t.id}|${name}`,
+      id: `m:${type.id}|${name}`,
       side: 'dedans',
       name,
       note: feed
@@ -935,108 +995,110 @@ class ScreenBuilder {
         : kind === 'entrée' && this.route.path.split('/').includes(`:${name}`)
           ? 'paramètre de l’adresse'
           : note,
-      code: `${init}${feed?.does.callable.body ?? ''}`,
-      at: { file: x.type.file, line: x.field.line },
-      ...(t.id === this.route.view.id ? {} : { within: t.name }),
+      code: `${initial}${feed?.does.callable.body ?? ''}`,
+      at: { file: member.type.file, line: member.field.line },
+      ...(type.id === this.route.view.id ? {} : { within: type.name }),
     });
 
     return id;
   }
 
   /** Ce que lit un écran dans une classe partagée : la classe, et ce qui la remplit. */
-  private service(t: TypeDecl, name?: string): Source {
-    const s = none();
-    const note = this.tracer.state.shared(t);
-    const from = this.originsOf(t, name);
-    const g = note && this.tracer.holds(t) ? this.shared(t, note) : undefined;
+  private service(type: TypeDeclaration, name?: string): Source {
+    const source = none();
+    const note = this.tracer.state.shared(type);
+    const from = this.originsOf(type, name);
+    const text = note && this.tracer.holds(type) ? this.shared(type, note) : undefined;
 
-    if (g && name) {
-      const x = this.tracer.fieldOf(t, name);
-      const m = x ? undefined : this.tracer.methodOf(t, name);
+    if (text && name) {
+      const member = this.tracer.fieldOf(type, name);
+      const method = member ? undefined : this.tracer.methodOf(type, name);
 
-      if (x) this.mark(g, name, x.field.initializer ?? '');
-      else if (m) this.mark(g, `${name}()`, m.callable.code ?? '');
+      if (member) this.mark(text, name, member.field.initializer ?? '');
+      else if (method) this.mark(text, `${name}()`, method.callable.code ?? '');
     }
 
-    for (const p of from.points) {
-      const x = this.outside(p);
+    for (const point of from.points) {
+      const item = this.outside(point);
 
-      if (g) tie(s.links, x, g, 'donnée');
-      else s.nodes.add(x);
+      if (text) tie(source.links, item, text, 'donnée');
+      else source.nodes.add(item);
     }
 
-    for (const [o, n] of from.others) {
-      if (o === t || !this.tracer.state.shared(o) || !this.tracer.holds(o)) continue;
+    for (const [otherType, name] of from.others) {
+      if (otherType === type || !this.tracer.state.shared(otherType) || !this.tracer.holds(otherType))
+        continue;
 
       const up =
-        this.known.get(`${o.id}||${n}`) ?? (this.known.set(`${o.id}||${n}`, none()), this.service(o, n));
+        this.known.get(`${otherType.id}||${name}`) ??
+        (this.known.set(`${otherType.id}||${name}`, none()), this.service(otherType, name));
 
-      this.known.set(`${o.id}||${n}`, up);
-      up.links.forEach((l, k) => s.links.set(k, l));
-      up.nodes.forEach((x) => (g ? tie(s.links, x, g, 'donnée') : s.nodes.add(x)));
+      this.known.set(`${otherType.id}||${name}`, up);
+      up.links.forEach((edge, index) => source.links.set(index, edge));
+      up.nodes.forEach((node) => (text ? tie(source.links, node, text, 'donnée') : source.nodes.add(node)));
     }
 
-    if (g) s.nodes.add(g);
+    if (text) source.nodes.add(text);
 
-    return s;
+    return source;
   }
 
   private originsOf(
-    t: TypeDecl,
+    type: TypeDeclaration,
     name: string | undefined,
-  ): { points: Set<InterfacePoint>; others: [TypeDecl, string | undefined][] } {
-    const from = { points: new Set<InterfacePoint>(), others: [] as [TypeDecl, string | undefined][] };
+  ): { points: Set<InterfacePoint>; others: [TypeDeclaration, string | undefined][] } {
+    const from = { points: new Set<InterfacePoint>(), others: [] as [TypeDeclaration, string | undefined][] };
 
-    const dig = (n: string | undefined, seen: Set<string>): void => {
-      if (!n || seen.has(n)) return;
-      seen.add(n);
+    const digest = (name: string | undefined, seen: Set<string>): void => {
+      if (!name || seen.has(name)) return;
+      seen.add(name);
 
       const again = (text: string) => {
-        for (const m of text.matchAll(THIS_READ_WITH_MEMBER)) {
-          const y = this.tracer.fieldOf(t, m[1]);
+        for (const match of text.matchAll(THIS_READ_WITH_MEMBER)) {
+          const innerMember = this.tracer.fieldOf(type, match[1]);
 
-          if (y && this.tracer.state.member(y.field).kind === 'service') {
-            const g = this.tracer.typeOf(y.field, y.type);
+          if (innerMember && this.tracer.state.member(innerMember.field).kind === 'service') {
+            const type = this.tracer.typeOf(innerMember.field, innerMember.type);
 
-            if (g) from.others.push([g, m[2]]);
-          } else dig(m[1], seen);
+            if (type) from.others.push([type, match[2]]);
+          } else digest(match[1], seen);
         }
       };
 
-      const x = this.tracer.fieldOf(t, n);
+      const member = this.tracer.fieldOf(type, name);
 
-      if (x) {
-        const c = this.tracer.initCalls(x.field, x.type);
+      if (member) {
+        const target = this.tracer.initCalls(member.field, member.type);
 
-        if (c) this.tracer.reads(this.tracer.fetches(c)).forEach((p) => from.points.add(p));
-        again(x.field.initializer ?? '');
-        if (this.tracer.state.member(x.field).kind === 'état')
-          for (const o of this.tracer.lineage(t))
-            for (const m of o.methods)
-              if (this.tracer.state.fills(m.body, n))
+        if (target) this.tracer.reads(this.tracer.fetches(target)).forEach((point) => from.points.add(point));
+        again(member.field.initializer ?? '');
+        if (this.tracer.state.member(member.field).kind === 'état')
+          for (const otherType of this.tracer.lineage(type))
+            for (const callable of otherType.methods)
+              if (this.tracer.state.fills(callable.body, name))
                 this.tracer
                   .reads(
                     this.tracer.fetches({
-                      file: this.tracer.index.homeOf(o, m),
-                      callable: m,
-                      owner: o,
-                      self: t,
+                      file: this.tracer.index.homeOf(otherType, callable),
+                      callable: callable,
+                      owner: otherType,
+                      self: type,
                     }),
                   )
-                  .forEach((p) => from.points.add(p));
+                  .forEach((point) => from.points.add(point));
 
         return;
       }
 
-      const m = this.tracer.methodOf(t, n);
+      const method = this.tracer.methodOf(type, name);
 
-      if (m) {
-        this.tracer.reads(this.tracer.fetches(m)).forEach((p) => from.points.add(p));
-        again(m.callable.body);
+      if (method) {
+        this.tracer.reads(this.tracer.fetches(method)).forEach((point) => from.points.add(point));
+        again(method.callable.body);
       }
     };
 
-    dig(name, new Set());
+    digest(name, new Set());
 
     return from;
   }
@@ -1051,18 +1113,18 @@ class ScreenBuilder {
   ): void {
     if (depth > MAX_VIEW_DEPTH) return;
 
-    const go = (t: Target) => {
-      const own = t.self;
+    const go = (target: Target) => {
+      const own = target.self;
       const note = own && this.tracer.state.shared(own);
       let next = node;
       // Une classe sans mémoire qui ne fait que transmettre au serveur n'est qu'un passage.
-      const far = !!own && this.tracer.fetches(t).size > 0;
+      const far = !!own && this.tracer.fetches(target).size > 0;
 
       if (
         own &&
         !this.inside.has(own.id) &&
         note &&
-        (this.tracer.holds(own) || !far || this.tracer.leads(t, own)) &&
+        (this.tracer.holds(own) || !far || this.tracer.leads(target, own)) &&
         (far || !node.startsWith('g:') || this.orchestrates.has(node))
       ) {
         next = this.shared(own, note);
@@ -1073,155 +1135,160 @@ class ScreenBuilder {
       // Ce qu'appelle la valeur d'un champ appartient à ce champ, pas à l'ouverture de l'écran.
       const still = next === node && (quiet || at.callable.name === '<init>');
 
-      if (!still) this.called(next, t);
-      const k = `${next}|${t.file.path}|${t.callable.line}|${t.callable.name}`;
+      if (!still) this.called(next, target);
+      const key = `${next}|${target.file.path}|${target.callable.line}|${target.callable.name}`;
 
-      if (!seen.has(k)) {
-        seen.add(k);
-        this.follow(t, next, sink, seen, depth + 1, still);
+      if (!seen.has(key)) {
+        seen.add(key);
+        this.follow(target, next, sink, seen, depth + 1, still);
       }
     };
 
-    for (const c of at.callable.calls) {
-      this.followCall({ call: c, at, sink, node, go });
+    for (const call of at.callable.calls) {
+      this.followCall({ call: call, at, sink, node, go });
     }
   }
 
-  private followCall({ call: c, at, sink, node, go }: FollowCallInput): void {
-    const to = this.tracer.router.opens(c, at, this.tracer.context);
+  private followCall({ call: call, at, sink, node, go }: FollowCallInput): void {
+    const to = this.tracer.router.opens(call, at, this.tracer.context);
 
     if (to) {
-      for (const o of this.tracer.goes(to)) tie(sink, node, this.screen(o), 'action');
+      for (const opening of this.tracer.goes(to)) tie(sink, node, this.screen(opening), 'action');
 
       return;
     }
 
-    const q = this.tracer.outgoing.get(c);
+    const point = this.tracer.outgoing.get(call);
 
-    if (q) {
-      tie(sink, node, this.outside(q), 'action');
+    if (point) {
+      tie(sink, node, this.outside(point), 'action');
 
       return;
     }
 
-    const w = this.tracer.state.writes(c);
+    const word = this.tracer.state.writes(call);
     const self = at.self;
 
-    if (w && self) {
-      const x = this.tracer.fieldOf(self, w);
-      const kind = x && this.tracer.state.member(x.field).kind;
+    if (word && self) {
+      const member = this.tracer.fieldOf(self, word);
+      const kind = member && this.tracer.state.member(member.field).kind;
 
       if (kind && STATE_KIND.test(kind)) {
         if (this.inside.has(self.id)) {
-          const m = this.member(self, w);
+          const source = this.member(self, word);
 
-          m.nodes.forEach((n) => tie(sink, node, n, 'action'));
-          if (kind === 'chargement') m.links.forEach((l, k) => sink.set(k, l));
+          source.nodes.forEach((otherNode) => tie(sink, node, otherNode, 'action'));
+          if (kind === 'chargement') source.links.forEach((edge, index) => sink.set(index, edge));
         }
 
         return;
       }
     }
 
-    for (const a of c.argumentList)
-      if (THIS_PREFIX.test(a.text) && isRef(a.text)) {
-        const t = this.tracer.resolver.reference(a.text, at);
+    for (const argument of call.argumentList)
+      if (THIS_PREFIX.test(argument.text) && isReference(argument.text)) {
+        const target = this.tracer.resolver.reference(argument.text, at);
 
-        if (t) go(t);
+        if (target) go(target);
       }
 
-    const t = this.tracer.resolver.call(c, at);
+    const target = this.tracer.resolver.call(call, at);
 
-    if (t) go(t);
+    if (target) go(target);
   }
 
-  private signature(m: Map<string, Link>): string {
-    return [...m.keys()].sort().join('|');
+  private signature(edges: Map<string, Link>): string {
+    return [...edges.keys()].sort().join('|');
   }
 
-  private beyond(m: Map<string, Link>): boolean {
-    return [...m.values()].some((l) => OUTSIDE_NODE.test(l.to) || SHARED_NODE.test(l.from));
+  private beyond(edges: Map<string, Link>): boolean {
+    return [...edges.values()].some((edge) => OUTSIDE_NODE.test(edge.to) || SHARED_NODE.test(edge.from));
   }
 
-  private commit(node: string, m: Map<string, Link>, sequence?: ScreenUse['sequence']): void {
-    m.forEach((l, k) => {
-      if (!this.links.has(k)) this.links.set(k, l);
+  private commit(node: string, edges: Map<string, Link>, sequence?: ScreenUse['sequence']): void {
+    edges.forEach((edge, index) => {
+      if (!this.links.has(index)) this.links.set(index, edge);
     });
 
-    this.uses.push({ node, edges: [...m.keys()], ...(sequence ? { sequence } : {}) });
+    this.uses.push({ node, edges: [...edges.keys()], ...(sequence ? { sequence } : {}) });
   }
 
   private unique(id: string): string {
-    let k = id;
+    let key = id;
 
-    for (let i = 2; this.nodes.has(k); i++) k = `${id}#${i}`;
+    for (let index = 2; this.nodes.has(key); index++) key = `${id}#${index}`;
 
-    return k;
+    return key;
   }
 
-  private act(a: Act, t: TypeDecl): void {
+  private act(action: Action, type: TypeDeclaration): void {
     const sink = new Map<string, Link>();
-    const within = t.id === this.route.view.id ? undefined : t.name;
+    const within = type.id === this.route.view.id ? undefined : type.name;
 
     const at: Target = {
-      file: fileOf(this.tracer.index, t),
-      callable: a.does ? { ...a.does, name: a.label, line: a.at.line } : handler(a.label, a.code, a.at),
-      owner: t,
-      self: t,
+      file: fileOf(this.tracer.index, type),
+      callable: action.does
+        ? { ...action.does, name: action.label, line: action.at.line }
+        : handler(action.label, action.code, action.at),
+      owner: type,
+      self: type,
     };
 
     const paths = () =>
-      (a.to ? address(a.to, at.file, this.tracer.context) : written(a.link!, at)).filter((p) => p !== ':x');
+      (action.to ? address(action.to, at.file, this.tracer.context) : written(action.link!, at)).filter(
+        (path) => path !== ':x',
+      );
 
-    if (a.link && !a.label) {
-      const o = this.tracer.goes(paths())[0];
+    if (action.link && !action.label) {
+      const opening = this.tracer.goes(paths())[0];
 
-      if (o) a = { ...a, label: `Vers ${o.name}` };
+      if (opening) action = { ...action, label: `Vers ${opening.name}` };
     }
 
-    const id = this.unique(`a:${within ?? ''}|${a.label}|${a.event}`);
+    const id = this.unique(`a:${within ?? ''}|${action.label}|${action.event}`);
 
-    if (a.link) for (const o of this.tracer.goes(paths())) tie(sink, id, this.screen(o), 'action');
+    if (action.link)
+      for (const opening of this.tracer.goes(paths())) tie(sink, id, this.screen(opening), 'action');
     else this.follow(at, id, sink, new Set());
 
     const emits =
-      EMIT_CALL.test(a.code) ||
-      at.callable.calls.some((c) => {
-        const n = this.tracer.resolver.call(c, at);
+      EMIT_CALL.test(action.code) ||
+      at.callable.calls.some((call) => {
+        const target = this.tracer.resolver.call(call, at);
 
-        return !!n && THIS_EMIT_CALL.test(n.callable.body);
+        return !!target && THIS_EMIT_CALL.test(target.callable.body);
       });
 
     // Un composant React réutilisable transmet souvent un geste sans rien en faire : c'est son parent qui agit.
-    if (t.markup && !sink.size && (within || (a.link && !a.label))) return;
-    if (within && !this.beyond(sink) && (emits || t.project !== this.route.view.project)) return;
+    if (type.markup && !sink.size && (within || (action.link && !action.label))) return;
+    if (within && !this.beyond(sink) && (emits || type.project !== this.route.view.project)) return;
     // Une méthode qui fait plusieurs choses se montre ; sinon l'action mène droit à ce qu'elle fait.
-    const single = THIS_CALL_ONLY.exec(a.code.trim())?.[1];
-    const m = single && this.tracer.methodOf(t, single);
-    const direct = [...sink.values()].filter((l) => l.from === id);
+    const single = THIS_CALL_ONLY.exec(action.code.trim())?.[1];
+    const method = single && this.tracer.methodOf(type, single);
+    const direct = [...sink.values()].filter((edge) => edge.from === id);
 
-    if (m && direct.length > 1) {
-      this.showMethod({ type: t, single, method: m, within, direct, sink, id });
+    if (method && direct.length > 1) {
+      this.showMethod({ type: type, single, method: method, within, direct, sink, id });
     }
 
     // Deux boutons identiques n'en font qu'un.
-    if (this.isShown(a, id, sink)) return;
+    if (this.isShown(action, id, sink)) return;
 
-    this.addAction({ id, action: a, within, sink, type: t, paths, at });
+    this.addAction({ id, action: action, within, sink, type: type, paths, at });
   }
 
-  private addAction({ id, action: a, within, sink, type: t, paths, at }: AddActionInput): void {
+  private addAction({ id, action: action, within, sink, type: type, paths, at }: AddActionInput): void {
     this.put({
       id,
       side: 'agit',
-      name: a.label,
-      note: a.event,
-      code: a.code || a.link || '',
-      at: a.at,
+      name: action.label,
+      note: action.event,
+      code: action.code || action.link || '',
+      at: action.at,
       ...(within ? { within } : {}),
     });
 
-    const quoted = `« ${a.label} »`;
+    const quoted = `« ${action.label} »`;
 
     this.commit(
       id,
@@ -1230,135 +1297,153 @@ class ScreenBuilder {
         key: `${this.tracer.keyOf(this.route)}|${id}`,
         label: quoted,
         tech: this.tracer.router.tech,
-        project: t.project,
+        project: type.project,
         actor: 'Utilisateur',
-        opens: a.link ? this.tracer.goes(paths()) : [],
+        opens: action.link ? this.tracer.goes(paths()) : [],
         sets: [...sink.values()]
-          .filter((l) => l.kind === 'action' && l.to.startsWith('m:'))
-          .map((l) => this.nodes.get(l.to)!.name),
+          .filter((edge) => edge.kind === 'action' && edge.to.startsWith('m:'))
+          .map((edge) => this.nodes.get(edge.to)!.name),
         text:
-          a.event === 'lien'
+          action.event === 'lien'
             ? `suit ${quoted}`
-            : this.verb[a.event]
-              ? `${this.verb[a.event]} ${quoted}`
-              : `${quoted} (${a.event})`,
-        type: t,
-        at: a.at,
-        does: a.link ? [] : [at],
+            : this.verb[action.event]
+              ? `${this.verb[action.event]} ${quoted}`
+              : `${quoted} (${action.event})`,
+        type: type,
+        at: action.at,
+        does: action.link ? [] : [at],
       }),
     );
   }
 
-  private showMethod({ type: t, single, method: m, within, direct, sink, id }: ShowMethodInput): void {
-    const h = this.put({
-      id: `h:${t.id}|${single}`,
+  private showMethod({
+    type: type,
+    single,
+    method: method,
+    within,
+    direct,
+    sink,
+    id,
+  }: ShowMethodInput): void {
+    const host = this.put({
+      id: `h:${type.id}|${single}`,
       side: 'dedans',
       name: `${single}()`,
       note: 'méthode',
-      code: m.callable.code ?? '',
-      at: { file: m.file.path, line: m.callable.line },
+      code: method.callable.code ?? '',
+      at: { file: method.file.path, line: method.callable.line },
       ...(within ? { within } : {}),
     });
 
-    for (const l of direct) {
-      sink.delete(edgeId(l));
-      tie(sink, h, l.to, l.kind);
+    for (const edge of direct) {
+      sink.delete(edgeId(edge));
+      tie(sink, host, edge.to, edge.kind);
     }
 
-    tie(sink, id, h, 'action');
-    this.codes.get(id)?.forEach((c, k) => this.mark(h, k, c));
+    tie(sink, id, host, 'action');
+    this.codes.get(id)?.forEach((character, index) => this.mark(host, index, character));
     this.codes.delete(id);
 
-    for (const [, n] of m.callable.body.matchAll(SIGNAL_READ)) {
-      const x = this.tracer.fieldOf(t, n);
+    for (const [, name] of method.callable.body.matchAll(SIGNAL_READ)) {
+      const member = this.tracer.fieldOf(type, name);
 
-      if (x && this.tracer.state.member(x.field).kind === 'état')
-        this.member(t, n).nodes.forEach((s) => {
-          if (!sink.has(edgeId({ from: h, to: s }))) tie(sink, s, h, 'donnée');
+      if (member && this.tracer.state.member(member.field).kind === 'état')
+        this.member(type, name).nodes.forEach((node) => {
+          if (!sink.has(edgeId({ from: host, to: node }))) tie(sink, node, host, 'donnée');
         });
     }
   }
 
-  private isShown(a: Act, id: string, sink: Map<string, ScreenEdge>): boolean {
+  private isShown(action: Action, id: string, sink: Map<string, ScreenEdge>): boolean {
     return this.uses.some(
-      (u) =>
-        this.nodes.get(u.node)!.name === a.label &&
-        u.edges
-          .map((e) => e.replace(u.node, id))
+      (use) =>
+        this.nodes.get(use.node)!.name === action.label &&
+        use.edges
+          .map((edge) => edge.replace(use.node, id))
           .sort()
           .join('|') === this.signature(sink),
     );
   }
 
-  private shows(list: Show[], t: TypeDecl): void {
-    const within = t.id === this.route.view.id ? undefined : t.name;
+  private shows(list: Show[], type: TypeDeclaration): void {
+    const within = type.id === this.route.view.id ? undefined : type.name;
 
     const seen = new Map<
       string,
-      { name: string; note: string; source: Source; details: Set<string>; at: Loc; of?: string }
+      { name: string; note: string; source: Source; details: Set<string>; at: SourceLocation; of?: string }
     >();
 
-    for (const s of list)
-      for (const { root, path, call } of accesses(s.code)) {
-        this.collectShown({ type: t, root, path, within, call, seen, shown: s });
+    for (const shown of list)
+      for (const { root, path, call } of accesses(shown.code)) {
+        this.collectShown({ type: type, root, path, within, call, seen, shown: shown });
       }
 
-    for (const { name, note, source: src, details, at, of } of seen.values()) {
-      this.addShown({ within, note, name, details, at, of, source: src });
+    for (const { name, note, source: source, details, at, of } of seen.values()) {
+      this.addShown({ within, note, name, details, at, of, source: source });
     }
   }
 
-  private collectShown({ type: t, root, path, within, call, seen, shown: s }: CollectShownInput): void {
-    const x = this.tracer.fieldOf(t, root);
-    const { kind, note } = x ? this.tracer.state.member(x.field) : { kind: 'méthode', note: 'méthode' };
+  private collectShown({
+    type: type,
+    root,
+    path,
+    within,
+    call,
+    seen,
+    shown: shown,
+  }: CollectShownInput): void {
+    const member = this.tracer.fieldOf(type, root);
+    const { kind, note } = member
+      ? this.tracer.state.member(member.field)
+      : { kind: 'méthode', note: 'méthode' };
     let name = root;
     let what = note;
-    let src: Source;
+    let source: Source;
     let rest = path;
     let of: string | undefined;
 
     if (kind === 'rien' || (kind === 'entrée' && within)) return;
 
     if (kind === 'service') {
-      const g = this.tracer.typeOf(x!.field, x!.type);
+      const type = this.tracer.typeOf(member!.field, member!.type);
       const read = path[0] ?? call;
 
-      if (!g || !read) return;
+      if (!type || !read) return;
       name = read;
       rest = path.slice(1);
-      what = `de ${g.name}`;
-      src = this.service(g, read);
+      what = `de ${type.name}`;
+      source = this.service(type, read);
     } else {
-      src = this.member(t, root);
+      source = this.member(type, root);
 
-      if (kind === 'valeur' && ![...src.nodes].some((n) => !n.startsWith('c:'))) {
+      if (kind === 'valeur' && ![...source.nodes].some((node) => !node.startsWith('c:'))) {
         if (!within) this.constants.add(root);
 
         return;
       }
 
       if (kind === 'méthode') {
-        if (!this.tracer.methodOf(t, root)) return;
+        if (!this.tracer.methodOf(type, root)) return;
         name = `${root}()`;
-      } else if (kind !== 'valeur') of = `m:${t.id}|${root}`;
+      } else if (kind !== 'valeur') of = `m:${type.id}|${root}`;
     }
 
     if (
-      !src.nodes.size ||
-      (within && ![...src.nodes].some((n) => SHARED_NODE.test(n)) && !this.beyond(src.links))
+      !source.nodes.size ||
+      (within && ![...source.nodes].some((node) => SHARED_NODE.test(node)) && !this.beyond(source.links))
     )
       return;
-    remember({ what, name, seen, source: src, shown: s, of, rest });
+    remember({ what, name, seen, source: source, shown: shown, of, rest });
   }
 
-  private addShown({ within, note, name, details, at, of, source: src }: AddShownInput): void {
+  private addShown({ within, note, name, details, at, of, source: source }: AddShownInput): void {
     const id = this.unique(
       `v:${within ?? ''}|${note.startsWith('de ') ? `${note.slice(OF_PREFIX.length)}.` : ''}${name}`,
     );
 
     const all = [...details];
     // `titre.court` dit déjà `titre`.
-    const parts = all.filter((d) => !all.some((o) => o !== d && o.startsWith(`${d}.`)));
+    const parts = all.filter((path) => !all.some((text) => text !== path && text.startsWith(`${path}.`)));
 
     this.put({
       id,
@@ -1372,36 +1457,41 @@ class ScreenBuilder {
       ...(within ? { within } : {}),
     });
 
-    const m = new Map(src.links);
+    const edges = new Map(source.links);
 
-    src.nodes.forEach((n) => tie(m, n, id, 'donnée'));
-    this.commit(id, m);
+    source.nodes.forEach((node) => tie(edges, node, id, 'donnée'));
+    this.commit(id, edges);
   }
 
   /** Le libellé du bouton d'un composant enfant qui émet cet événement. */
-  private buttonOf(a: Act, depth = 0): string | undefined {
-    const { from } = a;
-    const event = a.emits ?? a.event;
+  private buttonOf(action: Action, depth = 0): string | undefined {
+    const { from } = action;
+    const event = action.emits ?? action.event;
 
     if (!from) return undefined;
-    const re = new RegExp(`this\\.${event}\\.emit\\(`);
+    const pattern = new RegExp(`this\\.${event}\\.emit\\(`);
 
-    const x = this.seenViews.get(from.id)?.actions.find((b) => {
-      const m = THIS_CALL.exec(b.code)?.[1];
+    const foundAction = this.seenViews.get(from.id)?.actions.find((action) => {
+      const method = THIS_CALL.exec(action.code)?.[1];
 
-      return re.test(b.code) || (!!m && re.test(this.tracer.methodOf(from, m)?.callable.body ?? ''));
+      return (
+        pattern.test(action.code) ||
+        (!!method && pattern.test(this.tracer.methodOf(from, method)?.callable.body ?? ''))
+      );
     });
 
-    if (!x) return undefined;
+    if (!foundAction) return undefined;
     // Le texte du bouton est souvent donné par le parent, ou par la valeur de départ du composant.
-    if (x.value)
+    if (foundAction.value)
       return (
-        a.given?.[x.value] ??
-        FIRST_STRING.exec(this.tracer.fieldOf(from, x.value)?.field.initializer ?? '')?.[1] ??
-        x.label
+        action.given?.[foundAction.value] ??
+        FIRST_STRING.exec(this.tracer.fieldOf(from, foundAction.value)?.field.initializer ?? '')?.[1] ??
+        foundAction.label
       );
 
-    return (depth < MAX_BUTTON_DEPTH ? this.buttonOf(x, depth + 1) : undefined) ?? x.label;
+    return (
+      (depth < MAX_BUTTON_DEPTH ? this.buttonOf(foundAction, depth + 1) : undefined) ?? foundAction.label
+    );
   }
 }
 
@@ -1410,7 +1500,7 @@ interface RememberInput {
   name: string;
   seen: Map<
     string,
-    { name: string; note: string; source: Source; details: Set<string>; at: Loc; of?: string }
+    { name: string; note: string; source: Source; details: Set<string>; at: SourceLocation; of?: string }
   >;
   source: Source;
   shown: Show;
@@ -1418,49 +1508,50 @@ interface RememberInput {
   rest: string[];
 }
 
-function remember({ what, name, seen, source: src, shown: s, of, rest }: RememberInput): void {
-  const k = `${what}|${name}`;
+function remember({ what, name, seen, source: source, shown: shown, of, rest }: RememberInput): void {
+  const key = `${what}|${name}`;
 
   const old =
-    seen.get(k) ?? seen.set(k, { name, note: what, source: src, details: new Set(), at: s.at, of }).get(k)!;
+    seen.get(key) ??
+    seen.set(key, { name, note: what, source: source, details: new Set(), at: shown.at, of }).get(key)!;
 
-  const d = rest.filter((p) => p !== 'value').join('.');
+  const path = rest.filter((path) => path !== 'value').join('.');
 
-  if (d) old.details.add(d);
+  if (path) old.details.add(path);
 }
 
 /** Écran qui répond à une adresse, en suivant les redirections. Un segment écrit l'emporte sur un paramètre. */
 function findRoute(routing: Routing, from: Route, path: string): Route | undefined {
-  let p = path.startsWith('/') ? joined(path) : P.normalize(`${from.path}/${path}`);
+  let otherPath = path.startsWith('/') ? joined(path) : posix.normalize(`${from.path}/${path}`);
 
-  for (let i = 0; i < MAX_LABEL_TURNS; i++) {
-    const m = routing.moves.get(`${from.app}|${p}`);
+  for (let index = 0; index < MAX_LABEL_TURNS; index++) {
+    const method = routing.moves.get(`${from.app}|${otherPath}`);
 
-    if (m === undefined) break;
-    p = joined(m);
+    if (method === undefined) break;
+    otherPath = joined(method);
   }
 
-  const want = p.split('/').filter(Boolean);
+  const want = otherPath.split('/').filter(Boolean);
   let best: { route: Route; score: number } | undefined;
 
-  for (const r of routing.routes) {
-    if (r.app !== from.app) continue;
-    const have = r.path.split('/').filter(Boolean);
+  for (const route of routing.routes) {
+    if (route.app !== from.app) continue;
+    const have = route.path.split('/').filter(Boolean);
 
     if (have.length !== want.length) continue;
     let score = 0;
 
-    const ok = have.every((h, i) => {
-      const w = want[i];
+    const ok = have.every((host, index) => {
+      const word = want[index];
 
-      if (h === w) {
+      if (host === word) {
         score += NAMED_LABEL_SCORE;
 
         return true;
       }
 
-      if (h[0] === ':') {
-        score += w.includes(':x') ? 2 : 1;
+      if (host[0] === ':') {
+        score += word.includes(':x') ? 2 : 1;
 
         return true;
       }
@@ -1468,7 +1559,7 @@ function findRoute(routing: Routing, from: Route, path: string): Route | undefin
       return false;
     });
 
-    if (ok && (!best || score > best.score)) best = { route: r, score };
+    if (ok && (!best || score > best.score)) best = { route: route, score };
   }
 
   return best?.route;

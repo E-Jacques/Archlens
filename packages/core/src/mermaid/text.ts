@@ -13,7 +13,10 @@ const NAMED_ENTITIES: [entity: string, character: string][] = [
 
 /** Texte lisible d'un libellé : entités et `<br>` remplacés. */
 export function decode(text: string): string {
-  const named = NAMED_ENTITIES.reduce((s, [entity, character]) => s.replaceAll(entity, character), text);
+  const named = NAMED_ENTITIES.reduce(
+    (text, [entity, character]) => text.replaceAll(entity, character),
+    text,
+  );
 
   return named
     .replace(NUMERIC_ENTITY, (_, code) => String.fromCodePoint(Number(code)))

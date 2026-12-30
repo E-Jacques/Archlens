@@ -2,15 +2,15 @@
 import { STORED } from '../lib/keys.ts';
 import { useState } from 'preact/hooks';
 import { store } from '../lib/actions.ts';
-import { Ico, type IconName } from '../lib/icons.tsx';
+import { Icon, type IconName } from '../lib/icons.tsx';
 import { capital } from '../lib/text.ts';
-import { MAC, R } from './data.ts';
+import { IS_MAC, REVIEW } from './data.ts';
 import { GLOSSARY } from '../lib/glossary.ts';
-import { Modal, SIGNS, Stat, TONES, type Kids } from './parts.tsx';
+import { Modal, SIGNS, Statistic, TONES, type Kids } from './parts.tsx';
 import { repaint, ui } from './state.ts';
 
-const Mini = ({ class: cls = 'mini', children }: { class?: string; children: Kids }) => (
-  <svg class={cls} viewBox="-46 -46 92 78" width={92} height={74} aria-hidden="true">
+const Mini = ({ class: classId = 'mini', children }: { class?: string; children: Kids }) => (
+  <svg class={classId} viewBox="-46 -46 92 78" width={92} height={74} aria-hidden="true">
     {children}
   </svg>
 );
@@ -66,14 +66,14 @@ export function Welcome() {
   return (
     <Modal
       class="accueil"
-      label={R ? 'Ce que la branche change' : 'Votre dépôt, comme une maquette'}
+      label={REVIEW ? 'Ce que la branche change' : 'Votre dépôt, comme une maquette'}
       onClose={done}
     >
-      <h1>{R ? 'Ce que la branche change' : 'Votre dépôt, comme une maquette'}</h1>
+      <h1>{REVIEW ? 'Ce que la branche change' : 'Votre dépôt, comme une maquette'}</h1>
       <p class="soft gros">Trois repères suffisent pour commencer.</p>
-      {R ? <BranchTips /> : <RepoTips />}
+      {REVIEW ? <BranchTips /> : <RepoTips />}
       <button class="cta" onClick={done}>
-        {R ? 'Voir les changements' : 'Voir la maquette'}
+        {REVIEW ? 'Voir les changements' : 'Voir la maquette'}
       </button>
       <p class="soft centre">
         {matchMedia('(hover:none)').matches ? (
@@ -125,7 +125,7 @@ function RepoTips() {
 }
 
 const KEYS: [string[], string][] = [
-  [[MAC ? '⌘' : 'Ctrl', 'K'], 'Rechercher'],
+  [[IS_MAC ? '⌘' : 'Ctrl', 'K'], 'Rechercher'],
   [['1', 'à', '7'], 'Changer d’écran'],
   [['c'], 'Commenter : un clic, ou un cadre'],
   [['r'], 'Lancer la revue guidée'],
@@ -160,7 +160,7 @@ export function Help() {
       <div class="entre">
         <h1>Aide et raccourcis</h1>
         <button class="fant" onClick={close} aria-label="Fermer">
-          <Ico name="close" />
+          <Icon name="close" />
         </button>
       </div>
       <div class="cols">
@@ -176,13 +176,13 @@ function Shortcuts() {
   return (
     <section>
       <h2>Au clavier</h2>
-      {KEYS.map(([ks, text]) => (
+      {KEYS.map(([keys, text]) => (
         <div key={text} class="touche">
-          <span>{ks.map((k) => (k === 'à' ? ' à ' : <kbd>{k}</kbd>))}</span>
+          <span>{keys.map((key) => (key === 'à' ? ' à ' : <kbd>{key}</kbd>))}</span>
           {text}
         </div>
       ))}
-      <p class="soft">{`Dans la carte : glisser pour se déplacer, molette ou double clic pour zoomer, flèches, + et − au clavier. Dans un diagramme, ${MAC ? '⌘' : 'Ctrl'} + molette ; ceux de Modules prennent la molette dès qu’on y clique.`}</p>
+      <p class="soft">{`Dans la carte : glisser pour se déplacer, molette ou double clic pour zoomer, flèches, + et − au clavier. Dans un diagramme, ${IS_MAC ? '⌘' : 'Ctrl'} + molette ; ceux de Modules prennent la molette dès qu’on y clique.`}</p>
     </section>
   );
 }
@@ -192,7 +192,7 @@ function ChangesHelp() {
     <>
       <h2>La carte des changements</h2>
       <p>
-        <Stat of="ajouté" /> <Stat of="retiré" /> <Stat of="modifié" />
+        <Statistic of="ajouté" /> <Statistic of="retiré" /> <Statistic of="modifié" />
       </p>
       <p>
         Seul ce qui change est montré. Un module gris en pointillés ne change pas : il est au bout d’un lien
@@ -249,13 +249,13 @@ function SeveritiesHelp() {
         ['critique', 'casse quelque chose à la fusion'],
         ['haute', 'enfreint une règle du dépôt'],
         ['moyenne', 'mérite une question'],
-      ].map(([s, t]) => (
-        <p key={s} class="gravite">
+      ].map(([text, otherText]) => (
+        <p key={text} class="gravite">
           <span class="mal">
-            <Ico name={s as IconName} />
+            <Icon name={text as IconName} />
           </span>
-          <b>{capital(s)}</b>
-          {` ${t}`}
+          <b>{capital(text)}</b>
+          {` ${otherText}`}
         </p>
       ))}
     </>
@@ -265,13 +265,13 @@ function SeveritiesHelp() {
 function MapHelp() {
   return (
     <section>
-      {R ? <ChangesHelp /> : null}
+      {REVIEW ? <ChangesHelp /> : null}
       <UseCasesHelp />
-      <h2>{R ? 'La carte du dépôt' : 'Lire la carte'}</h2>
-      {MAP.map(([a, b]) => (
-        <p key={a}>
-          <b>{`${a} : `}</b>
-          {b}
+      <h2>{REVIEW ? 'La carte du dépôt' : 'Lire la carte'}</h2>
+      {MAP.map(([first, second]) => (
+        <p key={first}>
+          <b>{`${first} : `}</b>
+          {second}
         </p>
       ))}
       <SeveritiesHelp />
@@ -284,10 +284,10 @@ function Vocabulary() {
     <details>
       <summary>Le vocabulaire</summary>
       <dl class="faits">
-        {Object.values(GLOSSARY).map(([a, b]) => (
+        {Object.values(GLOSSARY).map(([first, second]) => (
           <>
-            <dt>{a}</dt>
-            <dd>{b}</dd>
+            <dt>{first}</dt>
+            <dd>{second}</dd>
           </>
         ))}
       </dl>

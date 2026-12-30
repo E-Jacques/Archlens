@@ -1,12 +1,12 @@
 import type { SequenceView } from '@archlens/core/review/sequences.ts';
 import { useRef, useState } from 'preact/hooks';
-import { Ico } from '../lib/icons.tsx';
+import { Icon } from '../lib/icons.tsx';
 import { PHONE } from '../lib/nav.ts';
 import { Term } from '../lib/pop.tsx';
 import { lastOf, plain } from '../lib/text.ts';
-import { V } from './data.ts';
+import { VIEW } from './data.ts';
 import { exchanges, KINDS, type Exchange } from './exchanges-model.ts';
-import { pname } from './map.ts';
+import { projectName } from './map.ts';
 import { Chip, Chooser, Link, Page, Segmented, Where } from './parts.tsx';
 import { replaceAddress, closeSheet, go, repaint, ui, stacked } from './state.ts';
 
@@ -15,8 +15,9 @@ const MOST_SITES = 12;
 
 const PAYLOAD_KEY = /^(requête|réponse)\./;
 
-const names = (xs: string[], none: string) => (xs.length ? xs.map(pname).join(', ') : none);
-const missing = (x: Exchange) => (x.kind === 'message' ? 'émetteur non trouvé' : 'fournisseur non trouvé');
+const names = (names: string[], none: string) => (names.length ? names.map(projectName).join(', ') : none);
+const missing = (exchange: Exchange) =>
+  exchange.kind === 'message' ? 'émetteur non trouvé' : 'fournisseur non trouvé';
 let filter = '';
 
 function ExchangesLead() {
@@ -42,38 +43,44 @@ function NoExchange() {
 
 /** Les filtres proposés : clé, libellé et nombre d'échanges. */
 function filtersOf(all: Exchange[]): [string, string, number][] {
-  const kinds = Object.entries(KINDS).filter(([k]) => all.some((x) => x.kind === k));
-  const bad = all.filter((x) => x.bad).length;
+  const kinds = Object.entries(KINDS).filter(([key]) => all.some((exchange) => exchange.kind === key));
+  const bad = all.filter((exchange) => exchange.bad).length;
 
   return [
     ['', 'Tous', all.length],
-    ...kinds.map(([k, l]): [string, string, number] => [k, l[0], all.filter((x) => x.kind === k).length]),
+    ...kinds.map(([key, label]): [string, string, number] => [
+      key,
+      label[0],
+      all.filter((exchange) => exchange.kind === key).length,
+    ]),
     ...(bad ? [['bad', 'À examiner', bad] as [string, string, number]] : []),
   ];
 }
 
 /** Les échanges qui passent le filtre choisi et contiennent le texte tapé. */
 function matching(all: Exchange[], text: string): Exchange[] {
-  const s = plain(text);
+  const needle = plain(text);
 
   return all.filter(
-    (x) =>
-      (!filter || (filter === 'bad' ? x.bad : x.kind === filter)) &&
-      plain(`${x.name} ${names([...x.from, ...x.to], '')} ${x.tech}`).includes(s),
+    (exchange) =>
+      (!filter || (filter === 'bad' ? exchange.bad : exchange.kind === filter)) &&
+      plain(`${exchange.name} ${names([...exchange.from, ...exchange.to], '')} ${exchange.tech}`).includes(
+        needle,
+      ),
   );
 }
 
 interface ExchangeListProps {
   list: Exchange[];
   current: Exchange;
-  pick: (x: Exchange) => void;
+  pick: (exchange: Exchange) => void;
 }
 
-function ExchangeList({ list, current: cur, pick }: ExchangeListProps) {
+function ExchangeList({ list, current: current, pick }: ExchangeListProps) {
   return (
     <section class="pan liste" aria-label="Liste des échanges">
-      {list.map((x) => (
-        <ExchangeRow key={x.key} x={x} current={cur} pick={pick} />
+      {list.map((exchange) => (
+        <ExchangeRow key={exchange.key} x={exchange} current={current} pick={pick} />
       ))}
     </section>
   );
@@ -92,27 +99,27 @@ export function Exchanges({ focus }: { focus?: string }) {
         <NoExchange />
       </Page>
     );
-  const wanted = all.find((x) => x.key === focus || (focus && x.name === focus));
+  const wanted = all.find((exchange) => exchange.key === focus || (focus && exchange.name === focus));
   const list = matching(all, text);
-  const cur = wanted && list.includes(wanted) ? wanted : list[0];
+  const current = wanted && list.includes(wanted) ? wanted : list[0];
 
-  const pick = (x: Exchange) => {
-    replaceAddress('echanges', x.key);
+  const pick = (exchange: Exchange) => {
+    replaceAddress('echanges', exchange.key);
     if (stacked())
       requestAnimationFrame(() => box.current?.querySelector('.echange')?.scrollIntoView({ block: 'start' }));
   };
 
-  const rows = () => <ExchangeList list={list} current={cur} pick={pick} />;
+  const rows = () => <ExchangeList list={list} current={current} pick={pick} />;
 
   return (
     <Page title="Échanges" lead={lead}>
       <ExchangeTools filters={filtersOf(all)} />
       <ExchangeFilter all={all} text={text} setText={setText} />
       <div ref={box}>
-        {cur ? (
+        {current ? (
           <div class="cols">
-            <Chooser list={rows} text={cur.name} name={`Échange, ${list.length} en tout`} />
-            <Detail x={cur} />
+            <Chooser list={rows} text={current.name} name={`Échange, ${list.length} en tout`} />
+            <Detail x={current} />
           </div>
         ) : (
           <NoMatch setText={setText} />
@@ -123,27 +130,31 @@ export function Exchanges({ focus }: { focus?: string }) {
 }
 
 function ExchangeRow({
-  x,
-  current: cur,
+  x: exchange,
+  current: current,
   pick,
 }: {
   x: Exchange;
   current: Exchange;
-  pick: (x: Exchange) => void;
+  pick: (exchange: Exchange) => void;
 }) {
   return (
     <button
-      class={`ligne${x === cur ? ' ici' : ''}`}
-      aria-current={x === cur ? 'true' : undefined}
-      onClick={() => pick(x)}
+      class={`ligne${exchange === current ? ' ici' : ''}`}
+      aria-current={exchange === current ? 'true' : undefined}
+      onClick={() => pick(exchange)}
     >
       <span class="grow">
-        <b>{x.name}</b>
-        <span class="soft">{`${x.outside ?? names(x.from, missing(x))} → ${names(x.to, x.kind === 'message' ? 'aucun lecteur ici' : 'aucun appelant ici')}`}</span>
+        <b>{exchange.name}</b>
+        <span class="soft">{`${exchange.outside ?? names(exchange.from, missing(exchange))} → ${names(exchange.to, exchange.kind === 'message' ? 'aucun lecteur ici' : 'aucun appelant ici')}`}</span>
       </span>
-      <span class={`etat ${x.bad ? 'mal' : 'soft'}`}>
-        {x.bad ? <Ico name="haute" size={18} /> : x.state === 'Intact' ? <Ico name="ok" size={18} /> : null}
-        {x.state}
+      <span class={`etat ${exchange.bad ? 'mal' : 'soft'}`}>
+        {exchange.bad ? (
+          <Icon name="haute" size={18} />
+        ) : exchange.state === 'Intact' ? (
+          <Icon name="ok" size={18} />
+        ) : null}
+        {exchange.state}
       </span>
     </button>
   );
@@ -155,16 +166,16 @@ function ExchangeTools({ filters }: { filters: [string, string, number][] }) {
       <Segmented
         options={filters}
         value={filter}
-        onPick={(v) => {
-          filter = v;
+        onPick={(value) => {
+          filter = value;
           repaint();
         }}
         label="Filtrer"
       />
-      {V.diagrams.sequence ? (
+      {VIEW.diagrams.sequence ? (
         <Link
           onClick={() => {
-            ui.draft = { name: 'Séquence des échanges', source: V.diagrams.sequence! };
+            ui.draft = { name: 'Séquence des échanges', source: VIEW.diagrams.sequence! };
             go('mermaid');
           }}
         >
@@ -191,7 +202,7 @@ function ExchangeFilter({
         placeholder="Filtrer par route, message ou module"
         aria-label="Filtrer les échanges"
         value={text}
-        onInput={(e) => setText(e.currentTarget.value)}
+        onInput={(event) => setText(event.currentTarget.value)}
       />
     </div>
   ) : null;
@@ -215,7 +226,7 @@ function NoMatch({ setText }: { setText: (value: string) => void }) {
   );
 }
 
-const Arch = ({ cut }: { cut: boolean }) => (
+const Architecture = ({ cut }: { cut: boolean }) => (
   <svg class={`arche${cut ? ' mal' : ''}`} viewBox="0 0 110 60" width={110} height={60} aria-hidden="true">
     {cut ? (
       <>
@@ -231,12 +242,12 @@ const Arch = ({ cut }: { cut: boolean }) => (
   </svg>
 );
 
-function UnknownContract({ x }: { x: Exchange }) {
+function UnknownContract({ x: exchange }: { x: Exchange }) {
   return (
     <div>
       <h3>Le contrat</h3>
       <p class="soft">
-        {x.from.length
+        {exchange.from.length
           ? 'archlens n’a pas pu lire la forme des données.'
           : 'Inconnu : sans fournisseur, la forme des données ne peut pas être lue.'}
       </p>
@@ -246,150 +257,153 @@ function UnknownContract({ x }: { x: Exchange }) {
 
 /** Les champs envoyés, ou ceux reçus. */
 function Payload({ shape, prefix, title }: { shape: [string, string][]; prefix: string; title: string }) {
-  const xs = shape.filter(([k]) => k.startsWith(prefix));
+  const names = shape.filter(([key]) => key.startsWith(prefix));
 
-  return xs.length ? (
+  return names.length ? (
     <>
       <p class="soft">{title}</p>
-      {xs.map(([k, v]) => (
+      {names.map(([key, value]) => (
         <p class="ligne-contrat">
-          {k.slice(prefix.length)}
-          <span class="soft">{` : ${v}`}</span>
+          {key.slice(prefix.length)}
+          <span class="soft">{` : ${value}`}</span>
         </p>
       ))}
     </>
   ) : null;
 }
 
-function Contract({ x }: { x: Exchange }) {
-  const shape = Object.entries(x.shape);
+function Contract({ x: exchange }: { x: Exchange }) {
+  const shape = Object.entries(exchange.shape);
 
-  if (!shape.length) return x.cut ? null : <UnknownContract x={x} />;
+  if (!shape.length) return exchange.cut ? null : <UnknownContract x={exchange} />;
 
   return (
     <div>
-      <h3>{x.expected ? 'Ce que l’appelant attend encore' : 'Le contrat'}</h3>
-      <Payload shape={shape} prefix="requête." title={x.kind === 'message' ? 'Contenu' : 'Envoyé'} />
+      <h3>{exchange.expected ? 'Ce que l’appelant attend encore' : 'Le contrat'}</h3>
+      <Payload shape={shape} prefix="requête." title={exchange.kind === 'message' ? 'Contenu' : 'Envoyé'} />
       <Payload shape={shape} prefix="réponse." title="Reçu" />
       {shape
-        .filter(([k]) => !PAYLOAD_KEY.test(k))
-        .map(([k, v]) => (
+        .filter(([key]) => !PAYLOAD_KEY.test(key))
+        .map(([key, value]) => (
           <p class="ligne-contrat">
-            {k}
-            <span class="soft">{` : ${v}`}</span>
+            {key}
+            <span class="soft">{` : ${value}`}</span>
           </p>
         ))}
     </div>
   );
 }
 
-function Detail({ x }: { x: Exchange }) {
-  const msg = x.kind === 'message';
-  const seqs = V.sequences.filter((q) => q.label === x.name && (msg ? x.to : x.from).includes(q.project));
+function Detail({ x: exchange }: { x: Exchange }) {
+  const message = exchange.kind === 'message';
+  const sequences = VIEW.sequences.filter(
+    (sequence) =>
+      sequence.label === exchange.name && (message ? exchange.to : exchange.from).includes(sequence.project),
+  );
 
   return (
     <section class="pan echange" aria-live="polite">
       <div>
-        <p class="soft">{`${KINDS[x.kind]?.[1] ?? x.kind}${x.tech ? `, ${x.tech}` : ''}`}</p>
-        <h2 class="nom">{x.name}</h2>
+        <p class="soft">{`${KINDS[exchange.kind]?.[1] ?? exchange.kind}${exchange.tech ? `, ${exchange.tech}` : ''}`}</p>
+        <h2 class="nom">{exchange.name}</h2>
       </div>
-      <Ends isMessage={msg} x={x} />
-      <p class="gros">{x.text}</p>
-      <BeforeAfter x={x} />
-      {x.notes.length ? (
+      <Ends isMessage={message} x={exchange} />
+      <p class="gros">{exchange.text}</p>
+      <BeforeAfter x={exchange} />
+      {exchange.notes.length ? (
         <ul>
-          {x.notes.map((d) => (
-            <li>{d}</li>
+          {exchange.notes.map((note) => (
+            <li>{note}</li>
           ))}
         </ul>
       ) : null}
-      <SequenceLinks seqs={seqs} />
-      <Contract x={x} />
-      <Sites x={x} />
-      {x.point >= 0 ? (
-        <button class="cta" onClick={() => go('revue', String(x.point + 1))}>
+      <SequenceLinks sequences={sequences} />
+      <Contract x={exchange} />
+      <Sites x={exchange} />
+      {exchange.point >= 0 ? (
+        <button class="cta" onClick={() => go('revue', String(exchange.point + 1))}>
           Examiner ce point
-          <Ico name="next" />
+          <Icon name="next" />
         </button>
       ) : null}
     </section>
   );
 }
 
-function Ends({ isMessage: msg, x }: { isMessage: boolean; x: Exchange }) {
+function Ends({ isMessage: message, x: exchange }: { isMessage: boolean; x: Exchange }) {
   return (
     <div class="pont">
       <div>
-        <p class="soft">{msg ? 'Émet le message' : 'Fournit la route'}</p>
-        {x.from.length ? (
+        <p class="soft">{message ? 'Émet le message' : 'Fournit la route'}</p>
+        {exchange.from.length ? (
           <div class="puces">
-            {x.from.map((id) => (
+            {exchange.from.map((id) => (
               <Chip key={id} id={id} />
             ))}
           </div>
         ) : (
-          <span class={`personne${x.outside ? ' dehors' : ''}`}>
-            {x.outside ?? missing(x)[0].toUpperCase() + missing(x).slice(1)}
+          <span class={`personne${exchange.outside ? ' dehors' : ''}`}>
+            {exchange.outside ?? missing(exchange)[0].toUpperCase() + missing(exchange).slice(1)}
           </span>
         )}
       </div>
-      <Arch cut={!!x.cut || (x.bad && !x.from.length)} />
+      <Architecture cut={!!exchange.cut || (exchange.bad && !exchange.from.length)} />
       <div>
-        <p class="soft">{msg ? 'L’écoute' : 'L’appelle'}</p>
-        {x.to.length ? (
+        <p class="soft">{message ? 'L’écoute' : 'L’appelle'}</p>
+        {exchange.to.length ? (
           <div class="puces">
-            {x.to.map((id) => (
+            {exchange.to.map((id) => (
               <Chip key={id} id={id} />
             ))}
           </div>
         ) : (
-          <span class="personne dehors">{msg ? 'Aucun lecteur ici' : 'Aucun appelant ici'}</span>
+          <span class="personne dehors">{message ? 'Aucun lecteur ici' : 'Aucun appelant ici'}</span>
         )}
       </div>
     </div>
   );
 }
 
-function BeforeAfter({ x }: { x: Exchange }) {
-  return x.before ? (
+function BeforeAfter({ x: exchange }: { x: Exchange }) {
+  return exchange.before ? (
     <div class="avant-apres">
       <div class="avant">
-        <h3>{`Sur ${V.base}`}</h3>
-        {x.before}
+        <h3>{`Sur ${VIEW.base}`}</h3>
+        {exchange.before}
       </div>
       <div class="apres">
-        <h3>{`Sur ${V.head}`}</h3>
-        {x.after}
+        <h3>{`Sur ${VIEW.head}`}</h3>
+        {exchange.after}
       </div>
     </div>
   ) : null;
 }
 
-function SequenceLinks({ seqs }: { seqs: SequenceView[] }) {
-  return seqs.length ? (
+function SequenceLinks({ sequences: sequences }: { sequences: SequenceView[] }) {
+  return sequences.length ? (
     <div class="puces">
-      {seqs.map((q) => (
-        <button key={q.key} class="btn" onClick={() => go('sequences', q.key)}>
-          <Ico name="sequences" />
-          {seqs.length > 1 ? `Séquence dans ${pname(q.project)}` : 'Voir la séquence'}
+      {sequences.map((sequence) => (
+        <button key={sequence.key} class="btn" onClick={() => go('sequences', sequence.key)}>
+          <Icon name="sequences" />
+          {sequences.length > 1 ? `Séquence dans ${projectName(sequence.project)}` : 'Voir la séquence'}
         </button>
       ))}
     </div>
   ) : null;
 }
 
-function Sites({ x }: { x: Exchange }) {
+function Sites({ x: exchange }: { x: Exchange }) {
   return (
     <div>
       <h3>Dans le code</h3>
       <div class="sites">
-        {x.sites.slice(0, MOST_SITES).map((s, i) => (
-          <div key={i}>
-            <b>{pname(s.project)}</b>
-            <span class="soft">{` ${lastOf(s.handler ?? '')}`}</span>
-            {s.loc ? (
+        {exchange.sites.slice(0, MOST_SITES).map((site, index) => (
+          <div key={index}>
+            <b>{projectName(site.project)}</b>
+            <span class="soft">{` ${lastOf(site.handler ?? '')}`}</span>
+            {site.loc ? (
               <div class="locs">
-                <Where at={s.loc} />
+                <Where at={site.loc} />
               </div>
             ) : null}
           </div>

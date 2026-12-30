@@ -1,5 +1,5 @@
 import { escapeAll } from '../text.ts';
-import * as P from '../posix.ts';
+import * as posix from '../posix.ts';
 
 const NEW_LINE = /\r?\n/;
 const TRAILING_SLASH = /\/$/;
@@ -9,46 +9,54 @@ const GLOB_WILDCARD = /\*\*\/|\*\*|\*|\?/g;
 const NEVER = /^\b$/;
 
 /** Règles des `.gitignore` du dépôt (chemin → contenu) : dit si git écarte ce dossier. La dernière règle qui convient l'emporte. */
-export function gitignore(files: Map<string, string>): (dir: string) => boolean {
+export function gitignore(files: Map<string, string>): (folder: string) => boolean {
   const rules = [...files]
-    .sort((a, b) => a[0].length - b[0].length)
-    .flatMap(([file, src]) =>
-      src
+    .sort((first, second) => first[0].length - second[0].length)
+    .flatMap(([file, source]) =>
+      source
         .split(NEW_LINE)
-        .filter((l) => l.trim() && !l.startsWith('#'))
-        .map((l) => {
-          let g = l.trim();
-          const keep = g.startsWith('!');
+        .filter((line) => line.trim() && !line.startsWith('#'))
+        .map((line) => {
+          let text = line.trim();
+          const keep = text.startsWith('!');
 
-          if (keep) g = g.slice(1);
-          g = g.replace(TRAILING_SLASH, '');
-          const anchored = g.includes('/');
+          if (keep) text = text.slice(1);
+          text = text.replace(TRAILING_SLASH, '');
+          const anchored = text.includes('/');
 
-          g = g.replace(LEADING_SLASH, '');
+          text = text.replace(LEADING_SLASH, '');
 
-          const re = escapeAll(g, GLOB_SPECIAL).replace(GLOB_WILDCARD, (m) =>
-            m === '**/' ? '(?:.*/)?' : m === '**' ? '.*' : m === '*' ? '[^/]*' : '[^/]',
+          const pattern = escapeAll(text, GLOB_SPECIAL).replace(GLOB_WILDCARD, (moduleName) =>
+            moduleName === '**/'
+              ? '(?:.*/)?'
+              : moduleName === '**'
+                ? '.*'
+                : moduleName === '*'
+                  ? '[^/]*'
+                  : '[^/]',
           );
 
           let test: RegExp;
 
           try {
-            test = new RegExp(`^${anchored ? '' : '(?:.*/)?'}${re}$`);
+            test = new RegExp(`^${anchored ? '' : '(?:.*/)?'}${pattern}$`);
           } catch {
             test = NEVER;
           }
 
-          return { at: P.dirname(file), keep, test };
+          return { at: posix.dirname(file), keep, test };
         }),
     );
 
-  const hit = (p: string) =>
-    rules.reduce((on, r) => {
-      const rel = r.at === '.' ? p : p.startsWith(`${r.at}/`) ? p.slice(r.at.length + 1) : undefined;
+  const hit = (path: string) =>
+    rules.reduce((on, rule) => {
+      const relative =
+        rule.at === '.' ? path : path.startsWith(`${rule.at}/`) ? path.slice(rule.at.length + 1) : undefined;
 
-      return rel !== undefined && r.test.test(rel) ? !r.keep : on;
+      return relative !== undefined && rule.test.test(relative) ? !rule.keep : on;
     }, false);
 
   // Un dossier écarté emporte tout ce qu'il contient.
-  return (dir) => dir.split('/').some((_, i, s) => hit(s.slice(0, i + 1).join('/')));
+  return (folder) =>
+    folder.split('/').some((_, index, segments) => hit(segments.slice(0, index + 1).join('/')));
 }

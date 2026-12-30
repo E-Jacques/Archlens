@@ -1,26 +1,35 @@
 import { CLOSING, OPENING } from '../text.ts';
-import type { Annotation, Arg, FileFacts, Fn, Param, Str, TypeDecl, Visibility } from '../model.ts';
+import type {
+  Annotation,
+  Argument,
+  FileFacts,
+  Callable,
+  Parameter,
+  PartialText,
+  TypeDeclaration,
+  Visibility,
+} from '../model.ts';
 import {
   annotation,
   collect,
   compact,
-  dict,
+  dictionary,
   eachFlow,
   emptyFile,
-  emptyFn,
+  emptyCallable,
   emptyType,
   endLine,
-  fld,
-  identsIn,
-  kids,
+  field,
+  identifiersIn,
+  children,
   line,
-  lit,
+  literal,
   LOOP_CALLS,
-  mkCall,
-  mkField,
-  mkLocal,
+  makeCall,
+  makeField,
+  makeLocal,
   type BodyHooks,
-  type N,
+  type SyntaxNode,
 } from './common.ts';
 
 const MAX_CALLEE = 80;
@@ -40,7 +49,7 @@ const TRANSPARENT_METHOD =
   /^(to_string|to_owned|into|as_str|as_ref|clone|expect|unwrap|as_deref|borrow|unwrap_or_default)$/;
 
 const UNWRAP_OR_METHOD = /^unwrap_or(_else)?$/;
-const ENV_VAR_FUNCTION = /(^|::)var$/;
+const ENVIRONMENT_VARIABLE_FUNCTION = /(^|::)var$/;
 const STRING_CONSTRUCTOR = /^(String::from|Some|Ok|Url::parse|Uri::from_static)$/;
 const STRING_OR_IDENTIFIER_NODE = /string_literal|identifier/;
 const ITERATOR_CALL = /iter(_mut)?\(/;
@@ -61,299 +70,332 @@ const FUNCTION_NODE = /^function_/;
 const STATIC_MACRO = /^(lazy_static|thread_local)$/;
 const STATIC_DECLARATION = /static\s+(?:ref\s+)?(\w+)\s*:\s*([^=]+?)\s*=/g;
 
-const litText = (n: N) =>
-  n.type === 'raw_string_literal' ? n.text.replace(RAW_STRING_QUOTES, '') : n.text.replace(STRING_QUOTES, '');
+const literalText = (node: SyntaxNode) =>
+  node.type === 'raw_string_literal'
+    ? node.text.replace(RAW_STRING_QUOTES, '')
+    : node.text.replace(STRING_QUOTES, '');
 
 /** format!("{}/x/{id}", base) → base + "/x/" + id */
-function format(tree: N | undefined): Str | undefined {
-  const k = kids(tree);
-  const f = k[0];
+function format(tree: SyntaxNode | undefined): PartialText | undefined {
+  const nodes = children(tree);
+  const node = nodes[0];
 
-  if (!f || !STRING_LITERAL_NODE.test(f.type)) return undefined;
+  if (!node || !STRING_LITERAL_NODE.test(node.type)) return undefined;
   // Les arguments d'une macro ne sont pas parsés : on découpe le texte aux virgules de premier niveau.
   const rest: string[] = [];
   let depth = 0;
-  let cur = '';
+  let current = '';
 
-  for (const ch of tree!.text.slice(f.endIndex - tree!.startIndex, -1)) {
-    if (OPENING.includes(ch)) depth++;
-    if (CLOSING.includes(ch)) depth--;
-    if (ch === ',' && !depth) {
-      rest.push(cur);
-      cur = '';
-    } else cur += ch;
+  for (const character of tree!.text.slice(node.endIndex - tree!.startIndex, -1)) {
+    if (OPENING.includes(character)) depth++;
+    if (CLOSING.includes(character)) depth--;
+    if (character === ',' && !depth) {
+      rest.push(current);
+      current = '';
+    } else current += character;
   }
 
-  rest.push(cur);
-  const named: Record<string, string> = dict();
-  const pos: string[] = [];
+  rest.push(current);
+  const named: Record<string, string> = dictionary();
+  const position: string[] = [];
 
-  for (const r of rest.map((x) => x.trim()).filter(Boolean)) {
-    const m = NAMED_FORMAT_ARGUMENT.exec(r);
+  for (const text of rest.map((item) => item.trim()).filter(Boolean)) {
+    const match = NAMED_FORMAT_ARGUMENT.exec(text);
 
-    if (m) named[m[1]] = m[2];
-    else pos.push(r);
+    if (match) named[match[1]] = match[2];
+    else position.push(text);
   }
 
-  const toStr = (t: string): Str =>
-    PLAIN_STRING.test(t) ? lit(t.slice(1, -1)) : [{ reference: t.replace(LEADING_REFERENCE, '') }];
+  const toText = (text: string): PartialText =>
+    PLAIN_STRING.test(text)
+      ? literal(text.slice(1, -1))
+      : [{ reference: text.replace(LEADING_REFERENCE, '') }];
 
-  const out: Str = [];
+  const out: PartialText = [];
   let last = 0;
   let next = 0;
-  const s = litText(f);
+  const text = literalText(node);
 
-  for (const m of s.matchAll(FORMAT_PLACEHOLDER)) {
-    out.push({ literal: s.slice(last, m.index) });
-    const id = m[1];
+  for (const match of text.matchAll(FORMAT_PLACEHOLDER)) {
+    out.push({ literal: text.slice(last, match.index) });
+    const id = match[1];
 
-    if (!id) out.push(...toStr(pos[next++] ?? '?'));
-    else if (DIGITS.test(id)) out.push(...toStr(pos[Number(id)] ?? '?'));
-    else out.push(...toStr(named[id] ?? id));
-    last = m.index + m[0].length;
+    if (!id) out.push(...toText(position[next++] ?? '?'));
+    else if (DIGITS.test(id)) out.push(...toText(position[Number(id)] ?? '?'));
+    else out.push(...toText(named[id] ?? id));
+    last = match.index + match[0].length;
   }
 
-  out.push({ literal: s.slice(last) });
+  out.push({ literal: text.slice(last) });
 
   return out;
 }
 
-function str(n: N): Str | undefined {
-  switch (n.type) {
+function string(node: SyntaxNode): PartialText | undefined {
+  switch (node.type) {
     case 'string_literal':
     case 'raw_string_literal':
-      return lit(litText(n));
+      return literal(literalText(node));
     case 'identifier':
     case 'scoped_identifier':
     case 'field_expression':
-      return [{ reference: n.text }];
+      return [{ reference: node.text }];
     case 'reference_expression':
     case 'parenthesized_expression':
     case 'try_expression':
     case 'await_expression': {
-      const k = kids(n).filter((x) => x.type !== 'mutable_specifier');
+      const nodes = children(node).filter((node) => node.type !== 'mutable_specifier');
 
-      return k[0] && str(k[0]);
+      return nodes[0] && string(nodes[0]);
     }
     case 'macro_invocation':
-      return fld(n, 'macro')?.text === 'format'
-        ? format(kids(n).find((k) => k.type === 'token_tree'))
+      return field(node, 'macro')?.text === 'format'
+        ? format(children(node).find((node) => node.type === 'token_tree'))
         : undefined;
     case 'call_expression':
-      return callText(n);
+      return callText(node);
   }
 
   return undefined;
 }
 
-function callText(n: N): Str | undefined {
-  const callee = fld(n, 'function')!;
-  const args = kids(fld(n, 'arguments'));
+function callText(node: SyntaxNode): PartialText | undefined {
+  const callee = field(node, 'function')!;
+  const argumentList = children(field(node, 'arguments'));
 
   if (callee.type === 'field_expression') {
-    const m = fld(callee, 'field')!.text;
-    const obj = fld(callee, 'value')!;
+    const method = field(callee, 'field')!.text;
+    const object = field(callee, 'value')!;
 
-    if (TRANSPARENT_METHOD.test(m)) return str(obj);
+    if (TRANSPARENT_METHOD.test(method)) return string(object);
 
-    if (UNWRAP_OR_METHOD.test(m) && args[0]) {
-      const o = str(obj);
-      const d = args[0].type === 'closure_expression' ? fld(args[0], 'body')! : args[0];
+    if (UNWRAP_OR_METHOD.test(method) && argumentList[0]) {
+      const text = string(object);
+      const node =
+        argumentList[0].type === 'closure_expression' ? field(argumentList[0], 'body')! : argumentList[0];
 
-      return o && o.length === 1 && 'reference' in o[0]
-        ? [{ reference: o[0].reference, fallback: str(d) }]
-        : o;
+      return text && text.length === 1 && 'reference' in text[0]
+        ? [{ reference: text[0].reference, fallback: string(node) }]
+        : text;
     }
 
-    return [{ reference: `${m}()` }];
+    return [{ reference: `${method}()` }];
   }
 
-  if (ENV_VAR_FUNCTION.test(callee.text) && args[0]) return [{ reference: litText(args[0]) }];
-  if (STRING_CONSTRUCTOR.test(callee.text) && args[0]) return str(args[0]);
+  if (ENVIRONMENT_VARIABLE_FUNCTION.test(callee.text) && argumentList[0])
+    return [{ reference: literalText(argumentList[0]) }];
+  if (STRING_CONSTRUCTOR.test(callee.text) && argumentList[0]) return string(argumentList[0]);
 
   return [{ reference: `${callee.text}()` }];
 }
 
-function arg(n: N): Arg {
-  const a: Arg = { text: compact(n), string: str(n), start: n.startIndex, end: n.endIndex };
-  const inner = n.type === 'reference_expression' ? kids(n).find((k) => k.type !== 'mutable_specifier') : n;
+function argument(node: SyntaxNode): Argument {
+  const otherArgument: Argument = {
+    text: compact(node),
+    string: string(node),
+    start: node.startIndex,
+    end: node.endIndex,
+  };
+  const inner =
+    node.type === 'reference_expression'
+      ? children(node).find((node) => node.type !== 'mutable_specifier')
+      : node;
 
-  if (inner?.type === 'array_expression') a.items = kids(inner).map(arg);
-  if (inner?.type === 'macro_invocation' && fld(inner, 'macro')?.text === 'vec')
-    a.items = kids(kids(inner).find((k) => k.type === 'token_tree'))
-      .filter((k) => STRING_OR_IDENTIFIER_NODE.test(k.type))
-      .map(arg);
+  if (inner?.type === 'array_expression') otherArgument.items = children(inner).map(argument);
+  if (inner?.type === 'macro_invocation' && field(inner, 'macro')?.text === 'vec')
+    otherArgument.items = children(children(inner).find((node) => node.type === 'token_tree'))
+      .filter((node) => STRING_OR_IDENTIFIER_NODE.test(node.type))
+      .map(argument);
 
-  return a;
+  return otherArgument;
 }
 
 const hooks: BodyHooks = {
-  evaluate: str,
-  visit(n, fn) {
-    switch (n.type) {
+  evaluate: string,
+  visit(node, callable) {
+    switch (node.type) {
       case 'call_expression':
-        visitCall(n, fn);
+        visitCall(node, callable);
 
         break;
       case 'struct_expression':
-        fn.calls.push(mkCall(n, compact(fld(n, 'name')).replace(TURBOFISH, ''), undefined, [], true));
+        callable.calls.push(
+          makeCall(node, compact(field(node, 'name')).replace(TURBOFISH, ''), undefined, [], true),
+        );
         break;
       case 'macro_invocation':
-        visitMacro(n, fn);
+        visitMacro(node, callable);
         break;
       case 'for_expression':
-        fn.loops.push({
-          over: compact(fld(n, 'value')).replace(BORROW_PREFIX, ''),
-          variables: identsIn(fld(n, 'pattern')!),
+        callable.loops.push({
+          over: compact(field(node, 'value')).replace(BORROW_PREFIX, ''),
+          variables: identifiersIn(field(node, 'pattern')!),
         });
 
         break;
       case 'let_declaration': {
-        const v = fld(n, 'value');
-        const p = fld(n, 'pattern');
-        const id = p && identsIn(p);
+        const valueNode = field(node, 'value');
+        const patternNode = field(node, 'pattern');
+        const id = patternNode && identifiersIn(patternNode);
 
-        if (v && id?.length === 1) fn.locals[id[0]] = mkLocal(v, hooks, fld(n, 'type'));
+        if (valueNode && id?.length === 1)
+          callable.locals[id[0]] = makeLocal(valueNode, hooks, field(node, 'type'));
         break;
       }
       // `if let Some(next) = &self.next` : `next` désigne le champ.
       case 'let_condition': {
-        const v = fld(n, 'value');
-        const p = fld(n, 'pattern');
+        const valueNode = field(node, 'value');
+        const patternNode = field(node, 'pattern');
 
-        if (v && p)
-          for (const id of identsIn(p)) if (LOWERCASE_START.test(id)) fn.locals[id] ??= mkLocal(v, hooks);
+        if (valueNode && patternNode)
+          for (const id of identifiersIn(patternNode))
+            if (LOWERCASE_START.test(id)) callable.locals[id] ??= makeLocal(valueNode, hooks);
         break;
       }
       case 'match_expression':
-        visitMatch(n, fn);
+        visitMatch(node, callable);
 
         break;
       case 'assignment_expression':
-        visitAssignment(n, fn);
+        visitAssignment(node, callable);
         break;
     }
   },
 };
 
-function visitMacro(n: N, fn: Fn): void {
+function visitMacro(node: SyntaxNode, callable: Callable): void {
   // tree-sitter ne parse pas l'intérieur des macros : on y repêche au moins les constructions de types.
-  const t = kids(n).find((k) => k.type === 'token_tree');
+  const foundNode = children(node).find((node) => node.type === 'token_tree');
 
-  for (const m of (t?.text ?? '').matchAll(MACRO_CONSTRUCTOR_CALL)) fn.calls.push(mkCall(n, m[2], m[1], []));
-  for (const m of (t?.text ?? '').matchAll(MACRO_METHOD_CALL)) fn.calls.push(mkCall(n, m[2], m[1], []));
+  for (const match of (foundNode?.text ?? '').matchAll(MACRO_CONSTRUCTOR_CALL))
+    callable.calls.push(makeCall(node, match[2], match[1], []));
+  for (const match of (foundNode?.text ?? '').matchAll(MACRO_METHOD_CALL))
+    callable.calls.push(makeCall(node, match[2], match[1], []));
 }
 
-function visitAssignment(n: N, fn: Fn): void {
-  const f = SELF_FIELD.exec(fld(n, 'left')!.text)?.[1];
-  const r = fld(n, 'right')!;
+function visitAssignment(node: SyntaxNode, callable: Callable): void {
+  const fieldName = SELF_FIELD.exec(field(node, 'left')!.text)?.[1];
+  const rightNode = field(node, 'right')!;
 
-  if (f) fn.assigns.push({ field: f, value: compact(r), start: r.startIndex, end: r.endIndex });
+  if (fieldName)
+    callable.assigns.push({
+      field: fieldName,
+      value: compact(rightNode),
+      start: rightNode.startIndex,
+      end: rightNode.endIndex,
+    });
 }
 
-function visitCall(n: N, fn: Fn): void {
-  let callee = fld(n, 'function')!;
+function visitCall(node: SyntaxNode, callable: Callable): void {
+  let callee = field(node, 'function')!;
 
-  if (callee.type === 'generic_function') callee = fld(callee, 'function')!;
-  const args = kids(fld(n, 'arguments'));
+  if (callee.type === 'generic_function') callee = field(callee, 'function')!;
+  const argumentList = children(field(node, 'arguments'));
   let name = compact(callee, MAX_CALLEE);
-  let recv: string | undefined;
+  let receiver: string | undefined;
 
   if (callee.type === 'field_expression')
-    [recv, name] = [compact(fld(callee, 'value')), fld(callee, 'field')!.text];
+    [receiver, name] = [compact(field(callee, 'value')), field(callee, 'field')!.text];
   else if (callee.type === 'scoped_identifier')
-    [recv, name] = [compact(fld(callee, 'path')), fld(callee, 'name')!.text];
-  fn.calls.push(mkCall(n, name, recv, args.map(arg)));
+    [receiver, name] = [compact(field(callee, 'path')), field(callee, 'name')!.text];
+  callable.calls.push(makeCall(node, name, receiver, argumentList.map(argument)));
 
-  if (recv && LOOP_CALLS.has(name))
-    for (const a of args)
-      if (a.type === 'closure_expression') {
-        const vars = fld(a, 'parameters') ? identsIn(fld(a, 'parameters')!) : [];
+  if (receiver && LOOP_CALLS.has(name))
+    for (const node of argumentList)
+      if (node.type === 'closure_expression') {
+        const variables = field(node, 'parameters') ? identifiersIn(field(node, 'parameters')!) : [];
 
-        fn.loops.push({ over: recv, variables: vars });
-        if (name === 'for_each' || ITERATOR_CALL.test(recv)) fn.flows.push(eachFlow(a, recv, vars));
+        callable.loops.push({ over: receiver, variables: variables });
+        if (name === 'for_each' || ITERATOR_CALL.test(receiver))
+          callable.flows.push(eachFlow(node, receiver, variables));
       }
 }
 
-function visitMatch(n: N, fn: Fn): void {
-  const v = fld(n, 'value');
+function visitMatch(node: SyntaxNode, callable: Callable): void {
+  const valueNode = field(node, 'value');
 
-  for (const arm of kids(fld(n, 'body'))) {
-    const p = fld(arm, 'pattern');
+  for (const arm of children(field(node, 'body'))) {
+    const patternNode = field(arm, 'pattern');
 
-    if (v && p)
-      for (const id of identsIn(p))
-        if (LOWERCASE_START.test(id)) fn.locals[id] ??= { ...mkLocal(v, hooks), string: undefined };
+    if (valueNode && patternNode)
+      for (const id of identifiersIn(patternNode))
+        if (LOWERCASE_START.test(id))
+          callable.locals[id] ??= { ...makeLocal(valueNode, hooks), string: undefined };
   }
 }
 
-const visOf = (n: N): Visibility => {
-  const v = kids(n).find((k) => k.type === 'visibility_modifier')?.text;
+const visibilityOf = (node: SyntaxNode): Visibility => {
+  const value = children(node).find((node) => node.type === 'visibility_modifier')?.text;
 
-  return !v ? 'private' : v === 'pub' ? 'public' : 'package';
+  return !value ? 'private' : value === 'pub' ? 'public' : 'package';
 };
 
-function attribute(n: N): Annotation {
-  const a = kids(n)[0];
-  const tree = kids(a).find((k) => k.type === 'token_tree');
+function attribute(node: SyntaxNode): Annotation {
+  const otherNode = children(node)[0];
+  const tree = children(otherNode).find((node) => node.type === 'token_tree');
 
-  const args = kids(tree)
-    .filter((k) => STRING_OR_IDENTIFIER_NODE.test(k.type))
-    .map(arg);
+  const argumentList = children(tree)
+    .filter((node) => STRING_OR_IDENTIFIER_NODE.test(node.type))
+    .map(argument);
 
-  return annotation(kids(a)[0]?.text.split('::').pop() ?? '', compact(n), args);
+  return annotation(children(otherNode)[0]?.text.split('::').pop() ?? '', compact(node), argumentList);
 }
 
-function typeParams(n: N): Record<string, string> {
-  const out: Record<string, string> = dict();
+function typeParameters(node: SyntaxNode): Record<string, string> {
+  const out: Record<string, string> = dictionary();
 
-  for (const p of kids(fld(n, 'type_parameters')))
-    if (p.type === 'type_parameter')
-      out[fld(p, 'name')?.text ?? ''] = fld(p, 'bounds')?.text.replace(TYPE_COLON, '') ?? '';
+  for (const otherNode of children(field(node, 'type_parameters')))
+    if (otherNode.type === 'type_parameter')
+      out[field(otherNode, 'name')?.text ?? ''] =
+        field(otherNode, 'bounds')?.text.replace(TYPE_COLON, '') ?? '';
 
-  for (const w of kids(kids(n).find((k) => k.type === 'where_clause'))) {
-    const l = fld(w, 'left')?.text;
+  for (const otherNode of children(children(node).find((node) => node.type === 'where_clause'))) {
+    const target = field(otherNode, 'left')?.text;
 
-    if (l) out[l] = [out[l], fld(w, 'bounds')?.text.replace(TYPE_COLON, '')].filter(Boolean).join(' + ');
+    if (target)
+      out[target] = [out[target], field(otherNode, 'bounds')?.text.replace(TYPE_COLON, '')]
+        .filter(Boolean)
+        .join(' + ');
   }
 
   return out;
 }
 
-function func(n: N, kind: Fn['kind'], annos: Annotation[]): Fn {
-  const fn = emptyFn(fld(n, 'name')!.text, kind, n);
-  const body = fld(n, 'body');
-  const ps = kids(fld(n, 'parameters'));
-  const hasSelf = ps.some((p) => p.type === 'self_parameter');
+function callable(node: SyntaxNode, kind: Callable['kind'], annotations: Annotation[]): Callable {
+  const callable = emptyCallable(field(node, 'name')!.text, kind, node);
+  const body = field(node, 'body');
+  const nodes = children(field(node, 'parameters'));
+  const hasSelf = nodes.some((node) => node.type === 'self_parameter');
 
-  fn.parameters = ps
-    .filter((p) => p.type === 'parameter')
-    .map((p): Param => ({
-      name: compact(fld(p, 'pattern')),
-      type: compact(fld(p, 'type')),
+  callable.parameters = nodes
+    .filter((node) => node.type === 'parameter')
+    .map((node): Parameter => ({
+      name: compact(field(node, 'pattern')),
+      type: compact(field(node, 'type')),
       annotations: [],
     }));
 
-  const ret = fld(n, 'return_type');
+  const returned = field(node, 'return_type');
 
-  fn.returnType = ret ? compact(ret) : undefined;
-  if (ASYNC_FUNCTION.test(n.text.slice(0, SIGNATURE_START))) fn.isAsync = true;
-  fn.annotations = annos;
-  fn.visibility = visOf(n);
-  fn.isStatic = kind === 'method' && !hasSelf;
-  fn.isAbstract = kind === 'method' && !body;
-  fn.body = body?.text ?? '';
+  callable.returnType = returned ? compact(returned) : undefined;
+  if (ASYNC_FUNCTION.test(node.text.slice(0, SIGNATURE_START))) callable.isAsync = true;
+  callable.annotations = annotations;
+  callable.visibility = visibilityOf(node);
+  callable.isStatic = kind === 'method' && !hasSelf;
+  callable.isAbstract = kind === 'method' && !body;
+  callable.body = body?.text ?? '';
   // Remplace les paramètres génériques par leurs bornes : `s: S` où S: Strategy devient `s: Strategy`.
-  const tp = typeParams(n);
+  const otherTypeParameters = typeParameters(node);
 
-  for (const p of fn.parameters) p.type = p.type.replace(TYPE_WORD, (x) => tp[x] || x);
-  collect(body, fn, hooks);
+  for (const parameter of callable.parameters)
+    parameter.type = parameter.type.replace(TYPE_WORD, (item) => otherTypeParameters[item] || item);
+  collect(body, callable, hooks);
 
-  return fn;
+  return callable;
 }
 
-function useTree(n: N, prefix: string, out: FileFacts['imports']): void {
-  const join = (p: string, s: string) => (p ? `${p}::${s}` : s);
+function useTree(node: SyntaxNode, prefix: string, out: FileFacts['imports']): void {
+  const join = (path: string, text: string) => (path ? `${path}::${text}` : text);
 
   const push = (full: string, alias?: string) => {
     const parts = full.split('::');
@@ -363,41 +405,41 @@ function useTree(n: N, prefix: string, out: FileFacts['imports']): void {
     out.push({ source: parts.join('::'), name, local: alias ?? name });
   };
 
-  switch (n.type) {
+  switch (node.type) {
     case 'use_list':
-      return kids(n).forEach((k) => useTree(k, prefix, out));
+      return children(node).forEach((node) => useTree(node, prefix, out));
     case 'scoped_use_list':
-      return kids(fld(n, 'list')).forEach((k) =>
-        useTree(k, fld(n, 'path') ? join(prefix, fld(n, 'path')!.text) : prefix, out),
+      return children(field(node, 'list')).forEach((otherNode) =>
+        useTree(otherNode, field(node, 'path') ? join(prefix, field(node, 'path')!.text) : prefix, out),
       );
     case 'use_as_clause':
-      return push(join(prefix, fld(n, 'path')!.text), fld(n, 'alias')!.text);
+      return push(join(prefix, field(node, 'path')!.text), field(node, 'alias')!.text);
     case 'use_wildcard':
-      out.push({ source: join(prefix, kids(n)[0]?.text ?? ''), name: '*', local: '*' });
+      out.push({ source: join(prefix, children(node)[0]?.text ?? ''), name: '*', local: '*' });
 
       return;
     default:
-      if (PATH_NODE.test(n.type)) push(join(prefix, n.text));
+      if (PATH_NODE.test(node.type)) push(join(prefix, node.text));
   }
 }
 
-export function extractRust(path: string, root: N): FileFacts {
+export function extractRust(path: string, root: SyntaxNode): FileFacts {
   return new RustFile(path, root).run();
 }
 
 class RustFile {
   private readonly path: string;
-  private readonly root: N;
+  private readonly root: SyntaxNode;
   private readonly file: FileFacts;
 
-  constructor(path: string, root: N) {
+  constructor(path: string, root: SyntaxNode) {
     this.path = path;
     this.root = root;
     this.file = emptyFile(this.path, 'rust', this.root);
   }
 
   run(): FileFacts {
-    this.items(kids(this.root), '');
+    this.items(children(this.root), '');
 
     this.file.top.endLine = endLine(this.root);
 
@@ -406,194 +448,208 @@ class RustFile {
     return this.file;
   }
 
-  private fields(t: TypeDecl, body: N | null): void {
+  private fields(type: TypeDeclaration, body: SyntaxNode | null): void {
     if (body?.type === 'field_declaration_list')
-      for (const d of kids(body).filter((k) => k.type === 'field_declaration'))
-        t.fields.push(mkField(fld(d, 'name')!.text, compact(fld(d, 'type')), d, { visibility: visOf(d) }));
+      for (const node of children(body).filter((node) => node.type === 'field_declaration'))
+        type.fields.push(
+          makeField(field(node, 'name')!.text, compact(field(node, 'type')), node, {
+            visibility: visibilityOf(node),
+          }),
+        );
     else if (body?.type === 'ordered_field_declaration_list')
-      kids(body)
-        .filter((k) => k.type !== 'visibility_modifier' && !ATTRIBUTE_NODE.test(k.type))
-        .forEach((k, i) => t.fields.push(mkField(String(i), compact(k), k, { visibility: 'private' })));
+      children(body)
+        .filter((node) => node.type !== 'visibility_modifier' && !ATTRIBUTE_NODE.test(node.type))
+        .forEach((node, index) =>
+          type.fields.push(makeField(String(index), compact(node), node, { visibility: 'private' })),
+        );
   }
 
-  private items(nodes: N[], inMod: string): void {
+  private items(nodes: SyntaxNode[], inModule: string): void {
     let pending: Annotation[] = [];
 
-    for (const n of nodes) {
-      if (n.type === 'attribute_item') {
-        pending.push(attribute(n));
+    for (const node of nodes) {
+      if (node.type === 'attribute_item') {
+        pending.push(attribute(node));
         continue;
       }
 
-      if (COMMENT_NODE.test(n.type)) continue;
-      const annos = pending;
+      if (COMMENT_NODE.test(node.type)) continue;
+      const annotations = pending;
 
       pending = [];
 
-      const isTest = annos.some(
-        (a) => (a.name === 'cfg' && TEST_ATTRIBUTE.test(a.text)) || a.name === 'test',
+      const isTest = annotations.some(
+        (annotation) =>
+          (annotation.name === 'cfg' && TEST_ATTRIBUTE.test(annotation.text)) || annotation.name === 'test',
       );
 
       if (isTest) continue;
 
-      const mk = (kind: TypeDecl['kind']) => {
-        const t = emptyType(fld(n, 'name')!.text, kind, 'rust', this.path, n);
+      const make = (kind: TypeDeclaration['kind']) => {
+        const type = emptyType(field(node, 'name')!.text, kind, 'rust', this.path, node);
 
-        if (inMod) t.id = `${this.path}#${inMod}::${t.name}`;
-        t.annotations = annos;
-        t.isExported = visOf(n) !== 'private';
-        t.typeParams = typeParams(n);
-        this.file.types.push(t);
+        if (inModule) type.id = `${this.path}#${inModule}::${type.name}`;
+        type.annotations = annotations;
+        type.isExported = visibilityOf(node) !== 'private';
+        type.typeParameters = typeParameters(node);
+        this.file.types.push(type);
 
-        return t;
+        return type;
       };
 
-      this.readItem(n, mk, annos, inMod);
+      this.readItem(node, make, annotations, inModule);
     }
   }
 
-  private readItem(n: N, mk: (kind: TypeDecl['kind']) => TypeDecl, annos: Annotation[], inMod: string): void {
-    switch (n.type) {
+  private readItem(
+    node: SyntaxNode,
+    make: (kind: TypeDeclaration['kind']) => TypeDeclaration,
+    annotations: Annotation[],
+    inModule: string,
+  ): void {
+    switch (node.type) {
       case 'use_declaration':
-        this.readUse(n);
+        this.readUse(node);
         break;
       case 'struct_item':
-        this.fields(mk('struct'), fld(n, 'body'));
+        this.fields(make('struct'), field(node, 'body'));
         break;
       case 'enum_item':
-        readEnum(mk, n);
+        readEnum(make, node);
 
         break;
       case 'type_item':
-        mk('alias').fields.push(mkField('=', compact(fld(n, 'type')), n));
+        make('alias').fields.push(makeField('=', compact(field(node, 'type')), node));
         break;
       case 'trait_item':
-        readTrait(mk, n);
+        readTrait(make, node);
 
         break;
       case 'impl_item':
-        this.readImpl(n);
+        this.readImpl(node);
 
         break;
       case 'function_item':
-        this.file.functions.push(func(n, 'function', annos));
+        this.file.functions.push(callable(node, 'function', annotations));
         break;
       case 'const_item':
       case 'static_item':
-        this.readConstant(n);
+        this.readConstant(node);
 
         break;
       case 'expression_statement':
       case 'macro_invocation':
-        this.readMacro(n);
+        this.readMacro(node);
 
         break;
       case 'mod_item':
-        if (fld(n, 'body'))
+        if (field(node, 'body'))
           this.items(
-            kids(fld(n, 'body')),
-            inMod ? `${inMod}::${fld(n, 'name')!.text}` : fld(n, 'name')!.text,
+            children(field(node, 'body')),
+            inModule ? `${inModule}::${field(node, 'name')!.text}` : field(node, 'name')!.text,
           );
         break;
     }
   }
 
-  private readUse(n: N): void {
-    const a = fld(n, 'argument')!;
+  private readUse(node: SyntaxNode): void {
+    const argument = field(node, 'argument')!;
 
-    useTree(a, '', this.file.imports);
-    if (visOf(n) !== 'private') useTree(a, '', this.file.reexports);
+    useTree(argument, '', this.file.imports);
+    if (visibilityOf(node) !== 'private') useTree(argument, '', this.file.reexports);
   }
 
-  private readImpl(n: N): void {
-    const trait = fld(n, 'trait');
-    const methods: Fn[] = [];
-    let mAnnos: Annotation[] = [];
+  private readImpl(node: SyntaxNode): void {
+    const trait = field(node, 'trait');
+    const methods: Callable[] = [];
+    let methodAnnotations: Annotation[] = [];
 
-    for (const m of kids(fld(n, 'body'))) {
-      if (m.type === 'attribute_item') mAnnos.push(attribute(m));
-      else if (m.type === 'function_item') {
-        const fn = func(m, 'method', mAnnos);
+    for (const otherNode of children(field(node, 'body'))) {
+      if (otherNode.type === 'attribute_item') methodAnnotations.push(attribute(otherNode));
+      else if (otherNode.type === 'function_item') {
+        const otherCallable = callable(otherNode, 'method', methodAnnotations);
 
-        if (trait) fn.visibility = 'public';
-        methods.push(fn);
-        mAnnos = [];
-      } else if (m.type === 'const_item' && fld(m, 'value')) {
-        const s = str(fld(m, 'value')!);
+        if (trait) otherCallable.visibility = 'public';
+        methods.push(otherCallable);
+        methodAnnotations = [];
+      } else if (otherNode.type === 'const_item' && field(otherNode, 'value')) {
+        const text = string(field(otherNode, 'value')!);
 
-        if (s) this.file.constants[fld(m, 'name')!.text] = s;
+        if (text) this.file.constants[field(otherNode, 'name')!.text] = text;
       }
     }
 
-    this.file.impls.push({
-      type: compact(fld(n, 'type')),
+    this.file.implementations.push({
+      type: compact(field(node, 'type')),
       trait: trait ? compact(trait) : undefined,
-      typeParams: typeParams(n),
+      typeParameters: typeParameters(node),
       methods,
     });
   }
 
-  private readMacro(n: N): void {
-    const m = n.type === 'macro_invocation' ? n : kids(n)[0];
+  private readMacro(node: SyntaxNode): void {
+    const otherNode = node.type === 'macro_invocation' ? node : children(node)[0];
 
-    if (m?.type !== 'macro_invocation') return;
-    const body = kids(m).find((k) => k.type === 'token_tree')?.text ?? '';
+    if (otherNode?.type !== 'macro_invocation') return;
+    const body = children(otherNode).find((node) => node.type === 'token_tree')?.text ?? '';
 
-    if (STATIC_MACRO.test(fld(m, 'macro')!.text.split('::').pop()!))
-      for (const x of body.matchAll(STATIC_DECLARATION))
-        this.file.statics.push(mkField(x[1], `Lazy<${x[2]}>`, m, { isStatic: true, readonly: true }));
+    if (STATIC_MACRO.test(field(otherNode, 'macro')!.text.split('::').pop()!))
+      for (const match of body.matchAll(STATIC_DECLARATION))
+        this.file.statics.push(
+          makeField(match[1], `Lazy<${match[2]}>`, otherNode, { isStatic: true, readonly: true }),
+        );
   }
 
-  private readConstant(n: N): void {
-    const v = fld(n, 'value');
-    const name = fld(n, 'name')!.text;
-    const s = v && str(v);
+  private readConstant(node: SyntaxNode): void {
+    const valueNode = field(node, 'value');
+    const name = field(node, 'name')!.text;
+    const text = valueNode && string(valueNode);
 
-    if (s) this.file.constants[name] = s;
+    if (text) this.file.constants[name] = text;
 
     this.file.statics.push(
-      mkField(name, compact(fld(n, 'type')), n, {
+      makeField(name, compact(field(node, 'type')), node, {
         isStatic: true,
-        readonly: n.type === 'const_item',
-        visibility: visOf(n),
-        initializer: v ? compact(v) : undefined,
+        readonly: node.type === 'const_item',
+        visibility: visibilityOf(node),
+        initializer: valueNode ? compact(valueNode) : undefined,
       }),
     );
   }
 }
 
-function readTrait(mk: (kind: TypeDecl['kind']) => TypeDecl, n: N): void {
-  const t = mk('trait');
+function readTrait(make: (kind: TypeDeclaration['kind']) => TypeDeclaration, node: SyntaxNode): void {
+  const type = make('trait');
 
-  t.isAbstract = true;
+  type.isAbstract = true;
 
-  t.extends = kids(fld(n, 'bounds'))
-    .filter((k) => k.type !== 'lifetime')
-    .map((k) => compact(k));
+  type.extends = children(field(node, 'bounds'))
+    .filter((node) => node.type !== 'lifetime')
+    .map((node) => compact(node));
 
-  let mAnnos: Annotation[] = [];
+  let methodAnnotations: Annotation[] = [];
 
-  for (const m of kids(fld(n, 'body'))) {
-    if (m.type === 'attribute_item') mAnnos.push(attribute(m));
-    else if (FUNCTION_NODE.test(m.type)) {
-      const fn = func(m, 'method', mAnnos);
+  for (const otherNode of children(field(node, 'body'))) {
+    if (otherNode.type === 'attribute_item') methodAnnotations.push(attribute(otherNode));
+    else if (FUNCTION_NODE.test(otherNode.type)) {
+      const otherCallable = callable(otherNode, 'method', methodAnnotations);
 
-      fn.visibility = 'public';
-      t.methods.push(fn);
-      mAnnos = [];
+      otherCallable.visibility = 'public';
+      type.methods.push(otherCallable);
+      methodAnnotations = [];
     }
   }
 }
 
-function readEnum(mk: (kind: TypeDecl['kind']) => TypeDecl, n: N): void {
-  const t = mk('enum');
+function readEnum(make: (kind: TypeDeclaration['kind']) => TypeDeclaration, node: SyntaxNode): void {
+  const type = make('enum');
 
-  for (const v of kids(fld(n, 'body')).filter((k) => k.type === 'enum_variant')) {
-    const vn = fld(v, 'name')!.text;
+  for (const otherNode of children(field(node, 'body')).filter((node) => node.type === 'enum_variant')) {
+    const variantName = field(otherNode, 'name')!.text;
 
-    t.variants.push(vn);
-    const b = fld(v, 'body');
+    type.variants.push(variantName);
+    const bodyNode = field(otherNode, 'body');
 
-    if (b) t.fields.push(mkField(vn, compact(b), v));
+    if (bodyNode) type.fields.push(makeField(variantName, compact(bodyNode), otherNode));
   }
 }

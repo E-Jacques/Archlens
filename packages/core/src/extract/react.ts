@@ -1,18 +1,26 @@
 // Ce que React et Zustand écrivent en fonctions : un composant, un magasin. On les lit comme des classes,
 // pour que tout le reste (écrans, séquences, diagrammes) les traite comme ceux d'Angular.
-import type { Arg, Call, Fn, Markup, MarkupAct, Str, TypeDecl } from '../model.ts';
+import type {
+  Argument,
+  Call,
+  Callable,
+  Markup,
+  MarkupAction,
+  PartialText,
+  TypeDeclaration,
+} from '../model.ts';
 import {
   annotation,
   compact,
-  emptyFn,
+  emptyCallable,
   emptyType,
-  fld,
-  identsIn,
-  kids,
+  field,
+  identifiersIn,
+  children,
   line,
-  mkCall,
-  mkField,
-  type N,
+  makeCall,
+  makeField,
+  type SyntaxNode,
 } from './common.ts';
 import type { Tools } from './angular.ts';
 
@@ -21,7 +29,7 @@ const MAX_NESTED_CALLS = 6;
 /** Longueurs gardées du code et des libellés. */
 const MAX_EXPRESSION = 2000;
 const MAX_BODY = 4000;
-const MAX_INIT = 6000;
+const MAX_INITIALIZER_TEXT = 6000;
 const MAX_TEXT = 46;
 const MAX_LABEL = 70;
 
@@ -86,43 +94,47 @@ const ROUTE_FACTORY = /^createRoute$/;
 const ROUTE_SUFFIX = /Route$/;
 const ROUTE_CONTAINER = /^(Routes|Switch)$/;
 
-const isFn = (n: N | null | undefined): boolean => !!n && FUNCTION_NODE.test(n.type);
+const isFunction = (node: SyntaxNode | null | undefined): boolean => !!node && FUNCTION_NODE.test(node.type);
 
-const bare = (n: N | null | undefined): N | null => {
-  let x = n ?? null;
+const bare = (node: SyntaxNode | null | undefined): SyntaxNode | null => {
+  let bareNode = node ?? null;
 
-  while (x && WRAPPING_EXPRESSION.test(x.type)) x = kids(x)[0] ?? null;
+  while (bareNode && WRAPPING_EXPRESSION.test(bareNode.type)) bareNode = children(bareNode)[0] ?? null;
 
-  return x;
+  return bareNode;
 };
 
-const callee = (n: N | null) =>
-  n?.type === 'call_expression' ? (fld(n, 'function')?.text.replace(TYPE_ARGUMENTS, '') ?? '') : '';
+const callee = (node: SyntaxNode | null) =>
+  node?.type === 'call_expression' ? (field(node, 'function')?.text.replace(TYPE_ARGUMENTS, '') ?? '') : '';
 
-const argsOf = (n: N | null | undefined) => kids(n && fld(n, 'arguments'));
+const argumentListOf = (node: SyntaxNode | null | undefined) => children(node && field(node, 'arguments'));
 const HOOK = /^(?:[\w$]+\.)*(use[A-Z][\w$]*)$/;
-const isJsx = (n: N) => JSX_ELEMENT.test(n.type);
-const up = (s: string) => s[0].toUpperCase() + s.slice(1);
+const isJsx = (node: SyntaxNode) => JSX_ELEMENT.test(node.type);
+const up = (text: string) => text[0].toUpperCase() + text.slice(1);
 
 /** La fonction d'un composant, sortie de `memo(…)` et `forwardRef(…)`. */
-function core(v: N | null): N | null {
-  let x = bare(v);
+function core(node: SyntaxNode | null): SyntaxNode | null {
+  let bareNode = bare(node);
 
-  for (let i = 0; i < MAX_WRAPPERS && x?.type === 'call_expression' && COMPONENT_WRAPPER.test(callee(x)); i++)
-    x = bare(argsOf(x)[0]);
+  for (
+    let index = 0;
+    index < MAX_WRAPPERS && bareNode?.type === 'call_expression' && COMPONENT_WRAPPER.test(callee(bareNode));
+    index++
+  )
+    bareNode = bare(argumentListOf(bareNode)[0]);
 
-  return isFn(x) ? x : null;
+  return isFunction(bareNode) ? bareNode : null;
 }
 
-const draws = (f: N): boolean => {
-  const st = [fld(f, 'body')];
+const draws = (node: SyntaxNode): boolean => {
+  const nodes = [field(node, 'body')];
 
-  while (st.length) {
-    const n = st.pop();
+  while (nodes.length) {
+    const node = nodes.pop();
 
-    if (!n) continue;
-    if (isJsx(n)) return true;
-    st.push(...kids(n));
+    if (!node) continue;
+    if (isJsx(node)) return true;
+    nodes.push(...children(node));
   }
 
   return false;
@@ -138,51 +150,51 @@ type Scope = Map<string, Name | string>;
 /** Le même texte, où chaque nom du composant devient un membre : `setOpen(true)` → `this.open.set(true)`. */
 function rewrite(text: string, names: Scope): string {
   return text
-    .replace(STRING_OR_NAME, (all, str: string | undefined, id: string, at: number) => {
-      if (str || !names.has(id)) return all;
+    .replace(STRING_OR_NAME, (all, string: string | undefined, id: string, at: number) => {
+      if (string || !names.has(id)) return all;
       const rest = text.slice(at + all.length);
 
       // La clé d'un objet n'est pas une lecture.
       if (OBJECT_KEY_COLON.test(rest) && OBJECT_POSITION.test(text.slice(0, at))) return all;
-      const n = names.get(id)!;
+      const named = names.get(id)!;
 
-      if (typeof n === 'string') return n || all;
+      if (typeof named === 'string') return named || all;
 
-      return CALL_FOLLOWS.test(rest) ? n.call : n.read;
+      return CALL_FOLLOWS.test(rest) ? named.call : named.read;
     })
     .replace(OPTIONAL_EMIT, '$1(');
 }
 
 /** Réécrit les appels d'une fonction, sur place : leur position et leurs adresses restent. */
-function adopt(fn: Fn, names: Scope): Fn {
+function adopt(callable: Callable, names: Scope): Callable {
   const mine = new Map(
     [...names].filter(
-      ([k]) =>
-        !fn.parameters.some((p) =>
-          new RegExp(`(?<![\\w$.])${k.replace(DOLLARS, '\\$')}(?![\\w$])`).test(p.name),
-        ) && !(fn.kind === 'method' && fn.locals[k]),
+      ([key]) =>
+        !callable.parameters.some((parameter) =>
+          new RegExp(`(?<![\\w$.])${key.replace(DOLLARS, '\\$')}(?![\\w$])`).test(parameter.name),
+        ) && !(callable.kind === 'method' && callable.locals[key]),
     ),
   );
 
-  for (const c of fn.calls) {
-    if (c.receiver === undefined) {
-      const n = mine.get(c.name);
+  for (const call of callable.calls) {
+    if (call.receiver === undefined) {
+      const named = mine.get(call.name);
 
-      if (n && typeof n !== 'string') {
-        const i = n.call.lastIndexOf('.');
+      if (named && typeof named !== 'string') {
+        const index = named.call.lastIndexOf('.');
 
-        c.receiver = n.call.slice(0, i);
-        c.name = n.call.slice(i + 1);
+        call.receiver = named.call.slice(0, index);
+        call.name = named.call.slice(index + 1);
       }
-    } else c.receiver = rewrite(c.receiver, mine);
-    for (const a of c.argumentList) a.text = rewrite(a.text, mine);
+    } else call.receiver = rewrite(call.receiver, mine);
+    for (const argument of call.argumentList) argument.text = rewrite(argument.text, mine);
   }
 
-  for (const l of fn.loops) l.over = rewrite(l.over, mine);
-  for (const l of Object.values(fn.locals)) l.text = rewrite(l.text, mine);
-  fn.body = rewrite(fn.body, mine);
+  for (const loop of callable.loops) loop.over = rewrite(loop.over, mine);
+  for (const local of Object.values(callable.locals)) local.text = rewrite(local.text, mine);
+  callable.body = rewrite(callable.body, mine);
 
-  return fn;
+  return callable;
 }
 
 /** Hooks dont le résultat est l'adresse courante. */
@@ -193,30 +205,32 @@ const EFFECT = /^use(Effect|LayoutEffect|InsertionEffect|Mount)$/;
 /** Un composant, lu comme une classe : ses hooks sont des champs, ses fonctions des méthodes. */
 export function component(
   name: string,
-  v: N | null,
+  node: SyntaxNode | null,
   file: string,
-  at: N,
+  at: SyntaxNode,
   tools: Tools,
-): TypeDecl | undefined {
-  return new ComponentReader(tools).run(name, v, file, at);
+): TypeDeclaration | undefined {
+  return new ComponentReader(tools).run(name, node, file, at);
 }
 
 /** `useCart((s) => s.items)` : une seule donnée du magasin, ici `.items`. */
-function selectedPath(val: N, hook: string): string {
-  const pick = bare(argsOf(val)[0]);
+function selectedPath(value: SyntaxNode, hook: string): string {
+  const pick = bare(argumentListOf(value)[0]);
 
   const from =
-    isFn(pick) && hook !== 'useMemo'
-      ? kids(fld(pick!, 'parameters') ?? fld(pick!, 'parameter'))[0]
+    isFunction(pick) && hook !== 'useMemo'
+      ? children(field(pick!, 'parameters') ?? field(pick!, 'parameter'))[0]
       : undefined;
 
-  const sel = from ? bare(fld(pick!, 'body')) : null;
-  const root = from && (fld(from, 'pattern') ?? from).text;
+  const selector = from ? bare(field(pick!, 'body')) : null;
+  const root = from && (field(from, 'pattern') ?? from).text;
 
   return (
-    (sel?.type === 'member_expression' &&
+    (selector?.type === 'member_expression' &&
       root &&
-      new RegExp(`^${root}((?:\\??\\.[\\w$]+)+)$`).exec(compact(sel))?.[1].replace(QUESTION_MARKS, '')) ||
+      new RegExp(`^${root}((?:\\??\\.[\\w$]+)+)$`)
+        .exec(compact(selector))?.[1]
+        .replace(QUESTION_MARKS, '')) ||
     ''
   );
 }
@@ -224,54 +238,55 @@ function selectedPath(val: N, hook: string): string {
 class ComponentReader {
   private readonly tools: Tools;
   // ---- Ses méthodes, et ce qui reste : le corps, lu comme sa création
-  private all!: Fn;
-  private declaration!: N;
-  private type!: TypeDecl;
+  private all!: Callable;
+  private declaration!: SyntaxNode;
+  private type!: TypeDeclaration;
   private readonly names: Scope = new Map();
-  private body!: N | null;
+  private body!: SyntaxNode | null;
   private whole = '';
   // ---- Ce qu'il déclare
-  private readonly inner: { name: string; at: N; declaration: N; hidden?: boolean }[] = [];
-  private readonly effects: N[] = [];
-  private stmts!: N[];
+  private readonly inner: { name: string; at: SyntaxNode; declaration: SyntaxNode; hidden?: boolean }[] = [];
+  private readonly effects: SyntaxNode[] = [];
+  private statements!: SyntaxNode[];
 
   constructor(tools: Tools) {
     this.tools = tools;
   }
 
-  run(name: string, v: N | null, file: string, at: N): TypeDecl | undefined {
+  run(name: string, node: SyntaxNode | null, file: string, at: SyntaxNode): TypeDeclaration | undefined {
     if (!UPPERCASE_START.test(name) && name !== 'default') return undefined;
 
-    const f = core(v);
+    const otherNode = core(node);
 
-    if (!f || !draws(f)) return undefined;
-    this.declaration = f;
+    if (!otherNode || !draws(otherNode)) return undefined;
+    this.declaration = otherNode;
 
     this.type = emptyType(name, 'class', 'typescript', file, at);
 
     this.type.annotations = [annotation('Component', '')];
 
-    this.body = fld(this.declaration, 'body');
+    this.body = field(this.declaration, 'body');
 
     // ---- Ce que donne le parent
-    const first = kids(fld(this.declaration, 'parameters') ?? fld(this.declaration, 'parameter'))[0];
+    const first = children(field(this.declaration, 'parameters') ?? field(this.declaration, 'parameter'))[0];
 
-    const pat = first && (fld(first, 'pattern') ?? first);
+    const pattern = first && (field(first, 'pattern') ?? first);
 
-    if (pat?.type === 'object_pattern')
-      for (const p of this.patterns(pat)) this.addProperty(p.key, p.local, p.node);
-    else if (pat?.type === 'identifier') {
-      this.whole = pat.text;
-      for (const m of new Set(
+    if (pattern?.type === 'object_pattern')
+      for (const otherPattern of this.patterns(pattern))
+        this.addProperty(otherPattern.key, otherPattern.local, otherPattern.node);
+    else if (pattern?.type === 'identifier') {
+      this.whole = pattern.text;
+      for (const member of new Set(
         [...(this.body?.text ?? '').matchAll(new RegExp(`(?<![\\w$.])${this.whole}\\.([\\w$]+)`, 'g'))].map(
-          (x) => x[1],
+          (match) => match[1],
         ),
       ))
-        this.add(m, '', first, undefined, 'Input');
+        this.add(member, '', first, undefined, 'Input');
       this.names.set(this.whole, { read: 'this', call: 'this' });
     }
 
-    this.stmts = this.body?.type === 'statement_block' ? kids(this.body) : [];
+    this.statements = this.body?.type === 'statement_block' ? children(this.body) : [];
 
     this.readStatements();
     this.readBody();
@@ -284,46 +299,49 @@ class ComponentReader {
   }
 
   private readStatements(): void {
-    for (const s of this.stmts) {
-      if (s.type === 'function_declaration') {
-        const n = fld(s, 'name')!.text;
+    for (const node of this.statements) {
+      if (node.type === 'function_declaration') {
+        const name = field(node, 'name')!.text;
 
-        this.names.set(n, this.member(n));
-        this.inner.push({ name: n, at: s, declaration: s });
+        this.names.set(name, this.member(name));
+        this.inner.push({ name: name, at: node, declaration: node });
         continue;
       }
 
-      if (s.type === 'expression_statement') {
-        const c = bare(kids(s)[0]);
+      if (node.type === 'expression_statement') {
+        const otherNode = bare(children(node)[0]);
 
-        if (EFFECT.test(HOOK.exec(callee(c))?.[1] ?? '') && isFn(bare(argsOf(c)[0])))
-          this.effects.push(bare(argsOf(c)[0])!);
+        if (
+          EFFECT.test(HOOK.exec(callee(otherNode))?.[1] ?? '') &&
+          isFunction(bare(argumentListOf(otherNode)[0]))
+        )
+          this.effects.push(bare(argumentListOf(otherNode)[0])!);
         continue;
       }
 
-      for (const d of kids(s).filter((k) => k.type === 'variable_declarator')) {
-        this.readDeclaration(d);
+      for (const otherNode of children(node).filter((node) => node.type === 'variable_declarator')) {
+        this.readDeclaration(otherNode);
       }
     }
   }
 
   /** Ce que rend un crochet : `const x = useX()`, `const [x, setX] = …`, `const { x } = …`. */
-  private readHook(d: N, to: N, val: N, hook: string): void {
+  private readHook(node: SyntaxNode, to: SyntaxNode, value: SyntaxNode, hook: string): void {
     const type = ADDRESS.test(hook) ? 'ActivatedRoute' : hook;
-    const path = selectedPath(val, hook);
+    const path = selectedPath(value, hook);
 
     if (path && to.type === 'identifier') {
-      this.add(hook, type, d, val);
+      this.add(hook, type, node, value);
       this.names.set(to.text, { read: `this.${hook}${path}`, call: `this.${hook}${path}` });
 
       return;
     }
 
     if (to.type === 'array_pattern') {
-      const [x, set] = kids(to);
-      const id = x?.type === 'identifier' ? x.text : hook;
+      const [otherNode, set] = children(to);
+      const id = otherNode?.type === 'identifier' ? otherNode.text : hook;
 
-      this.add(id, type, d, val);
+      this.add(id, type, node, value);
       this.names.set(id, this.member(id));
       if (set?.type === 'identifier')
         this.names.set(set.text, { read: `this.${id}.set`, call: `this.${id}.set` });
@@ -332,72 +350,74 @@ class ComponentReader {
     }
 
     if (to.type === 'object_pattern') {
-      const ps = this.patterns(to);
-      const data = ps.find((p) => p.key === 'data');
+      const points = this.patterns(to);
+      const data = points.find((point) => point.key === 'data');
       const id = this.fresh(data && data.local !== 'data' ? data.local : hook);
 
-      this.add(id, type, d, val);
-      for (const p of ps)
-        this.names.set(p.local, { read: `this.${id}.${p.key}`, call: `this.${id}.${p.key}` });
+      this.add(id, type, node, value);
+      for (const point of points)
+        this.names.set(point.local, { read: `this.${id}.${point.key}`, call: `this.${id}.${point.key}` });
 
       return;
     }
 
-    this.add(to.text, type, d, val);
+    this.add(to.text, type, node, value);
     this.names.set(to.text, this.member(to.text));
   }
 
-  private fresh(n: string): string {
-    let k = n;
+  private fresh(name: string): string {
+    let key = name;
 
-    for (let i = 2; this.type.fields.some((x) => x.name === k); i++) k = `${n}${i}`;
+    for (let index = 2; this.type.fields.some((field) => field.name === key); index++)
+      key = `${name}${index}`;
 
-    return k;
+    return key;
   }
 
-  private readDeclaration(d: N): void {
-    const to = fld(d, 'name')!;
-    const val = bare(fld(d, 'value'));
+  private readDeclaration(node: SyntaxNode): void {
+    const to = field(node, 'name')!;
+    const value = bare(field(node, 'value'));
 
-    if (!val) return;
-    const hook = HOOK.exec(callee(val))?.[1];
-    const a = argsOf(val);
+    if (!value) return;
+    const hook = HOOK.exec(callee(value))?.[1];
+    const nodes = argumentListOf(value);
 
-    if (isFn(val) || (hook && CALLBACK_HOOK.test(hook) && isFn(bare(a[0])))) {
+    if (isFunction(value) || (hook && CALLBACK_HOOK.test(hook) && isFunction(bare(nodes[0])))) {
       this.names.set(to.text, this.member(to.text));
-      this.inner.push({ name: to.text, at: d, declaration: isFn(val) ? val : bare(a[0])! });
+      this.inner.push({ name: to.text, at: node, declaration: isFunction(value) ? value : bare(nodes[0])! });
 
       return;
     }
 
     if (hook) {
-      this.readHook(d, to, val, hook);
+      this.readHook(node, to, value, hook);
 
       return;
     }
 
     if (to.type === 'identifier') {
-      this.add(to.text, '', d, val);
+      this.add(to.text, '', node, value);
       this.names.set(to.text, this.member(to.text));
     } else if (to.type === 'object_pattern')
-      for (const p of this.patterns(to)) {
-        if (val.text === this.whole && this.whole) this.addProperty(p.key.split('.')[0], p.local, p.node);
+      for (const pattern of this.patterns(to)) {
+        if (value.text === this.whole && this.whole)
+          this.addProperty(pattern.key.split('.')[0], pattern.local, pattern.node);
         else {
-          this.add(p.local, '', d, `(${compact(val, MAX_EXPRESSION)}).${p.key}`);
-          this.names.set(p.local, this.member(p.local));
+          this.add(pattern.local, '', node, `(${compact(value, MAX_EXPRESSION)}).${pattern.key}`);
+          this.names.set(pattern.local, this.member(pattern.local));
         }
       }
     else if (to.type === 'array_pattern')
-      for (const k of kids(to))
-        if (k.type === 'identifier') {
-          this.add(k.text, '', d, val);
-          this.names.set(k.text, this.member(k.text));
+      for (const otherNode of children(to))
+        if (otherNode.type === 'identifier') {
+          this.add(otherNode.text, '', node, value);
+          this.names.set(otherNode.text, this.member(otherNode.text));
         }
   }
 
   private readBody(): void {
     this.all = this.tools.fill(
-      emptyFn('<init>', 'constructor', this.body ?? this.declaration),
+      emptyCallable('<init>', 'constructor', this.body ?? this.declaration),
       this.declaration,
     );
 
@@ -405,276 +425,298 @@ class ComponentReader {
 
     this.all.visibility = 'private';
 
-    const ranges = this.inner.map((m) => m.declaration);
+    const ranges = this.inner.map((inner) => inner.declaration);
 
-    for (const m of this.inner)
+    for (const inner of this.inner)
       this.type.methods.push(
-        adopt(this.tools.fill(emptyFn(m.name, 'method', m.at), m.declaration), this.names),
+        adopt(this.tools.fill(emptyCallable(inner.name, 'method', inner.at), inner.declaration), this.names),
       );
 
-    for (const e of this.effects) {
-      const m = adopt(this.tools.fill(emptyFn('useEffect', 'method', e), e), this.names);
+    for (const node of this.effects) {
+      const callable = adopt(this.tools.fill(emptyCallable('useEffect', 'method', node), node), this.names);
 
-      m.visibility = 'private';
-      this.type.methods.push(m);
-      ranges.push(e);
+      callable.visibility = 'private';
+      this.type.methods.push(callable);
+      ranges.push(node);
     }
 
-    this.all.calls = this.all.calls.filter((c) => !ranges.some((r) => this.inside(c, r)));
+    this.all.calls = this.all.calls.filter((call) => !ranges.some((node) => this.inside(call, node)));
 
     adopt(this.all, this.names);
 
     this.all.body = '';
 
-    for (const x of this.type.fields) if (x.initializer) x.initializer = rewrite(x.initializer, this.names);
+    for (const field of this.type.fields)
+      if (field.initializer) field.initializer = rewrite(field.initializer, this.names);
   }
 
   private readMutations(): void {
     // `const del = useDeleteLoan({ onSuccess })` puis `del.mutate(id)` : l'envoi, et ce qui le suit, forment une méthode.
-    for (const x of this.type.fields) {
-      if (!HOOK.test(x.type) || x.type === 'useMemo') continue;
-      const sends = (c: Call) => c.receiver === `this.${x.name}` && MUTATE_CALL.test(c.name);
-      const span = x.span!;
-      const mine = this.all.calls.filter((c) => c.start >= span[0] && c.end <= span[1]);
+    for (const field of this.type.fields) {
+      if (!HOOK.test(field.type) || field.type === 'useMemo') continue;
+      const sends = (call: Call) => call.receiver === `this.${field.name}` && MUTATE_CALL.test(call.name);
+      const span = field.span!;
+      const mine = this.all.calls.filter((call) => call.start >= span[0] && call.end <= span[1]);
 
       const used =
-        MUTATION_TYPE.test(x.type) ||
-        [...this.type.methods.flatMap((m) => m.calls), ...this.all.calls].some(sends) ||
+        MUTATION_TYPE.test(field.type) ||
+        [...this.type.methods.flatMap((callable) => callable.calls), ...this.all.calls].some(sends) ||
         new RegExp(
-          `(?<![\\w$.])${[...this.names].find(([, n]) => typeof n !== 'string' && n.read === `this.${x.name}`)?.[0] ?? '\\0'}\\.mutate`,
+          `(?<![\\w$.])${[...this.names].find(([, named]) => typeof named !== 'string' && named.read === `this.${field.name}`)?.[0] ?? '\\0'}\\.mutate`,
         ).test(this.body?.text ?? '');
 
       if (!used) continue;
-      x.annotations.push(annotation('envoi', ''));
+      field.annotations.push(annotation('envoi', ''));
 
-      const m: Fn = {
-        ...emptyFn(`${x.name}.mutate`, 'method', this.declaration),
+      const callable: Callable = {
+        ...emptyCallable(`${field.name}.mutate`, 'method', this.declaration),
         visibility: 'private',
-        line: x.line,
-        endLine: x.endLine ?? x.line,
+        line: field.line,
+        endLine: field.endLine ?? field.line,
         span,
         calls: mine,
-        body: x.initializer ?? '',
+        body: field.initializer ?? '',
         parameters: [],
       };
 
       // Ce qu'elle fait en réussissant n'est pas ce qu'elle montre.
-      x.initializer = `${x.type}()`;
-      this.type.methods.push(m);
-      this.all.calls = this.all.calls.filter((c) => !mine.includes(c));
+      field.initializer = `${field.type}()`;
+      this.type.methods.push(callable);
+      this.all.calls = this.all.calls.filter((call) => !mine.includes(call));
     }
   }
 
-  private add(n: string, type: string, node: N, init?: N | string | null, note?: string): void {
-    if (!this.type.fields.some((x) => x.name === n))
+  private add(
+    name: string,
+    type: string,
+    node: SyntaxNode,
+    initial?: SyntaxNode | string | null,
+    note?: string,
+  ): void {
+    if (!this.type.fields.some((field) => field.name === name))
       this.type.fields.push(
-        mkField(n, type, node, {
+        makeField(name, type, node, {
           visibility: note === 'Input' ? 'public' : 'private',
-          ...(init ? { initializer: typeof init === 'string' ? init : compact(init, MAX_INIT) } : {}),
+          ...(initial
+            ? { initializer: typeof initial === 'string' ? initial : compact(initial, MAX_INITIALIZER_TEXT) }
+            : {}),
           ...(note ? { annotations: [annotation(note, '')] } : {}),
         }),
       );
   }
 
-  private member(n: string): Name {
-    return { read: `this.${n}`, call: `this.${n}` };
+  private member(name: string): Name {
+    return { read: `this.${name}`, call: `this.${name}` };
   }
 
-  private patterns(p: N | null): { key: string; local: string; node: N }[] {
-    return kids(p).flatMap((k) => {
-      if (k.type === 'shorthand_property_identifier_pattern')
-        return [{ key: k.text, local: k.text, node: k }];
+  private patterns(node: SyntaxNode | null): { key: string; local: string; node: SyntaxNode }[] {
+    return children(node).flatMap((node) => {
+      if (node.type === 'shorthand_property_identifier_pattern')
+        return [{ key: node.text, local: node.text, node: node }];
 
-      if (k.type === 'object_assignment_pattern') {
-        const l = fld(k, 'left')!.text;
+      if (node.type === 'object_assignment_pattern') {
+        const target = field(node, 'left')!.text;
 
-        return [{ key: l, local: l, node: k }];
+        return [{ key: target, local: target, node: node }];
       }
 
-      if (k.type === 'pair_pattern') {
-        const key = fld(k, 'key')!.text;
-        const val = fld(k, 'value')!;
+      if (node.type === 'pair_pattern') {
+        const key = field(node, 'key')!.text;
+        const value = field(node, 'value')!;
 
-        if (val.type === 'object_pattern')
-          return this.patterns(val).map((x) => ({ ...x, key: `${key}.${x.key}` }));
+        if (value.type === 'object_pattern')
+          return this.patterns(value).map((pattern) => ({ ...pattern, key: `${key}.${pattern.key}` }));
 
-        return [{ key, local: (fld(val, 'left') ?? val).text, node: k }];
+        return [{ key, local: (field(value, 'left') ?? value).text, node: node }];
       }
 
       return [];
     });
   }
 
-  private addProperty(key: string, local: string, node: N): void {
+  private addProperty(key: string, local: string, node: SyntaxNode): void {
     this.add(key, '', node, undefined, 'Input');
     this.names.set(local, { read: `this.${key}`, call: `this.${key}.emit` });
   }
 
-  private inside(c: { start: number; end: number }, n: N): boolean {
-    return c.start >= n.startIndex && c.end <= n.endIndex;
+  private inside(child: { start: number; end: number }, node: SyntaxNode): boolean {
+    return child.start >= node.startIndex && child.end <= node.endIndex;
   }
 }
 
 /** Ce que le JSX d'un composant affiche, et ce qu'on peut y faire. */
-function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
-  return new MarkupReader(f, names, all, tools).run();
+function markup(node: SyntaxNode, names: Scope, all: Callable, tools: Tools): Markup {
+  return new MarkupReader(node, names, all, tools).run();
 }
 
 interface ReadAttributeInput {
-  attribute: { name: string; node: N };
-  to: { name: string; node: N } | undefined;
+  attribute: { name: string; node: SyntaxNode };
+  to: { name: string; node: SyntaxNode } | undefined;
   scope: Scope;
-  node: N;
+  node: SyntaxNode;
   label: string;
   child: string | undefined;
   given: { [k: string]: string };
-  code: (e: N, s?: Scope) => string;
+  code: (node: SyntaxNode, scope?: Scope) => string;
 }
 
 class MarkupReader {
   private readonly names: Scope;
-  private readonly declaration: N;
-  private readonly all: Fn;
+  private readonly declaration: SyntaxNode;
+  private readonly all: Callable;
   private readonly tools: Tools;
   private readonly out: Markup = { actions: [], shows: [], children: [] };
   private readonly seen = new Map<number, boolean>();
 
-  constructor(f: N, names: Scope, all: Fn, tools: Tools) {
+  constructor(node: SyntaxNode, names: Scope, all: Callable, tools: Tools) {
     this.names = names;
-    this.declaration = f;
+    this.declaration = node;
     this.all = all;
     this.tools = tools;
   }
 
   run(): Markup {
-    this.walk(fld(this.declaration, 'body')!, this.names);
+    this.walk(field(this.declaration, 'body')!, this.names);
 
     return this.out;
   }
 
-  private readonly holdsJsx = (n: N): boolean => {
-    const o = this.seen.get(n.id);
+  private readonly holdsJsx = (node: SyntaxNode): boolean => {
+    const flag = this.seen.get(node.id);
 
-    if (o !== undefined) return o;
-    const r = isJsx(n) || kids(n).some(this.holdsJsx);
+    if (flag !== undefined) return flag;
+    const otherFlag = isJsx(node) || children(node).some(this.holdsJsx);
 
-    this.seen.set(n.id, r);
+    this.seen.set(node.id, otherFlag);
 
-    return r;
+    return otherFlag;
   };
 
-  private words(s: string): string {
-    return up(s.replace(CAMEL_CASE_BOUNDARY, '$1 $2').replace(DASHES, ' ').toLowerCase());
+  private words(text: string): string {
+    return up(text.replace(CAMEL_CASE_BOUNDARY, '$1 $2').replace(DASHES, ' ').toLowerCase());
   }
 
-  private tagOf(n: N): { name: string; attrs: N[] } {
-    const o = n.type === 'jsx_element' ? kids(n).find((k) => k.type === 'jsx_opening_element')! : n;
+  private tagOf(node: SyntaxNode): { name: string; attributes: SyntaxNode[] } {
+    const foundNode =
+      node.type === 'jsx_element'
+        ? children(node).find((node) => node.type === 'jsx_opening_element')!
+        : node;
 
-    return { name: fld(o, 'name')?.text ?? '', attrs: kids(o).filter((k) => k.type === 'jsx_attribute') };
+    return {
+      name: field(foundNode, 'name')?.text ?? '',
+      attributes: children(foundNode).filter((node) => node.type === 'jsx_attribute'),
+    };
   }
 
-  private attrsOf(n: N): { name: string; node: N }[] {
-    return this.tagOf(n).attrs.map((a) => {
-      const [k, v] = kids(a);
+  private attrsOf(node: SyntaxNode): { name: string; node: SyntaxNode }[] {
+    return this.tagOf(node).attributes.map((node) => {
+      const [otherNode, innerNode] = children(node);
 
-      return { name: k.text, node: v?.type === 'jsx_expression' ? (kids(v)[0] ?? null) : (v ?? null) };
+      return {
+        name: otherNode.text,
+        node: innerNode?.type === 'jsx_expression' ? (children(innerNode)[0] ?? null) : (innerNode ?? null),
+      };
     });
   }
 
-  private literal(n: N | null): string {
-    const x = bare(n);
+  private literal(node: SyntaxNode | null): string {
+    const bareNode = bare(node);
 
-    if (!x) return '';
-    if (x.type === 'string') return x.text.slice(1, -1);
-    if (x.type === 'template_string') return x.text.slice(1, -1).replace(TEMPLATE_HOLE, '…');
-    if (x.type === 'ternary_expression')
-      return [this.literal(fld(x, 'consequence')), this.literal(fld(x, 'alternative'))]
+    if (!bareNode) return '';
+    if (bareNode.type === 'string') return bareNode.text.slice(1, -1);
+    if (bareNode.type === 'template_string') return bareNode.text.slice(1, -1).replace(TEMPLATE_HOLE, '…');
+    if (bareNode.type === 'ternary_expression')
+      return [this.literal(field(bareNode, 'consequence')), this.literal(field(bareNode, 'alternative'))]
         .filter(Boolean)
         .join(' / ');
-    if (x.type === 'binary_expression' && LOGICAL_OPERATOR.test(fld(x, 'operator')?.text ?? ''))
-      return this.literal(fld(x, 'right'));
+    if (
+      bareNode.type === 'binary_expression' &&
+      LOGICAL_OPERATOR.test(field(bareNode, 'operator')?.text ?? '')
+    )
+      return this.literal(field(bareNode, 'right'));
     // `t('orders.save')` : la clé de traduction, à défaut du texte.
-    if (x.type === 'call_expression' && TRANSLATION_CALL.test(callee(x)))
-      return this.literal(argsOf(x)[0]).split(KEY_SEPARATOR).at(-1)!.replace(DASHES, ' ');
+    if (bareNode.type === 'call_expression' && TRANSLATION_CALL.test(callee(bareNode)))
+      return this.literal(argumentListOf(bareNode)[0]).split(KEY_SEPARATOR).at(-1)!.replace(DASHES, ' ');
 
-    return isJsx(x) ? this.said(x) : '';
+    return isJsx(bareNode) ? this.said(bareNode) : '';
   }
 
-  private inText(n: N): string {
-    return kids(n)
-      .map((k): string =>
-        k.type === 'jsx_text'
-          ? k.text
-          : k.type === 'jsx_expression'
-            ? kids(k)[0]
-              ? this.literal(kids(k)[0]) || (READABLE_VALUE_NODE.test(kids(k)[0].type) ? '…' : '')
+  private inText(node: SyntaxNode): string {
+    return children(node)
+      .map((node): string =>
+        node.type === 'jsx_text'
+          ? node.text
+          : node.type === 'jsx_expression'
+            ? children(node)[0]
+              ? this.literal(children(node)[0]) ||
+                (READABLE_VALUE_NODE.test(children(node)[0].type) ? '…' : '')
               : ''
-            : isJsx(k)
-              ? ICON_NAME.test(this.tagOf(k).name)
+            : isJsx(node)
+              ? ICON_NAME.test(this.tagOf(node).name)
                 ? ''
-                : this.inText(k)
+                : this.inText(node)
               : '',
       )
-      .filter((s) => s.trim())
+      .filter((text) => text.trim())
       .join(' ')
       .replace(BLANKS, ' ')
       .replace(REPEATED_ELLIPSIS, '…')
       .trim();
   }
 
-  private short(s: string): string {
-    return s.length > MAX_TEXT ? `${s.slice(0, MAX_TEXT - 1).trimEnd()}…` : s;
+  private short(text: string): string {
+    return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1).trimEnd()}…` : text;
   }
 
-  private attributeOf(n: N, ...ks: string[]): string {
-    const as = this.attrsOf(n);
+  private attributeOf(node: SyntaxNode, ...keys: string[]): string {
+    const as = this.attrsOf(node);
 
-    for (const k of ks) {
-      const s = this.literal(as.find((a) => a.name === k)?.node ?? null);
+    for (const key of keys) {
+      const text = this.literal(as.find((attribute) => attribute.name === key)?.node ?? null);
 
-      if (s) return s;
+      if (text) return text;
     }
 
     return '';
   }
 
-  private said(n: N): string {
-    const own = this.inText(n);
+  private said(node: SyntaxNode): string {
+    const own = this.inText(node);
 
     return this.short(
-      this.attributeOf(n, 'aria-label') ||
+      this.attributeOf(node, 'aria-label') ||
         (LETTER_OR_DIGIT.test(own) && own.length < MAX_LABEL ? own : '') ||
-        this.attributeOf(n, 'label', 'title', 'placeholder', 'alt', 'text', 'name'),
+        this.attributeOf(node, 'label', 'title', 'placeholder', 'alt', 'text', 'name'),
     );
   }
 
   /** `<button>{confirmText ?? 'Continuer'}</button>` : le texte vient du parent. */
-  private valueOf(n: N): string | undefined {
-    for (const k of kids(n))
-      if (k.type === 'jsx_expression') {
-        const m = BRACED_REFERENCE.exec(compact(k))?.[1];
-        const r = m && THIS_MEMBER.exec(rewrite(m, this.names))?.[1];
+  private valueOf(node: SyntaxNode): string | undefined {
+    for (const otherNode of children(node))
+      if (otherNode.type === 'jsx_expression') {
+        const member = BRACED_REFERENCE.exec(compact(otherNode))?.[1];
+        const otherMember = member && THIS_MEMBER.exec(rewrite(member, this.names))?.[1];
 
-        if (r) return r;
+        if (otherMember) return otherMember;
       }
 
     return undefined;
   }
 
-  private submit(n: N): string {
-    const st = [n];
+  private submit(node: SyntaxNode): string {
+    const nodes = [node];
 
-    while (st.length) {
-      const x = st.shift()!;
+    while (nodes.length) {
+      const node = nodes.shift()!;
 
       if (
-        isJsx(x) &&
-        (this.attributeOf(x, 'type') === 'submit' ||
-          (this.tagOf(x).name === 'button' && !this.attributeOf(x, 'type'))) &&
-        this.said(x)
+        isJsx(node) &&
+        (this.attributeOf(node, 'type') === 'submit' ||
+          (this.tagOf(node).name === 'button' && !this.attributeOf(node, 'type'))) &&
+        this.said(node)
       )
-        return this.said(x);
-      st.push(...kids(x));
+        return this.said(node);
+      nodes.push(...children(node));
     }
 
     return '';
@@ -682,379 +724,437 @@ class MarkupReader {
 
   /** Le bouton d'envoi est parfois à côté du formulaire, pas dedans. */
   private anySubmit(): string {
-    for (const x of this.declaration.descendantsOfType(['jsx_element', 'jsx_self_closing_element']))
-      if (x && this.attributeOf(x, 'type') === 'submit' && this.said(x)) return this.said(x);
+    for (const node of this.declaration.descendantsOfType(['jsx_element', 'jsx_self_closing_element']))
+      if (node && this.attributeOf(node, 'type') === 'submit' && this.said(node)) return this.said(node);
 
     return '';
   }
 
-  private handlerOf(n: N, sc: Scope): Pick<MarkupAct, 'code' | 'does'> | undefined {
-    const x = bare(n);
+  private handlerOf(node: SyntaxNode, scope: Scope): Pick<MarkupAction, 'code' | 'does'> | undefined {
+    const bareNode = bare(node);
 
-    if (!x) return undefined;
-    const bind = (e: string) => rewrite(e, sc);
+    if (!bareNode) return undefined;
+    const bind = (eventName: string) => rewrite(eventName, scope);
 
-    if (REFERENCE_NODE.test(x.type)) return { code: `${bind(`${compact(x)}(`)})` };
-    if (!isFn(x)) return x.type === 'call_expression' ? { code: bind(compact(x)) } : undefined;
-    const own: Scope = new Map(sc);
+    if (REFERENCE_NODE.test(bareNode.type)) return { code: `${bind(`${compact(bareNode)}(`)})` };
+    if (!isFunction(bareNode))
+      return bareNode.type === 'call_expression' ? { code: bind(compact(bareNode)) } : undefined;
+    const own: Scope = new Map(scope);
 
-    for (const p of kids(fld(x, 'parameters') ?? fld(x, 'parameter')))
-      for (const i of identsIn(p)) own.delete(i);
-    const b = fld(x, 'body')!;
-    const code = rewrite(compact(b, MAX_BODY), own).replace(BRACED_BODY, '$1');
-    const calls = this.all.calls.filter((c) => c.start >= b.startIndex && c.end <= b.endIndex);
+    for (const node of children(field(bareNode, 'parameters') ?? field(bareNode, 'parameter')))
+      for (const name of identifiersIn(node)) own.delete(name);
+    const bodyNode = field(bareNode, 'body')!;
+    const code = rewrite(compact(bodyNode, MAX_BODY), own).replace(BRACED_BODY, '$1');
+    const calls = this.all.calls.filter(
+      (call) => call.start >= bodyNode.startIndex && call.end <= bodyNode.endIndex,
+    );
 
-    return { code, does: { ...emptyFn('', 'method', x), body: code, calls } };
+    return { code, does: { ...emptyCallable('', 'method', bareNode), body: code, calls } };
   }
 
-  private walk(n: N, sc: Scope, near?: string): void {
-    if (TYPE_LIKE_NODE.test(n.type)) return;
-    const code = (e: N, s = sc) => rewrite(compact(e, MAX_EXPRESSION), s);
+  private walk(node: SyntaxNode, scope: Scope, near?: string): void {
+    if (TYPE_LIKE_NODE.test(node.type)) return;
+    const code = (node: SyntaxNode, otherScope = scope) => rewrite(compact(node, MAX_EXPRESSION), otherScope);
 
-    if (isJsx(n)) {
-      this.readElement(n, near, code, sc);
+    if (isJsx(node)) {
+      this.readElement(node, near, code, scope);
 
       return;
     }
 
-    if (n.type === 'jsx_expression') {
-      const e = kids(n)[0];
+    if (node.type === 'jsx_expression') {
+      const otherNode = children(node)[0];
 
-      if (!e) return;
+      if (!otherNode) return;
 
-      if (!this.holdsJsx(e)) {
-        if (!isFn(bare(e))) this.out.shows.push({ code: code(e), line: line(e) });
+      if (!this.holdsJsx(otherNode)) {
+        if (!isFunction(bare(otherNode)))
+          this.out.shows.push({ code: code(otherNode), line: line(otherNode) });
 
         return;
       }
 
-      this.walk(e, sc, near);
+      this.walk(otherNode, scope, near);
 
       return;
     }
 
-    if (n.type === 'call_expression' && this.readList(n, sc, near, code)) return;
+    if (node.type === 'call_expression' && this.readList(node, scope, near, code)) return;
 
-    if ((n.type === 'ternary_expression' || n.type === 'if_statement') && this.holdsJsx(n))
-      this.out.shows.push({ code: code(fld(n, 'condition')!), line: line(n) });
+    if ((node.type === 'ternary_expression' || node.type === 'if_statement') && this.holdsJsx(node))
+      this.out.shows.push({ code: code(field(node, 'condition')!), line: line(node) });
 
-    if (n.type === 'binary_expression' && this.holdsJsx(n)) {
-      this.out.shows.push({ code: code(fld(n, 'left')!), line: line(n) });
-      this.walk(fld(n, 'right')!, sc, near);
-
-      return;
-    }
-
-    if (isFn(n) && n.id !== this.declaration.id) {
-      const own: Scope = new Map(sc);
-
-      for (const p of kids(fld(n, 'parameters') ?? fld(n, 'parameter')))
-        for (const i of identsIn(p)) own.delete(i);
-      this.walk(fld(n, 'body')!, own, near);
+    if (node.type === 'binary_expression' && this.holdsJsx(node)) {
+      this.out.shows.push({ code: code(field(node, 'left')!), line: line(node) });
+      this.walk(field(node, 'right')!, scope, near);
 
       return;
     }
 
-    for (const k of kids(n)) if (this.holdsJsx(k)) this.walk(k, sc, near);
+    if (isFunction(node) && node.id !== this.declaration.id) {
+      const own: Scope = new Map(scope);
+
+      for (const otherNode of children(field(node, 'parameters') ?? field(node, 'parameter')))
+        for (const name of identifiersIn(otherNode)) own.delete(name);
+      this.walk(field(node, 'body')!, own, near);
+
+      return;
+    }
+
+    for (const otherNode of children(node)) if (this.holdsJsx(otherNode)) this.walk(otherNode, scope, near);
   }
 
   /** `items.map((item) => <li>{item.name}</li>)` : `item` se lit comme `items`. */
-  private readList(n: N, sc: Scope, near: string | undefined, code: (e: N) => string): boolean {
-    const c = fld(n, 'function');
-    const fnArg = argsOf(n).map(bare).find(isFn);
+  private readList(
+    node: SyntaxNode,
+    scope: Scope,
+    near: string | undefined,
+    code: (node: SyntaxNode) => string,
+  ): boolean {
+    const functionNode = field(node, 'function');
+    const functionArgument = argumentListOf(node).map(bare).find(isFunction);
 
-    if (c?.type !== 'member_expression' || !fnArg || !this.holdsJsx(fnArg)) return false;
-    const over = code(fld(c, 'object')!);
-    const own: Scope = new Map(sc);
-    const p = kids(fld(fnArg, 'parameters') ?? fld(fnArg, 'parameter'));
-    const one = p[0] && (fld(p[0], 'pattern') ?? p[0]);
+    if (functionNode?.type !== 'member_expression' || !functionArgument || !this.holdsJsx(functionArgument))
+      return false;
+    const over = code(field(functionNode, 'object')!);
+    const own: Scope = new Map(scope);
+    const nodes = children(field(functionArgument, 'parameters') ?? field(functionArgument, 'parameter'));
+    const one = nodes[0] && (field(nodes[0], 'pattern') ?? nodes[0]);
 
     if (one?.type === 'object_pattern')
-      for (const k of kids(one)) own.set(k.text.split(KEY_END)[0], `(${over}).${k.text.split(KEY_END)[0]}`);
+      for (const node of children(one))
+        own.set(node.text.split(KEY_END)[0], `(${over}).${node.text.split(KEY_END)[0]}`);
     else if (one) own.set(one.text, `(${over})`);
-    for (const q of p.slice(1)) for (const i of identsIn(q)) own.delete(i);
-    this.out.shows.push({ code: over, line: line(n) });
-    this.walk(fld(fnArg, 'body')!, own, near);
+    for (const node of nodes.slice(1)) for (const name of identifiersIn(node)) own.delete(name);
+    this.out.shows.push({ code: over, line: line(node) });
+    this.walk(field(functionArgument, 'body')!, own, near);
 
     return true;
   }
 
-  private readElement(n: N, near: string | undefined, code: (e: N, s?: Scope) => string, sc: Scope): void {
-    const { name } = this.tagOf(n);
-    const as = this.attrsOf(n);
+  private readElement(
+    node: SyntaxNode,
+    near: string | undefined,
+    code: (node: SyntaxNode, scope?: Scope) => string,
+    scope: Scope,
+  ): void {
+    const { name } = this.tagOf(node);
+    const as = this.attrsOf(node);
     const child = UPPERCASE_START.test(name) ? name : undefined;
 
     if (child && !this.out.children.includes(child)) this.out.children.push(child);
-    const label = this.said(n);
+    const label = this.said(node);
 
     const given = Object.fromEntries(
-      as.flatMap((a) => {
-        const s = this.literal(a.node);
+      as.flatMap((attribute) => {
+        const text = this.literal(attribute.node);
 
-        return s ? [[a.name, s]] : [];
+        return text ? [[attribute.name, text]] : [];
       }),
     );
 
     const to = LINK_NAME.test(name)
-      ? as.find((a) => a.name === 'to' || a.name === 'href')
+      ? as.find((attribute) => attribute.name === 'to' || attribute.name === 'href')
       : name === 'a'
-        ? as.find((a) => a.name === 'href' && ABSOLUTE_PATH_VALUE.test(a.node?.text ?? ''))
+        ? as.find(
+            (attribute) => attribute.name === 'href' && ABSOLUTE_PATH_VALUE.test(attribute.node?.text ?? ''),
+          )
         : undefined;
 
     if (to?.node) {
-      const a = this.tools.readArgument(to.node);
+      const argument = this.tools.readArgument(to.node);
 
       this.out.actions.push({
         label: label || near || '',
         event: 'lien',
         code: '',
-        line: line(n),
-        to: address(a),
-        ...(a.string ? {} : { code: code(to.node) }),
+        line: line(node),
+        to: address(argument),
+        ...(argument.string ? {} : { code: code(to.node) }),
       });
     }
 
-    for (const a of as) {
-      this.readAttribute({ attribute: a, to, scope: sc, node: n, label, child, given, code });
+    for (const attribute of as) {
+      this.readAttribute({ attribute: attribute, to, scope: scope, node: node, label, child, given, code });
     }
 
-    for (const k of kids(n)) if (!JSX_TAG.test(k.type)) this.walk(k, sc, label);
+    for (const otherNode of children(node))
+      if (!JSX_TAG.test(otherNode.type)) this.walk(otherNode, scope, label);
   }
 
   private readAttribute({
-    attribute: a,
+    attribute: attribute,
     to,
-    scope: sc,
-    node: n,
+    scope: scope,
+    node: node,
     label,
     child,
     given,
     code,
   }: ReadAttributeInput): void {
-    if (!a.node || a === to) return;
-    const v = bare(a.node)!;
+    if (!attribute.node || attribute === to) return;
+    const otherNode = bare(attribute.node)!;
 
-    if (HANDLER_PROPERTY.test(a.name) && !PASSIVE_EVENT.test(a.name) && v.type !== 'string') {
-      const h = this.handlerOf(a.node, sc);
+    if (
+      HANDLER_PROPERTY.test(attribute.name) &&
+      !PASSIVE_EVENT.test(attribute.name) &&
+      otherNode.type !== 'string'
+    ) {
+      const handler = this.handlerOf(attribute.node, scope);
 
-      if (!h || EVENT_CONTROL_CALL.test(h.code)) return;
+      if (!handler || EVENT_CONTROL_CALL.test(handler.code)) return;
 
-      const event = SUBMIT_OR_ACTION.test(a.name)
+      const event = SUBMIT_OR_ACTION.test(attribute.name)
         ? 'submit'
-        : a.name.replace(EVENT_PREFIX_LETTER, (_, c: string) => c.toLowerCase());
+        : attribute.name.replace(EVENT_PREFIX_LETTER, (_, character: string) => character.toLowerCase());
 
-      const called = CALLED_MEMBER.exec(h.code)?.[1];
+      const called = CALLED_MEMBER.exec(handler.code)?.[1];
 
       this.out.actions.push({
         label:
-          (event === 'submit' ? this.submit(n) || this.anySubmit() : '') ||
+          (event === 'submit' ? this.submit(node) || this.anySubmit() : '') ||
           label ||
-          (child ? '' : this.words(called ?? a.name.replace(HANDLER_PREFIX, ''))),
+          (child ? '' : this.words(called ?? attribute.name.replace(HANDLER_PREFIX, ''))),
         event,
-        property: a.name,
-        line: line(n),
-        ...h,
-        ...(this.valueOf(n) ? { value: this.valueOf(n) } : {}),
+        property: attribute.name,
+        line: line(node),
+        ...handler,
+        ...(this.valueOf(node) ? { value: this.valueOf(node) } : {}),
         ...(child ? { child, given } : {}),
       });
 
-      if (h.does || v.type !== 'identifier') return;
-    } else if (v.type !== 'string' && !PRESENTATION_PROPERTY.test(a.name) && !isFn(v)) {
-      if (!this.holdsJsx(v)) this.out.shows.push({ code: code(v), line: line(v) });
+      if (handler.does || otherNode.type !== 'identifier') return;
+    } else if (
+      otherNode.type !== 'string' &&
+      !PRESENTATION_PROPERTY.test(attribute.name) &&
+      !isFunction(otherNode)
+    ) {
+      if (!this.holdsJsx(otherNode)) this.out.shows.push({ code: code(otherNode), line: line(otherNode) });
     }
 
-    if (!EVENT_PROPERTY.test(a.name)) this.walk(v, sc, label);
+    if (!EVENT_PROPERTY.test(attribute.name)) this.walk(otherNode, scope, label);
   }
 }
 
 /** L'adresse d'un `to="/x"` ou d'un `to={{ pathname: '/x' }}`. */
-const address = (a: Arg): Str | undefined =>
-  a.properties?.pathname?.string ?? a.properties?.to?.string ?? a.string;
+const address = (argument: Argument): PartialText | undefined =>
+  argument.properties?.pathname?.string ?? argument.properties?.to?.string ?? argument.string;
 
 /** Un magasin Zustand : `create<T>()(persist((set, get) => ({ … })))`. */
-export function zustand(name: string, v: N | null, file: string, at: N, tools: Tools): TypeDecl | undefined {
-  let x = bare(v);
+export function zustand(
+  name: string,
+  node: SyntaxNode | null,
+  file: string,
+  at: SyntaxNode,
+  tools: Tools,
+): TypeDeclaration | undefined {
+  let bareNode = bare(node);
 
-  if (!STORE_FACTORY.test(callee(x).replace(SPACES, ''))) return undefined;
-  for (let i = 0; i < MAX_NESTED_CALLS && x?.type === 'call_expression'; i++) x = bare(argsOf(x)[0]);
-  if (!isFn(x)) return undefined;
-  const t = emptyType(name, 'class', 'typescript', file, at);
+  if (!STORE_FACTORY.test(callee(bareNode).replace(SPACES, ''))) return undefined;
+  for (let index = 0; index < MAX_NESTED_CALLS && bareNode?.type === 'call_expression'; index++)
+    bareNode = bare(argumentListOf(bareNode)[0]);
+  if (!isFunction(bareNode)) return undefined;
+  const type = emptyType(name, 'class', 'typescript', file, at);
 
-  t.annotations = [annotation('zustand', '')];
+  type.annotations = [annotation('zustand', '')];
 
-  const params = kids(fld(x!, 'parameters') ?? fld(x!, 'parameter')).map(
-    (p) => (fld(p, 'pattern') ?? p).text,
+  const parameters = children(field(bareNode!, 'parameters') ?? field(bareNode!, 'parameter')).map(
+    (node) => (field(node, 'pattern') ?? node).text,
   );
 
-  const get = params[1] ?? 'get';
+  const get = parameters[1] ?? 'get';
 
-  const own = (s: string) =>
-    s.replace(new RegExp(`(?<![\\w$.])${get.replace(DOLLARS, '\\$')}\\(\\)`, 'g'), 'this');
+  const own = (text: string) =>
+    text.replace(new RegExp(`(?<![\\w$.])${get.replace(DOLLARS, '\\$')}\\(\\)`, 'g'), 'this');
 
-  const body = bare(fld(x!, 'body'));
+  const body = bare(field(bareNode!, 'body'));
 
-  const obj =
+  const object =
     body?.type === 'statement_block'
       ? bare(
-          kids(
-            kids(body)
-              .filter((k) => k.type === 'return_statement')
+          children(
+            children(body)
+              .filter((node) => node.type === 'return_statement')
               .at(-1),
           )[0],
         )
       : body;
 
-  const read = (o: N | null): void => {
-    for (const p of kids(o)) {
-      readStoreProperty({ property: p, tools, own, type: t, name, read });
+  const read = (node: SyntaxNode | null): void => {
+    for (const otherNode of children(node)) {
+      readStoreProperty({ property: otherNode, tools, own, type: type, name, read });
     }
   };
 
-  read(obj);
+  read(object);
 
-  return t.fields.length || t.methods.length ? t : undefined;
+  return type.fields.length || type.methods.length ? type : undefined;
 }
 
 interface ReadStorePropertyInput {
-  property: N;
+  property: SyntaxNode;
   tools: Tools;
-  own: (s: string) => string;
-  type: TypeDecl;
+  own: (text: string) => string;
+  type: TypeDeclaration;
   name: string;
-  read: (o: N | null) => void;
+  read: (node: SyntaxNode | null) => void;
 }
 
-function readStoreProperty({ property: p, tools, own, type: t, name, read }: ReadStorePropertyInput): void {
+function readStoreProperty({
+  property: node,
+  tools,
+  own,
+  type: type,
+  name,
+  read,
+}: ReadStorePropertyInput): void {
   const key =
-    (fld(p, 'key') ?? fld(p, 'name'))?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : '');
+    (field(node, 'key') ?? field(node, 'name'))?.text ??
+    (node.type === 'shorthand_property_identifier' ? node.text : '');
 
   if (!key) return;
-  const val = p.type === 'method_definition' ? p : bare(fld(p, 'value'));
+  const value = node.type === 'method_definition' ? node : bare(field(node, 'value'));
 
-  if (isFn(val)) {
-    const m = tools.fill(emptyFn(key, 'method', p), val!);
+  if (isFunction(value)) {
+    const callable = tools.fill(emptyCallable(key, 'method', node), value!);
 
-    for (const c of m.calls) {
-      if (c.receiver) c.receiver = own(c.receiver);
-      for (const a of c.argumentList) a.text = own(a.text);
+    for (const call of callable.calls) {
+      if (call.receiver) call.receiver = own(call.receiver);
+      for (const argument of call.argumentList) argument.text = own(argument.text);
     }
 
-    for (const l of Object.values(m.locals)) l.text = own(l.text);
-    m.body = own(m.body);
-    if (!t.methods.some((q) => q.name === key)) t.methods.push(m);
+    for (const local of Object.values(callable.locals)) local.text = own(local.text);
+    callable.body = own(callable.body);
+    if (!type.methods.some((callable) => callable.name === key)) type.methods.push(callable);
 
     return;
   }
 
   // `auth: { user, setUser() {} }` : une partie du magasin, avec ses propres fonctions.
   const part =
-    val?.type === 'object' &&
-    kids(val).some((q) => q.type === 'method_definition' || isFn(bare(fld(q, 'value'))));
+    value?.type === 'object' &&
+    children(value).some(
+      (node) => node.type === 'method_definition' || isFunction(bare(field(node, 'value'))),
+    );
 
-  if (!t.fields.some((q) => q.name === key))
-    t.fields.push(
-      mkField(key, part ? name : '', p, {
-        initializer: part ? undefined : compact(val, MAX_EXPRESSION),
+  if (!type.fields.some((field) => field.name === key))
+    type.fields.push(
+      makeField(key, part ? name : '', node, {
+        initializer: part ? undefined : compact(value, MAX_EXPRESSION),
         annotations: [annotation('état', '')],
       }),
     );
-  if (part) read(val);
+  if (part) read(value);
 }
 
 /** `queryFn: getLoans` : la fonction est donnée sans être appelée ; la bibliothèque s'en charge. */
-export function given(n: N, name: string): Call[] {
+export function given(node: SyntaxNode, name: string): Call[] {
   if (!QUERY_HOOK.test(name)) return [];
 
-  return argsOf(n).flatMap((a, i) => {
+  return argumentListOf(node).flatMap((node, index) => {
     if (SWR_HOOK.test(name)) {
-      const x = bare(a);
+      const bareNode = bare(node);
 
-      return i && x?.type === 'identifier' ? [mkCall(x, x.text, undefined, [])] : [];
+      return index && bareNode?.type === 'identifier'
+        ? [makeCall(bareNode, bareNode.text, undefined, [])]
+        : [];
     }
 
-    return kids(bare(a)).flatMap((p) => {
-      const x = bare(fld(p, 'value'));
+    return children(bare(node)).flatMap((node) => {
+      const bareNode = bare(field(node, 'value'));
 
-      if (!x || !QUERY_FUNCTION_KEY.test(fld(p, 'key')?.text ?? '')) return [];
+      if (!bareNode || !QUERY_FUNCTION_KEY.test(field(node, 'key')?.text ?? '')) return [];
 
-      return x.type === 'identifier'
-        ? [mkCall(x, x.text, undefined, [])]
-        : x.type === 'member_expression'
-          ? [mkCall(x, fld(x, 'property')!.text, compact(fld(x, 'object')), [])]
+      return bareNode.type === 'identifier'
+        ? [makeCall(bareNode, bareNode.text, undefined, [])]
+        : bareNode.type === 'member_expression'
+          ? [makeCall(bareNode, field(bareNode, 'property')!.text, compact(field(bareNode, 'object')), [])]
           : [];
     });
   });
 }
 
 /** Tables de routes : `createBrowserRouter([…])`, `<Routes>`, `createFileRoute('/x')({…})`, `createRoute({…})`. */
-export function routesOf(n: N, name: string, tools: Tools): Arg | undefined {
-  const a = argsOf(n);
+export function routesOf(node: SyntaxNode, name: string, tools: Tools): Argument | undefined {
+  const nodes = argumentListOf(node);
 
-  if (ROUTER_FACTORY.test(name) && a[0]) {
-    const x = bare(a[0]);
+  if (ROUTER_FACTORY.test(name) && nodes[0]) {
+    const bareNode = bare(nodes[0]);
 
-    if (x?.type === 'array') return tools.readArgument(x);
-    if (callee(x) === 'createRoutesFromElements')
-      return { text: '', start: n.startIndex, end: n.endIndex, items: rowsOf(argsOf(x), tools) };
+    if (bareNode?.type === 'array') return tools.readArgument(bareNode);
+    if (callee(bareNode) === 'createRoutesFromElements')
+      return {
+        text: '',
+        start: node.startIndex,
+        end: node.endIndex,
+        items: rowsOf(argumentListOf(bareNode), tools),
+      };
 
     return undefined;
   }
 
-  const mark = (props: Record<string, Arg>, at: N): Arg => ({
+  const mark = (props: Record<string, Argument>, at: SyntaxNode): Argument => ({
     text: '',
     start: at.startIndex,
     end: at.endIndex,
     items: [{ text: '', start: at.startIndex, end: at.endIndex, properties: props }],
   });
 
-  const f = bare(fld(n, 'function'));
+  const otherNode = bare(field(node, 'function'));
 
-  if (f?.type === 'call_expression' && FILE_ROUTE_FACTORY.test(callee(f))) {
-    const o = tools.readArgument(a[0]);
-    const id = argsOf(f)[0];
+  if (otherNode?.type === 'call_expression' && FILE_ROUTE_FACTORY.test(callee(otherNode))) {
+    const argument = tools.readArgument(nodes[0]);
+    const id = argumentListOf(otherNode)[0];
 
-    return o.properties && id ? mark({ ...o.properties, fileRoute: tools.readArgument(id) }, n) : undefined;
+    return argument.properties && id
+      ? mark({ ...argument.properties, fileRoute: tools.readArgument(id) }, node)
+      : undefined;
   }
 
-  if (ROUTE_FACTORY.test(name) && a[0]) {
-    const o = tools.readArgument(a[0]);
+  if (ROUTE_FACTORY.test(name) && nodes[0]) {
+    const argument = tools.readArgument(nodes[0]);
 
-    return o.properties?.getParentRoute ? mark(o.properties, n) : undefined;
+    return argument.properties?.getParentRoute ? mark(argument.properties, node) : undefined;
   }
 
   return undefined;
 }
 
-const rowsOf = (xs: N[], tools: Tools): Arg[] =>
-  xs.flatMap((x): Arg[] => {
-    if (!isJsx(x)) return [];
-    const inner = kids(x).filter(isJsx);
+const rowsOf = (nodes: SyntaxNode[], tools: Tools): Argument[] =>
+  nodes.flatMap((otherNode): Argument[] => {
+    if (!isJsx(otherNode)) return [];
+    const inner = children(otherNode).filter(isJsx);
 
-    if (x.type === 'jsx_fragment') return rowsOf(inner, tools);
-    const o = x.type === 'jsx_element' ? kids(x)[0] : x;
+    if (otherNode.type === 'jsx_fragment') return rowsOf(inner, tools);
+    const node = otherNode.type === 'jsx_element' ? children(otherNode)[0] : otherNode;
 
-    if (!ROUTE_SUFFIX.test(fld(o, 'name')?.text ?? '')) return [];
-    const props: Record<string, Arg> = Object.create(null);
+    if (!ROUTE_SUFFIX.test(field(node, 'name')?.text ?? '')) return [];
+    const props: Record<string, Argument> = Object.create(null);
 
-    for (const at of kids(o).filter((k) => k.type === 'jsx_attribute')) {
-      const [k, v] = kids(at);
-      const e = v?.type === 'jsx_expression' ? kids(v)[0] : v;
+    for (const at of children(node).filter((node) => node.type === 'jsx_attribute')) {
+      const [node, otherNode] = children(at);
+      const innerNode = otherNode?.type === 'jsx_expression' ? children(otherNode)[0] : otherNode;
 
-      props[k.text] = e ? tools.readArgument(e) : { text: 'true', start: at.startIndex, end: at.endIndex };
+      props[node.text] = innerNode
+        ? tools.readArgument(innerNode)
+        : { text: 'true', start: at.startIndex, end: at.endIndex };
     }
 
     const deeper = rowsOf(inner, tools);
 
-    if (deeper.length) props.children = { text: '', start: x.startIndex, end: x.endIndex, items: deeper };
+    if (deeper.length)
+      props.children = { text: '', start: otherNode.startIndex, end: otherNode.endIndex, items: deeper };
 
-    return [{ text: '', start: x.startIndex, end: x.endIndex, properties: props }];
+    return [{ text: '', start: otherNode.startIndex, end: otherNode.endIndex, properties: props }];
   });
 
 /** `<Routes>…</Routes>` écrit dans un composant. */
-export function routesIn(n: N, tools: Tools): Arg | undefined {
-  if (n.type !== 'jsx_element' || !ROUTE_CONTAINER.test(fld(kids(n)[0], 'name')?.text ?? ''))
+export function routesIn(node: SyntaxNode, tools: Tools): Argument | undefined {
+  if (node.type !== 'jsx_element' || !ROUTE_CONTAINER.test(field(children(node)[0], 'name')?.text ?? ''))
     return undefined;
-  const r = rowsOf(kids(n), tools);
+  const argumentsName = rowsOf(children(node), tools);
 
-  return r.length ? { text: '', start: n.startIndex, end: n.endIndex, items: r } : undefined;
+  return argumentsName.length
+    ? { text: '', start: node.startIndex, end: node.endIndex, items: argumentsName }
+    : undefined;
 }

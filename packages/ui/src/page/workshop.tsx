@@ -1,11 +1,11 @@
 // Atelier Mermaid : partir d'un diagramme du dépôt, d'un fichier ou d'une page blanche.
 import { useRef, useState } from 'preact/hooks';
 import { copy, toast } from '../lib/actions.ts';
-import { Ico } from '../lib/icons.tsx';
+import { Icon } from '../lib/icons.tsx';
 import { Term } from '../lib/pop.tsx';
-import { n } from '../lib/text.ts';
+import { counted } from '../lib/text.ts';
 import { packagesOf, typesOf } from './classes.ts';
-import { V } from './data.ts';
+import { VIEW } from './data.ts';
 import { code } from './map.ts';
 import { sourceOf } from './modules.tsx';
 import { Diagram, Page, type DiagramResult, type Kids } from './parts.tsx';
@@ -19,84 +19,90 @@ const ERROR_LINE = /line (\d+)/i;
 const rows = (id: string) => typesOf(id);
 
 const all: [string, () => string][] = [
-  ['Modules du dépôt', () => V.diagrams.carte],
-  ...(V.diagrams.sequence
-    ? [['Séquence des échanges', () => V.diagrams.sequence!] as [string, () => string]]
+  ['Modules du dépôt', () => VIEW.diagrams.carte],
+  ...(VIEW.diagrams.sequence
+    ? [['Séquence des échanges', () => VIEW.diagrams.sequence!] as [string, () => string]]
     : []),
-  ...V.systems
-    .filter((s) => s.modules.length > 1 && s.modules.flatMap(rows).length > 1)
-    .map((s): [string, () => string] => [
-      `Classes du système ${s.name}`,
-      () => sourceOf(s.modules.flatMap(rows), { byModule: true }).source,
+  ...VIEW.systems
+    .filter((system) => system.modules.length > 1 && system.modules.flatMap(rows).length > 1)
+    .map((system): [string, () => string] => [
+      `Classes du système ${system.name}`,
+      () => sourceOf(system.modules.flatMap(rows), { byModule: true }).source,
     ]),
   ...code
-    .filter((p) => p.types > 1)
-    .map((p): [string, () => string] => [`Classes de ${p.name}`, () => sourceOf(rows(p.id)).source]),
-  ...V.projects
-    .filter((p) => p.diagram && packagesOf(p.id).length > 1)
-    .map((p): [string, () => string] => [`Packages de ${p.name}`, () => p.diagram!]),
-  ...V.patterns.map((p): [string, () => string] => [`${p.pattern} : ${p.subject}`, () => p.diagram]),
+    .filter((project) => project.types > 1)
+    .map((project): [string, () => string] => [
+      `Classes de ${project.name}`,
+      () => sourceOf(rows(project.id)).source,
+    ]),
+  ...VIEW.projects
+    .filter((project) => project.diagram && packagesOf(project.id).length > 1)
+    .map((project): [string, () => string] => [`Packages de ${project.name}`, () => project.diagram!]),
+  ...VIEW.patterns.map((project): [string, () => string] => [
+    `${project.pattern} : ${project.subject}`,
+    () => project.diagram,
+  ]),
 ];
 
 /** Le texte Mermaid, et le dessin qui le suit avec un peu de retard. */
 function useSource() {
   const [from] = useState(() => {
-    const d = ui.draft;
+    const draft = ui.draft;
 
     ui.draft = undefined;
 
-    return d;
+    return draft;
   });
 
   const [text, setText] = useState(() => from?.source ?? all[0][1]());
-  const [source, setSrc] = useState(text);
+  const [source, setSource] = useState(text);
   const [result, setResult] = useState<DiagramResult>({});
   const timer = useRef<ReturnType<typeof setTimeout>>();
 
   // Oublier l'erreur d'avant : un diagramme caché ne se dessine jamais.
-  const show = (s: string) => {
-    if (s !== source) setResult({});
-    setSrc(s);
+  const show = (text: string) => {
+    if (text !== source) setResult({});
+    setSource(text);
   };
 
-  const type = (s: string) => {
-    setText(s);
+  const type = (text: string) => {
+    setText(text);
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => show(s), TYPING_DELAY);
+    timer.current = setTimeout(() => show(text), TYPING_DELAY);
   };
 
-  const put = (s: string) => {
+  const put = (text: string) => {
     clearTimeout(timer.current);
-    setText(s);
-    show(s);
+    setText(text);
+    show(text);
   };
 
   return { from, text, src: source, result, setResult, type, put };
 }
 
 function copySvg(svg: SVGSVGElement): void {
-  const c = svg.cloneNode(true) as SVGSVGElement;
+  const element = svg.cloneNode(true) as SVGSVGElement;
 
-  c.style.transform = '';
-  void copy(new XMLSerializer().serializeToString(c), 'SVG copié');
+  element.style.transform = '';
+  void copy(new XMLSerializer().serializeToString(element), 'SVG copié');
 }
 
 /** Un fichier déposé sur l'atelier s'importe. */
-function DropZone({ take, children }: { take: (f?: File) => Promise<void>; children: Kids }) {
+function DropZone({ take, children }: { take: (file?: File) => Promise<void>; children: Kids }) {
   const [over, setOver] = useState(false);
 
   return (
     <div
       class={`cols atelier${over ? ' depot' : ''}`}
-      onDragOver={(e) => {
-        e.preventDefault();
+      onDragOver={(event) => {
+        event.preventDefault();
         setOver(true);
       }}
       onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
+      onDrop={(event) => {
+        event.preventDefault();
         setOver(false);
-        void take(e.dataTransfer?.files[0]);
+        void take(event.dataTransfer?.files[0]);
       }}
     >
       {children}
@@ -105,17 +111,17 @@ function DropZone({ take, children }: { take: (f?: File) => Promise<void>; child
 }
 
 export function Workshop() {
-  const { from, text, src, result, setResult, type, put } = useSource();
+  const { from, text, src: source, result, setResult, type, put } = useSource();
 
-  const take = async (f?: File) => {
-    if (!f) return;
-    const s = await f.text();
+  const take = async (file?: File) => {
+    if (!file) return;
+    const text = await file.text();
 
-    put(MERMAID_FENCE.exec(s)?.[1] ?? s);
-    toast(`${f.name} importé`);
+    put(MERMAID_FENCE.exec(text)?.[1] ?? text);
+    toast(`${file.name} importé`);
   };
 
-  const blank = !src.trim();
+  const blank = !source.trim();
   const error = blank ? undefined : result.error;
   const line = error && ERROR_LINE.exec(error.message)?.[1];
   const svg = blank ? undefined : result.svg;
@@ -132,7 +138,7 @@ export function Workshop() {
           text={text}
           blank={blank}
           error={error}
-          source={src}
+          source={source}
           setResult={setResult}
         />
       </DropZone>
@@ -157,9 +163,9 @@ function WorkshopLead() {
 function DepotDiagrams() {
   return (
     <>
-      {all.map(([l], i) => (
-        <option key={i} value={i}>
-          {l}
+      {all.map(([label], index) => (
+        <option key={index} value={index}>
+          {label}
         </option>
       ))}
     </>
@@ -171,18 +177,18 @@ function Sources({
   from,
   take,
 }: {
-  put: (s: string) => void;
+  put: (text: string) => void;
   from: { name: string; source: string } | undefined;
-  take: (f?: File) => Promise<void>;
+  take: (file?: File) => Promise<void>;
 }) {
   return (
     <div class="puces outils">
       <select
         aria-label="Partir d’un diagramme du dépôt"
-        onChange={(e) => {
-          const i = e.currentTarget.value;
+        onChange={(event) => {
+          const name = event.currentTarget.value;
 
-          if (i) put(all[Number(i)][1]());
+          if (name) put(all[Number(name)][1]());
         }}
       >
         {from ? <option value="">{from.name}</option> : null}
@@ -196,9 +202,9 @@ function Sources({
         id="fichier"
         type="file"
         accept=".mmd,.mermaid,.md,.txt"
-        onChange={(e) => {
-          void take(e.currentTarget.files?.[0]);
-          e.currentTarget.value = '';
+        onChange={(event) => {
+          void take(event.currentTarget.files?.[0]);
+          event.currentTarget.value = '';
         }}
       />
     </div>
@@ -207,7 +213,7 @@ function Sources({
 
 interface EditorProps {
   text: string;
-  type: (s: string) => void;
+  type: (text: string) => void;
   error: Error | undefined;
   line: string | undefined;
 }
@@ -222,12 +228,12 @@ function Editor({ text, type, error, line }: EditorProps) {
         id="code-mermaid"
         spellcheck={false}
         value={text}
-        onInput={(e) => type(e.currentTarget.value)}
+        onInput={(event) => type(event.currentTarget.value)}
       />
       <p class="mal erreur" role="alert">
         {error ? (
           <>
-            <Ico name="critique" />
+            <Icon name="critique" />
             <span>{`${line ? `Ligne ${line} : ` : ''}archlens ne comprend pas ce passage. Exemple de lien : client --> serveur`}</span>
           </>
         ) : null}
@@ -247,12 +253,12 @@ interface ResultProps {
   setResult: (value: DiagramResult) => void;
 }
 
-function Result({ svg, result, copySvg, text, blank, error, source: src, setResult }: ResultProps) {
+function Result({ svg, result, copySvg, text, blank, error, source: source, setResult }: ResultProps) {
   return (
     <section class="pan">
       <div class="entre">
         <span class="soft grow">
-          {svg && result.nodes ? `${n(result.nodes, 'bloc')}, ${n(result.edges!, 'lien')}` : ''}
+          {svg && result.nodes ? `${counted(result.nodes, 'bloc')}, ${counted(result.edges!, 'lien')}` : ''}
         </span>
         <button class="btn" disabled={!svg} onClick={copySvg}>
           Copier en SVG
@@ -277,7 +283,7 @@ function Result({ svg, result, copySvg, text, blank, error, source: src, setResu
             </div>
           ) : null}
           <div class="toile" hidden={!!error}>
-            <Diagram source={src} name="diagramme" max={620} onresult={setResult} />
+            <Diagram source={source} name="diagramme" max={620} onresult={setResult} />
           </div>
         </>
       )}

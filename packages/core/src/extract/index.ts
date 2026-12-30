@@ -1,6 +1,6 @@
 import { Language, Parser } from 'web-tree-sitter';
-import type { FileFacts, Lang } from '../model.ts';
-import type { N } from './common.ts';
+import type { FileFacts, otherLanguage } from '../model.ts';
+import type { SyntaxNode } from './common.ts';
 import { fingerprint } from './fingerprint.ts';
 import { grammars, type Grammar } from './grammars.ts';
 import { extractJava } from './java.ts';
@@ -17,7 +17,7 @@ const TEST_FOLDER = /(^|\/)(src\/(test|it|integrationTest)|tests?|__tests__|__mo
 const TS_TEST_FILE = /\.(test|spec|e2e-spec|stories)\.[cm]?tsx?$/;
 const JAVA_TEST_FILE = /(Test|Tests|IT)\.java$/;
 
-const EXTRACT: Record<Grammar, (path: string, root: N) => FileFacts> = {
+const EXTRACT: Record<Grammar, (path: string, root: SyntaxNode) => FileFacts> = {
   java: extractJava,
   rust: extractRust,
   typescript: extractTypeScript,
@@ -27,23 +27,23 @@ const EXTRACT: Record<Grammar, (path: string, root: N) => FileFacts> = {
 let ready: Promise<unknown> | undefined;
 const parsers = new Map<Grammar, Promise<Parser>>();
 
-function parserFor(g: Grammar): Promise<Parser> {
-  let p = parsers.get(g);
+function parserFor(grammar: Grammar): Promise<Parser> {
+  let parser = parsers.get(grammar);
 
-  if (!p) {
-    p = (async () => {
+  if (!parser) {
+    parser = (async () => {
       await (ready ??= Parser.init(grammars().options));
       const parser = new Parser();
 
-      parser.setLanguage(await Language.load(grammars().wasm(g)));
+      parser.setLanguage(await Language.load(grammars().wasm(grammar)));
 
       return parser;
     })();
 
-    parsers.set(g, p);
+    parsers.set(grammar, parser);
   }
 
-  return p;
+  return parser;
 }
 
 function grammarOf(file: string): Grammar | undefined {
@@ -58,26 +58,26 @@ function grammarOf(file: string): Grammar | undefined {
 
 export const isSource = (file: string): boolean => grammarOf(file) !== undefined;
 
-export const langOf = (file: string): Lang | undefined => {
-  const g = grammarOf(file);
+export const langOf = (file: string): otherLanguage | undefined => {
+  const grammar = grammarOf(file);
 
-  return g === 'tsx' ? 'typescript' : g;
+  return grammar === 'tsx' ? 'typescript' : grammar;
 };
 
 export const isTest = (file: string): boolean =>
   TEST_FOLDER.test(file) || TS_TEST_FILE.test(file) || JAVA_TEST_FILE.test(file);
 
 export async function extract(file: string, source: string): Promise<FileFacts> {
-  const g = grammarOf(file)!;
-  const parser = await parserFor(g);
+  const grammar = grammarOf(file)!;
+  const parser = await parserFor(grammar);
   const tree = parser.parse(source)!;
 
   try {
-    const f = EXTRACT[g](file, tree.rootNode);
+    const otherFile = EXTRACT[grammar](file, tree.rootNode);
 
-    fingerprint(f, source, tree.rootNode);
+    fingerprint(otherFile, source, tree.rootNode);
 
-    return f;
+    return otherFile;
   } finally {
     tree.delete();
   }

@@ -1,6 +1,6 @@
 // Ce qu'on lance à la main : commandes d'un terminal, commandes de VS Code. TypeScript seulement.
 import type { SourceTree } from '../source/tree.ts';
-import type { Call, FileFacts, Fn, TypeDecl } from '../model.ts';
+import type { Call, FileFacts, Callable, TypeDeclaration } from '../model.ts';
 import type { Index } from './index.ts';
 import { isLambda } from './resolver.ts';
 
@@ -12,15 +12,15 @@ export interface Command {
   actor: string;
   line: number;
   file: FileFacts;
-  callable: Fn;
-  type?: TypeDecl;
+  callable: Callable;
+  type?: TypeDeclaration;
   /** Fonction donnée par son nom, sinon le morceau de `fn` qui s'exécute. */
   handler?: string;
   range: [number, number];
 }
 
 type Launch = Pick<Command, 'line' | 'range' | 'handler'>;
-type Unit = { file: FileFacts; callable: Fn; type?: TypeDecl };
+type Unit = { file: FileFacts; callable: Callable; type?: TypeDeclaration };
 
 interface VsCodeCommand {
   command: string;
@@ -53,7 +53,8 @@ const VS_CODE_REGISTER = /^register(TextEditor)?Command$/;
 const PLACEHOLDER = /\{(\w+)\}/;
 const TABLE_LOOP = /^Object\.(?:entries|keys)\((\w+)\)$/;
 
-export const findCommands = (ix: Index, tree: SourceTree): Command[] => new CommandFinder(ix, tree).find();
+export const findCommands = (index: Index, tree: SourceTree): Command[] =>
+  new CommandFinder(index, tree).find();
 
 class CommandFinder {
   private readonly found = new Map<string, Command>();
@@ -61,8 +62,8 @@ class CommandFinder {
   private readonly index: Index;
   private readonly tree: SourceTree;
 
-  constructor(ix: Index, tree: SourceTree) {
-    this.index = ix;
+  constructor(index: Index, tree: SourceTree) {
+    this.index = index;
     this.tree = tree;
   }
 
@@ -80,17 +81,20 @@ class CommandFinder {
 
   /** Les cas d'une fonction qui lit elle-même les arguments du programme. */
   private findArgvCases(unit: Unit): void {
-    const { callable: fn } = unit;
+    const { callable: callable } = unit;
 
-    if (!fn.calls.some((call) => call.name === 'parseArgs') && !READS_ARGV.test(fn.body)) return;
+    if (!callable.calls.some((call) => call.name === 'parseArgs') && !READS_ARGV.test(callable.body)) return;
 
-    for (const flow of fn.flows) {
+    for (const flow of callable.flows) {
       if (flow.kind !== 'si') continue;
 
       const name = NO_COMMAND.test(flow.label) ? '' : COMMAND_CASE.exec(flow.label)?.[2];
 
       if (name !== undefined)
-        this.addTerminal(unit, name, 'Node', { line: flow.line ?? fn.line, range: [flow.start, flow.end] });
+        this.addTerminal(unit, name, 'Node', {
+          line: flow.line ?? callable.line,
+          range: [flow.start, flow.end],
+        });
     }
   }
 
@@ -132,12 +136,12 @@ class CommandFinder {
 
   /** `commands.registerCommand('archlens.revue', run)` */
   private findVsCode(unit: Unit, call: Call, launch: Launch): void {
-    const { file, callable: fn, type } = unit;
+    const { file, callable: callable, type } = unit;
 
     if (!VS_CODE_REGISTER.test(call.name) || call.argumentList.length < 2 || !imports(file, VS_CODE_PACKAGE))
       return;
 
-    const id = this.index.evaluate(call.argumentList[0].string, file, fn, type).value;
+    const id = this.index.evaluate(call.argumentList[0].string, file, callable, type).value;
     const placeholder = PLACEHOLDER.exec(id)?.[1];
 
     if (placeholder) this.findVsCodeTable(unit, id, placeholder);
@@ -145,8 +149,8 @@ class CommandFinder {
   }
 
   /** `for (const [name, run] of Object.entries(commands))` : une commande par entrée de la table. */
-  private findVsCodeTable({ file, callable: fn }: Unit, id: string, placeholder: string): void {
-    const loop = fn.loops.find((l) => l.variables.includes(placeholder));
+  private findVsCodeTable({ file, callable: callable }: Unit, id: string, placeholder: string): void {
+    const loop = callable.loops.find((loop) => loop.variables.includes(placeholder));
     const table = TABLE_LOOP.exec(loop?.over ?? '')?.[1];
 
     if (!table) return;
@@ -216,5 +220,6 @@ class CommandFinder {
   }
 }
 
-const imports = (file: FileFacts, source: RegExp): boolean => file.imports.some((i) => source.test(i.source));
+const imports = (file: FileFacts, source: RegExp): boolean =>
+  file.imports.some((imported) => source.test(imported.source));
 const lastSegment = (name: string): string => name.split('/').at(-1) ?? '';

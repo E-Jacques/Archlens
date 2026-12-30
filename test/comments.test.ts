@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { snap } from './helpers.ts';
+import { snapshot } from './helpers.ts';
 
 test('un commentaire n’est jamais une valeur, un champ ni un morceau de type', async () => {
-  const s = await snap({
+  const analysis = await snapshot({
     'package.json': '{"name":"x"}',
     'src/a.ts': `export enum Version {
   /** Première version (#1324). */
@@ -15,11 +15,11 @@ export interface Options { /** Où. */ remote: { /** Actif ? */ readonly on: boo
 export class A { run(/* ici */ a: string, /** là */ b?: number): void {} }`,
   });
 
-  const of = (n: string) => s.types.find((t) => t.name === n)!;
+  const of = (name: string) => analysis.types.find((type) => type.name === name)!;
 
   assert.deepEqual(of('Version').variants, ['V1', 'V2']);
   assert.equal(of('Options').fields.length, 1);
-  assert.ok(!JSON.stringify(s.types).includes('/*'), 'aucun commentaire dans les types');
+  assert.ok(!JSON.stringify(analysis.types).includes('/*'), 'aucun commentaire dans les types');
   assert.ok(JSON.stringify(of('Options')).includes('http://a/b'), 'une adresse n’est pas un commentaire');
   assert.equal(of('A').methods[0].parameters.length, 2);
 });

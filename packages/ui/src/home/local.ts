@@ -7,19 +7,20 @@ import { startHome } from './home.tsx';
 let account = { connected: false, typed: false };
 
 async function call<T>(path: string, body?: unknown): Promise<T> {
-  const r = await fetch(path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }).catch(
-    () => {
-      throw new Error('L’application ne répond plus. Relancez archlens.');
-    },
-  );
+  const response = await fetch(
+    path,
+    body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) },
+  ).catch(() => {
+    throw new Error('L’application ne répond plus. Relancez archlens.');
+  });
 
-  if (!r.ok)
+  if (!response.ok)
     throw new Error(
-      ((await r.json().catch(() => ({}))) as { error?: string }).error ??
+      ((await response.json().catch(() => ({}))) as { error?: string }).error ??
         'L’application a refusé la demande.',
     );
 
-  return r.json() as Promise<T>;
+  return response.json() as Promise<T>;
 }
 
 const refresh = async (body?: object) => {

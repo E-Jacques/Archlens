@@ -6,60 +6,62 @@ export interface Meta extends Recent {
 }
 
 /** Revues gardées sur le téléphone : la liste d'un côté, les pages de l'autre, bien plus lourdes. */
-const db = () =>
+const database = () =>
   new Promise<IDBDatabase>((ok, no) => {
-    const r = indexedDB.open('archlens', 1);
+    const request = indexedDB.open('archlens', 1);
 
-    r.onupgradeneeded = () => {
-      r.result.createObjectStore('meta', { keyPath: 'key' });
-      r.result.createObjectStore('views');
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('meta', { keyPath: 'key' });
+      request.result.createObjectStore('views');
     };
 
-    r.onsuccess = () => ok(r.result);
-    r.onerror = () => no(r.error);
+    request.onsuccess = () => ok(request.result);
+    request.onerror = () => no(request.error);
   });
 
-async function tx<T>(
+async function inTransaction<T>(
   mode: IDBTransactionMode,
-  fn: (meta: IDBObjectStore, views: IDBObjectStore) => IDBRequest<T> | void,
+  callable: (meta: IDBObjectStore, views: IDBObjectStore) => IDBRequest<T> | void,
 ): Promise<T> {
-  const d = await db();
+  const otherDatabase = await database();
 
   try {
     return await new Promise<T>((ok, no) => {
-      const t = d.transaction(['meta', 'views'], mode);
-      const r = fn(t.objectStore('meta'), t.objectStore('views'));
+      const transaction = otherDatabase.transaction(['meta', 'views'], mode);
+      const result = callable(transaction.objectStore('meta'), transaction.objectStore('views'));
 
-      t.oncomplete = () => ok(r?.result as T);
-      t.onerror = t.onabort = () => no(t.error);
+      transaction.oncomplete = () => ok(result?.result as T);
+      transaction.onerror = transaction.onabort = () => no(transaction.error);
     });
   } finally {
-    d.close();
+    otherDatabase.close();
   }
 }
 
 export const shelf = {
   list: async (): Promise<Meta[]> =>
-    (await tx<Meta[]>('readonly', (m) => m.getAll())).sort((a, b) => b.at - a.at),
-  meta: (k: string) => tx<Meta | undefined>('readonly', (m) => m.get(k)),
-  view: (k: string) => tx<string | undefined>('readonly', (_, v) => v.get(k)),
+    (await inTransaction<Meta[]>('readonly', (store) => store.getAll())).sort(
+      (first, second) => second.at - first.at,
+    ),
+  meta: (key: string) => inTransaction<Meta | undefined>('readonly', (store) => store.get(key)),
+  view: (key: string) => inTransaction<string | undefined>('readonly', (_, store) => store.get(key)),
   /** Les douze dernières suffisent ; au-delà on refait l'analyse. */
   async put(meta: Meta, view: string): Promise<void> {
-    const old = (await this.list()).filter((x) => x.key !== meta.key).slice(11);
+    const old = (await this.list()).filter((otherMeta) => otherMeta.key !== meta.key).slice(11);
 
-    await tx('readwrite', (m, v) => {
-      m.put(meta);
-      v.put(view, meta.key);
+    await inTransaction('readwrite', (store, otherStore) => {
+      store.put(meta);
+      otherStore.put(view, meta.key);
 
-      old.forEach((x) => {
-        m.delete(x.key);
-        v.delete(x.key);
+      old.forEach((meta) => {
+        store.delete(meta.key);
+        otherStore.delete(meta.key);
       });
     });
   },
   clear: () =>
-    tx('readwrite', (m, v) => {
-      m.clear();
-      v.clear();
+    inTransaction('readwrite', (store, otherStore) => {
+      store.clear();
+      otherStore.clear();
     }),
 };

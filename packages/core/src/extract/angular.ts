@@ -1,8 +1,17 @@
 // Ce qu'Angular et NgRx écrivent autrement qu'en classes : magasins SignalStore, champs injectés, tables de routes.
-import type { Arg, Fn, TypeDecl } from '../model.ts';
-import { annotation, compact, emptyFn, emptyType, fld, kids, mkField, type N } from './common.ts';
+import type { Argument, Callable, TypeDeclaration } from '../model.ts';
+import {
+  annotation,
+  compact,
+  emptyCallable,
+  emptyType,
+  field,
+  children,
+  makeField,
+  type SyntaxNode,
+} from './common.ts';
 
-const MAX_INIT_TEXT = 6000;
+const MAX_INITIALIZER_TEXT = 6000;
 
 const FUNCTION_NODE =
   /^(arrow_function|function_expression|function|function_declaration|method_definition)$/;
@@ -19,48 +28,49 @@ const STORE_FEATURE_WITH_FUNCTIONS = /^with(Methods|Hooks)$/;
 const STORE_FEATURE = /^with[A-Z]\w*$/;
 
 export interface Tools {
-  fill(fn: Fn, n: N): Fn;
-  readArgument(n: N): Arg;
+  fill(callable: Callable, node: SyntaxNode): Callable;
+  readArgument(node: SyntaxNode): Argument;
 }
 
-const isFn = (n: N | null | undefined): n is N => !!n && FUNCTION_NODE.test(n.type);
+const isFunction = (node: SyntaxNode | null | undefined): node is SyntaxNode =>
+  !!node && FUNCTION_NODE.test(node.type);
 
-const bare = (n: N | null | undefined): N | null => {
-  let x = n ?? null;
+const bare = (node: SyntaxNode | null | undefined): SyntaxNode | null => {
+  let bareNode = node ?? null;
 
-  while (x && WRAPPING_EXPRESSION.test(x.type)) x = kids(x)[0] ?? null;
+  while (bareNode && WRAPPING_EXPRESSION.test(bareNode.type)) bareNode = children(bareNode)[0] ?? null;
 
-  return x;
+  return bareNode;
 };
 
-const callee = (n: N | null) =>
-  n?.type === 'call_expression' ? (fld(n, 'function')?.text.replace(TYPE_ARGUMENTS, '') ?? '') : '';
+const callee = (node: SyntaxNode | null) =>
+  node?.type === 'call_expression' ? (field(node, 'function')?.text.replace(TYPE_ARGUMENTS, '') ?? '') : '';
 
 /** `inject(Foo)` : le champ est un Foo. `inject<Bar>(TOKEN)` : un Bar. */
-export function injected(v: N | null): string {
-  if (callee(v) !== 'inject') return '';
-  const typed = kids(kids(v).find((k) => k.type === 'type_arguments'))[0];
-  const first = kids(fld(v!, 'arguments'))[0];
+export function injected(node: SyntaxNode | null): string {
+  if (callee(node) !== 'inject') return '';
+  const typed = children(children(node).find((node) => node.type === 'type_arguments'))[0];
+  const first = children(field(node!, 'arguments'))[0];
 
   return typed ? compact(typed) : first?.type === 'identifier' ? first.text : '';
 }
 
 /** Une table de routes, quel que soit son nom : `const routes: Routes = […]`, `export default […] satisfies Routes`. */
-export const isRoutes = (type: string, v: N | null): boolean =>
+export const isRoutes = (type: string, node: SyntaxNode | null): boolean =>
   ROUTES_TYPE.test(type) ||
-  (v?.type === 'satisfies_expression' && ROUTES_TYPE.test(kids(v).at(-1)?.text ?? ''));
+  (node?.type === 'satisfies_expression' && ROUTES_TYPE.test(children(node).at(-1)?.text ?? ''));
 
 /** Ce que rend une fonction : l'objet de `() => ({…})` ou de son `return`. */
-function returned(f: N): { object: N | null; block: N | null } {
-  const body = bare(fld(f, 'body'));
+function returned(node: SyntaxNode): { object: SyntaxNode | null; block: SyntaxNode | null } {
+  const body = bare(field(node, 'body'));
 
   if (body?.type !== 'statement_block') return { object: body, block: null };
 
   return {
     object: bare(
-      kids(
-        kids(body)
-          .filter((k) => k.type === 'return_statement')
+      children(
+        children(body)
+          .filter((node) => node.type === 'return_statement')
           .at(-1),
       )[0],
     ),
@@ -75,91 +85,92 @@ interface Names {
   config?: { name?: string; members: Set<string>; prefix: string };
 }
 
-const swap = (text: string, n: Names): string => {
-  let s = text;
+const swap = (text: string, names: Names): string => {
+  let otherText = text;
 
-  for (const x of n.self) s = s.replace(new RegExp(`(?<![\\w$.'"])${x}\\b(?!\\s*:)`, 'g'), 'this');
-  if (n.members.size)
-    s = s.replace(
+  for (const item of names.self)
+    otherText = otherText.replace(new RegExp(`(?<![\\w$.'"])${item}\\b(?!\\s*:)`, 'g'), 'this');
+  if (names.members.size)
+    otherText = otherText.replace(
       new RegExp(
-        `(?<![\\w$.'"])(${[...n.members].map((m) => m.replace(DOLLARS, '\\$')).join('|')})\\b(?!\\s*:)`,
+        `(?<![\\w$.'"])(${[...names.members].map((member) => member.replace(DOLLARS, '\\$')).join('|')})\\b(?!\\s*:)`,
         'g',
       ),
       'this.$1',
     );
 
-  return s;
+  return otherText;
 };
 
 /** Récrit une fonction écrite dans une fabrique comme si c'était une méthode du magasin. */
-function asMethod(fn: Fn, n: Names): Fn {
-  for (const c of fn.calls) {
-    const cfg = n.config;
+function asMethod(callable: Callable, names: Names): Callable {
+  for (const call of callable.calls) {
+    const config = names.config;
 
     // `const loadOne = config.loadOne; … loadOne(id)`
     const alias =
-      c.receiver === undefined &&
-      cfg?.name &&
-      new RegExp(`^${cfg.name}\\.(\\w+)$`).exec(fn.locals[c.name]?.text ?? '')?.[1];
+      call.receiver === undefined &&
+      config?.name &&
+      new RegExp(`^${config.name}\\.(\\w+)$`).exec(callable.locals[call.name]?.text ?? '')?.[1];
 
     if (alias) {
-      c.receiver = 'this';
-      c.name = cfg!.prefix + alias;
+      call.receiver = 'this';
+      call.name = config!.prefix + alias;
       continue;
     }
 
     if (
-      cfg &&
-      ((c.receiver !== undefined && c.receiver === cfg.name) ||
-        (c.receiver === undefined && cfg.members.has(c.name)))
+      config &&
+      ((call.receiver !== undefined && call.receiver === config.name) ||
+        (call.receiver === undefined && config.members.has(call.name)))
     ) {
-      c.receiver = 'this';
-      c.name = cfg.prefix + c.name;
+      call.receiver = 'this';
+      call.name = config.prefix + call.name;
       continue;
     }
 
-    if (c.receiver === undefined) {
-      if (n.members.has(c.name)) c.receiver = 'this';
-    } else c.receiver = swap(c.receiver, n);
-    for (const a of c.argumentList) a.text = swap(a.text, n);
+    if (call.receiver === undefined) {
+      if (names.members.has(call.name)) call.receiver = 'this';
+    } else call.receiver = swap(call.receiver, names);
+    for (const argument of call.argumentList) argument.text = swap(argument.text, names);
   }
 
-  for (const l of fn.loops) l.over = swap(l.over, n);
-  for (const l of Object.values(fn.locals)) l.text = swap(l.text, n);
-  fn.body = swap(fn.body, n);
+  for (const loop of callable.loops) loop.over = swap(loop.over, names);
+  for (const local of Object.values(callable.locals)) local.text = swap(local.text, names);
+  callable.body = swap(callable.body, names);
 
-  return fn;
+  return callable;
 }
 
 /** Un magasin `signalStore(…)`, ou un morceau réutilisable `signalStoreFeature(…)`, lu comme une classe. */
 export function signalStore(
   name: string,
-  v: N | null,
+  node: SyntaxNode | null,
   file: string,
-  at: N,
-  root: N,
+  at: SyntaxNode,
+  root: SyntaxNode,
   tools: Tools,
-  owner?: N,
-): TypeDecl | undefined {
-  return new SignalStoreReader(root, tools, owner).run(name, v, file, at);
+  owner?: SyntaxNode,
+): TypeDeclaration | undefined {
+  return new SignalStoreReader(root, tools, owner).run(name, node, file, at);
 }
 
 class SignalStoreReader {
   private readonly tools: Tools;
-  private readonly owner: N | undefined;
-  private readonly root: N;
-  private type!: TypeDecl;
+  private readonly owner: SyntaxNode | undefined;
+  private readonly root: SyntaxNode;
+  private type!: TypeDeclaration;
   // `withX(config)` : ses appels à `config.load()` visent la fonction que donne le magasin.
   private config: Names['config'] | undefined;
 
-  constructor(root: N, tools: Tools, owner?: N) {
+  constructor(root: SyntaxNode, tools: Tools, owner?: SyntaxNode) {
     this.tools = tools;
     this.owner = owner;
     this.root = root;
   }
 
-  run(name: string, v: N | null, file: string, at: N): TypeDecl | undefined {
-    const kind = callee(v);
+  run(name: string, node: SyntaxNode | null, file: string, at: SyntaxNode): TypeDeclaration | undefined {
+    const kind = callee(node);
 
     if (kind !== 'signalStore' && kind !== 'signalStoreFeature') return undefined;
 
@@ -168,38 +179,40 @@ class SignalStoreReader {
     this.type.annotations = [annotation(kind, kind)];
 
     if (this.owner) {
-      const p = this.parametersOf(this.owner)[0];
-      const pat = p && (fld(p, 'pattern') ?? p);
+      const node = this.parametersOf(this.owner)[0];
+      const pattern = node && (field(node, 'pattern') ?? node);
 
-      if (pat)
+      if (pattern)
         this.config = {
-          name: pat.type === 'identifier' ? pat.text : undefined,
+          name: pattern.type === 'identifier' ? pattern.text : undefined,
           members: new Set(
-            pat.type === 'object_pattern' ? kids(pat).map((k) => k.text.split(KEY_END)[0]) : [],
+            pattern.type === 'object_pattern'
+              ? children(pattern).map((node) => node.text.split(KEY_END)[0])
+              : [],
           ),
           prefix: `$${name}$`,
         };
     }
 
-    kids(fld(v!, 'arguments')).forEach(this.feature);
+    children(field(node!, 'arguments')).forEach(this.feature);
 
     return this.type;
   }
 
-  private readonly feature = (x: N | null): void => {
-    const f = bare(x);
-    const kind = callee(f);
+  private readonly feature = (bareNode: SyntaxNode | null): void => {
+    const node = bare(bareNode);
+    const kind = callee(node);
 
-    if (!f || !kind) return;
-    const a = kids(fld(f, 'arguments'));
-    const first = bare(a[0]);
+    if (!node || !kind) return;
+    const nodes = children(field(node, 'arguments'));
+    const first = bare(nodes[0]);
 
     if (kind === 'withFeature') {
-      if (isFn(first)) {
-        const r = returned(first);
-        const n = this.names(first, r.block);
+      if (isFunction(first)) {
+        const store = returned(first);
+        const names = this.names(first, store.block);
 
-        this.custom(r.object, n);
+        this.custom(store.object, names);
       }
 
       return;
@@ -212,163 +225,178 @@ class SignalStoreReader {
     }
 
     if (kind === 'withEntities') {
-      for (const k of ['entities', 'entityMap', 'ids'])
-        this.add(mkField(k, '', f, { annotations: [annotation('état', '')] }));
+      for (const key of ['entities', 'entityMap', 'ids'])
+        this.add(makeField(key, '', node, { annotations: [annotation('état', '')] }));
 
       return;
     }
 
     if (!STORE_FEATURE_WITH_MEMBERS.test(kind)) {
-      this.custom(f, { self: [], members: new Set() });
+      this.custom(node, { self: [], members: new Set() });
 
       return;
     }
 
-    const r = isFn(first) ? returned(first) : { object: first, block: null };
+    const store = isFunction(first) ? returned(first) : { object: first, block: null };
 
-    const n: Names = isFn(first)
-      ? this.names(first, r.block)
+    const names: Names = isFunction(first)
+      ? this.names(first, store.block)
       : { self: [], members: new Set(), config: this.config };
 
-    this.readBlock(r, n);
+    this.readBlock(store, names);
 
-    for (const p of kids(r.object)) {
-      this.readProperty(p, kind, first, n);
+    for (const node of children(store.object)) {
+      this.readProperty(node, kind, first, names);
     }
   };
 
-  private readProperty(p: N, kind: string, first: N | null, n: Names): void {
+  private readProperty(node: SyntaxNode, kind: string, first: SyntaxNode | null, names: Names): void {
     const key =
-      (fld(p, 'key') ?? fld(p, 'name'))?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : '');
+      (field(node, 'key') ?? field(node, 'name'))?.text ??
+      (node.type === 'shorthand_property_identifier' ? node.text : '');
 
-    const val = p.type === 'method_definition' ? p : bare(fld(p, 'value'));
+    const value = node.type === 'method_definition' ? node : bare(field(node, 'value'));
 
     if (!key) return;
 
-    if (p.type === 'shorthand_property_identifier') {
-      const m = this.type.methods.find((q) => q.name === key);
+    if (node.type === 'shorthand_property_identifier') {
+      const callable = this.type.methods.find((callable) => callable.name === key);
 
-      if (m) m.visibility = 'public';
+      if (callable) callable.visibility = 'public';
 
       return;
     }
 
-    if (STORE_FEATURE_WITH_FUNCTIONS.test(kind) && isFn(val)) {
+    if (STORE_FEATURE_WITH_FUNCTIONS.test(kind) && isFunction(value)) {
       const own =
-        kind === 'withHooks' && !isFn(first)
-          ? { ...n, self: this.parametersOf(val).map((q) => (fld(q, 'pattern') ?? q).text) }
-          : n;
+        kind === 'withHooks' && !isFunction(first)
+          ? { ...names, self: this.parametersOf(value).map((node) => (field(node, 'pattern') ?? node).text) }
+          : names;
 
-      this.method(key, p, val, own);
-    } else if (val)
+      this.method(key, node, value, own);
+    } else if (value)
       this.add(
-        mkField(key, injected(val), p, {
-          initializer: swap(compact(val, MAX_INIT_TEXT), n),
+        makeField(key, injected(value), node, {
+          initializer: swap(compact(value, MAX_INITIALIZER_TEXT), names),
           visibility: key.startsWith('_') ? 'private' : 'public',
           annotations: kind === 'withComputed' ? [annotation('computed', '')] : [],
         }),
       );
   }
 
-  private readBlock(r: { object: N | null; block: N | null }, n: Names): void {
-    for (const k of kids(r.block)) {
-      if (isFn(k)) this.method(fld(k, 'name')!.text, k, k, n, true);
+  private readBlock(store: { object: SyntaxNode | null; block: SyntaxNode | null }, names: Names): void {
+    for (const node of children(store.block)) {
+      if (isFunction(node)) this.method(field(node, 'name')!.text, node, node, names, true);
 
-      for (const d of kids(k).filter((q) => q.type === 'variable_declarator')) {
-        const v = bare(fld(d, 'value'));
+      for (const otherNode of children(node).filter((node) => node.type === 'variable_declarator')) {
+        const innerNode = bare(field(otherNode, 'value'));
 
-        if (isFn(v)) this.method(fld(d, 'name')!.text, d, v, n, true);
-        else if (injected(v))
+        if (isFunction(innerNode))
+          this.method(field(otherNode, 'name')!.text, otherNode, innerNode, names, true);
+        else if (injected(innerNode))
           this.add(
-            mkField(fld(d, 'name')!.text, injected(v), d, { visibility: 'private', initializer: compact(v) }),
+            makeField(field(otherNode, 'name')!.text, injected(innerNode), otherNode, {
+              visibility: 'private',
+              initializer: compact(innerNode),
+            }),
           );
       }
     }
   }
 
-  private readState(first: N | null): void {
-    let o = isFn(first) ? returned(first).object : first;
+  private readState(first: SyntaxNode | null): void {
+    let node = isFunction(first) ? returned(first).object : first;
 
-    if (o?.type === 'identifier') o = this.objectNamed(o.text);
+    if (node?.type === 'identifier') node = this.objectNamed(node.text);
 
-    for (const p of kids(o)) {
-      const k = fld(p, 'key')?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : '');
+    for (const otherNode of children(node)) {
+      const key =
+        field(otherNode, 'key')?.text ??
+        (otherNode.type === 'shorthand_property_identifier' ? otherNode.text : '');
 
-      if (k)
+      if (key)
         this.add(
-          mkField(k, '', p, { initializer: compact(fld(p, 'value')), annotations: [annotation('état', '')] }),
-        );
-    }
-  }
-
-  private add(f: ReturnType<typeof mkField>): void {
-    if (!this.type.fields.some((x) => x.name === f.name)) this.type.fields.push(f);
-  }
-
-  private parametersOf(f: N): N[] {
-    return kids(fld(f, 'parameters') ?? fld(f, 'parameter'));
-  }
-
-  private names(f: N, block: N | null): Names {
-    const n: Names = { self: [], members: new Set(), config: this.config };
-
-    this.parametersOf(f).forEach((p, i) => {
-      const pat = fld(p, 'pattern') ?? (p.type === 'identifier' ? p : null);
-      // `(store, http = inject(Http))` : un service donné par défaut est un champ comme un autre.
-      const type = injected(fld(p, 'value'));
-
-      if (pat?.type === 'identifier' && i > 0) {
-        n.members.add(pat.text);
-
-        this.add(
-          mkField(pat.text, type || (fld(p, 'type')?.text.replace(TYPE_COLON, '') ?? ''), p, {
-            visibility: 'private',
-            initializer: compact(fld(p, 'value')),
+          makeField(key, '', otherNode, {
+            initializer: compact(field(otherNode, 'value')),
+            annotations: [annotation('état', '')],
           }),
         );
-      } else if (pat?.type === 'identifier') n.self.push(pat.text);
+    }
+  }
+
+  private add(field: ReturnType<typeof makeField>): void {
+    if (!this.type.fields.some((otherField) => otherField.name === field.name)) this.type.fields.push(field);
+  }
+
+  private parametersOf(node: SyntaxNode): SyntaxNode[] {
+    return children(field(node, 'parameters') ?? field(node, 'parameter'));
+  }
+
+  private names(node: SyntaxNode, block: SyntaxNode | null): Names {
+    const names: Names = { self: [], members: new Set(), config: this.config };
+
+    this.parametersOf(node).forEach((node, index) => {
+      const pattern = field(node, 'pattern') ?? (node.type === 'identifier' ? node : null);
+      // `(store, http = inject(Http))` : un service donné par défaut est un champ comme un autre.
+      const type = injected(field(node, 'value'));
+
+      if (pattern?.type === 'identifier' && index > 0) {
+        names.members.add(pattern.text);
+
+        this.add(
+          makeField(pattern.text, type || (field(node, 'type')?.text.replace(TYPE_COLON, '') ?? ''), node, {
+            visibility: 'private',
+            initializer: compact(field(node, 'value')),
+          }),
+        );
+      } else if (pattern?.type === 'identifier') names.self.push(pattern.text);
       else
-        for (const k of kids(pat))
-          n.members.add((k.type === 'pair_pattern' ? fld(k, 'key')! : k).text.split(VALUE_START)[0]);
+        for (const node of children(pattern))
+          names.members.add(
+            (node.type === 'pair_pattern' ? field(node, 'key')! : node).text.split(VALUE_START)[0],
+          );
     });
 
-    for (const k of kids(block)) {
-      if (k.type === 'function_declaration') n.members.add(fld(k, 'name')!.text);
-      for (const d of kids(k).filter((x) => x.type === 'variable_declarator'))
-        if (isFn(fld(d, 'value')) || injected(fld(d, 'value'))) n.members.add(fld(d, 'name')!.text);
+    for (const node of children(block)) {
+      if (node.type === 'function_declaration') names.members.add(field(node, 'name')!.text);
+      for (const otherNode of children(node).filter((bareNode) => bareNode.type === 'variable_declarator'))
+        if (isFunction(field(otherNode, 'value')) || injected(field(otherNode, 'value')))
+          names.members.add(field(otherNode, 'name')!.text);
     }
 
-    return n;
+    return names;
   }
 
-  private method(key: string, at: N, f: N, n: Names, hidden = false): void {
-    const m = asMethod(this.tools.fill(emptyFn(key, 'method', at), f), n);
+  private method(key: string, at: SyntaxNode, node: SyntaxNode, names: Names, hidden = false): void {
+    const callable = asMethod(this.tools.fill(emptyCallable(key, 'method', at), node), names);
 
-    if (hidden || key.startsWith('_') || key.startsWith('$')) m.visibility = 'private';
-    if (!this.type.methods.some((x) => x.name === key)) this.type.methods.push(m);
+    if (hidden || key.startsWith('_') || key.startsWith('$')) callable.visibility = 'private';
+    if (!this.type.methods.some((callable) => callable.name === key)) this.type.methods.push(callable);
   }
 
-  private objectNamed(id: string): N | null {
+  private objectNamed(id: string): SyntaxNode | null {
     for (const scope of [this.owner, this.root])
-      for (const d of scope?.descendantsOfType('variable_declarator') ?? [])
-        if (d && fld(d, 'name')?.text === id) return bare(fld(d, 'value'));
+      for (const node of scope?.descendantsOfType('variable_declarator') ?? [])
+        if (node && field(node, 'name')?.text === id) return bare(field(node, 'value'));
 
     return null;
   }
 
   /** `withServerResource({ load: () => … })` : un parent, et les fonctions qu'on lui confie. */
-  private custom(f: N | null, n: Names): void {
-    const name = callee(f);
+  private custom(node: SyntaxNode | null, names: Names): void {
+    const name = callee(node);
 
     if (!STORE_FEATURE.test(name)) return;
     if (!this.type.extends.includes(name)) this.type.extends.push(name);
 
-    for (const a of kids(fld(f!, 'arguments')))
-      for (const p of kids(bare(a))) {
-        const v = p.type === 'method_definition' ? p : bare(fld(p, 'value'));
-        const k = (fld(p, 'key') ?? fld(p, 'name'))?.text;
+    for (const otherNode of children(field(node!, 'arguments')))
+      for (const innerNode of children(bare(otherNode))) {
+        const nestedNode =
+          innerNode.type === 'method_definition' ? innerNode : bare(field(innerNode, 'value'));
+        const key = (field(innerNode, 'key') ?? field(innerNode, 'name'))?.text;
 
-        if (k && isFn(v)) this.method(`$${name}$${k}`, p, v, { ...n, config: this.config }, true);
+        if (key && isFunction(nestedNode))
+          this.method(`$${name}$${key}`, innerNode, nestedNode, { ...names, config: this.config }, true);
       }
   }
 }

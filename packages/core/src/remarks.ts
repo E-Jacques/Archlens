@@ -44,22 +44,28 @@ export const GUIDE = [
 
 export type Scope =
   'membre' | 'plusieurs membres d’une classe' | 'classe' | 'module' | 'fichier' | 'plusieurs éléments';
-const member = (t: Target) => MEMBER_NATURE.test(t.nature);
+const member = (target: Target) => MEMBER_NATURE.test(target.nature);
 
 /** Ce que vise une remarque, dans son ensemble. */
-export function scopeOf(ts: Target[]): Scope {
-  const [t] = ts;
+export function scopeOf(targets: Target[]): Scope {
+  const [target] = targets;
 
-  if (ts.length === 1)
-    return member(t)
+  if (targets.length === 1)
+    return member(target)
       ? 'membre'
-      : t.nature === 'classe'
+      : target.nature === 'classe'
         ? 'classe'
-        : t.nature === 'module'
+        : target.nature === 'module'
           ? 'module'
           : 'fichier';
 
-  return ts.every((x) => member(x) && x.classe && x.classe === t.classe && x.fichier === t.fichier)
+  return targets.every(
+    (otherTarget) =>
+      member(otherTarget) &&
+      otherTarget.classe &&
+      otherTarget.classe === target.classe &&
+      otherTarget.fichier === target.fichier,
+  )
     ? 'plusieurs membres d’une classe'
     : 'plusieurs éléments';
 }
@@ -72,13 +78,13 @@ export function remarksFile(from: Origin, remarks: Remark[], now = new Date()): 
       mode_emploi: GUIDE,
       ...from,
       ecrit_le: now.toISOString(),
-      remarques: remarks.map((r) => ({
-        id: r.id,
-        portee: scopeOf(r.elements),
-        texte: r.texte,
-        elements: r.elements,
-        le: r.le,
-        ...(r.envoyee?.length ? { publiee: r.envoyee } : {}),
+      remarques: remarks.map((remark) => ({
+        id: remark.id,
+        portee: scopeOf(remark.elements),
+        texte: remark.texte,
+        elements: remark.elements,
+        le: remark.le,
+        ...(remark.envoyee?.length ? { publiee: remark.envoyee } : {}),
       })),
     },
     null,
@@ -99,24 +105,24 @@ export function linesOf(patch: string | undefined): Set<number> {
   const out = new Set<number>();
   let at = 0;
 
-  for (const l of (patch ?? '').split('\n')) {
-    const m = HUNK_HEADER.exec(l);
+  for (const line of (patch ?? '').split('\n')) {
+    const match = HUNK_HEADER.exec(line);
 
-    if (m) {
-      at = Number(m[1]);
+    if (match) {
+      at = Number(match[1]);
       continue;
     }
 
-    if (at && (l[0] === '+' || l[0] === ' ')) out.add(at++);
+    if (at && (line[0] === '+' || line[0] === ' ')) out.add(at++);
   }
 
   return out;
 }
 
-const called = (t: Target) => `\`${t.classe ? `${t.classe}.` : ''}${t.nom}\``;
+const called = (target: Target) => `\`${target.classe ? `${target.classe}.` : ''}${target.nom}\``;
 
-const whereIs = (t: Target) =>
-  `${called(t)} (${t.nature}${t.statut === 'retiré' ? ', absent de la branche' : ''}, \`${t.fichier}${t.ligne ? `:${t.ligne}` : ''}\`)`;
+const whereIs = (target: Target) =>
+  `${called(target)} (${target.nature}${target.statut === 'retiré' ? ', absent de la branche' : ''}, \`${target.fichier}${target.ligne ? `:${target.ligne}` : ''}\`)`;
 
 /**
  * Où va une remarque :
@@ -125,47 +131,48 @@ const whereIs = (t: Target) =>
  * - tout autre mélange : en commentaire général.
  * Quand GitHub ne permet pas la place voulue, on prend la suivante : la ligne, puis le fichier, puis le commentaire général.
  */
-export function place(r: Pick<Remark, 'texte' | 'elements'>, can: Commentable): Placement[] {
-  const scope = scopeOf(r.elements);
+export function place(remark: Pick<Remark, 'texte' | 'elements'>, can: Commentable): Placement[] {
+  const scope = scopeOf(remark.elements);
 
-  const general = (ts: Target[]): Placement => ({
+  const general = (targets: Target[]): Placement => ({
     sur: 'général',
-    corps: `${r.texte}\n\n${ts.length > 1 ? `Concerne :\n${ts.map((t) => `- ${whereIs(t)}`).join('\n')}` : `Concerne ${whereIs(ts[0])}.`}`,
+    corps: `${remark.texte}\n\n${targets.length > 1 ? `Concerne :\n${targets.map((target) => `- ${whereIs(target)}`).join('\n')}` : `Concerne ${whereIs(targets[0])}.`}`,
   });
 
-  if (scope === 'plusieurs éléments') return [general(r.elements)];
+  if (scope === 'plusieurs éléments') return [general(remark.elements)];
   const out: Placement[] = [];
   const lost: Target[] = [];
 
-  for (const t of r.elements) {
-    const lines = can.get(t.fichier);
+  for (const target of remark.elements) {
+    const lines = can.get(target.fichier);
 
     if (!lines) {
-      lost.push(t);
+      lost.push(target);
       continue;
     }
 
-    const precise = t.nature !== 'classe' && t.nature !== 'module' && t.nature !== 'fichier';
+    const precise = target.nature !== 'classe' && target.nature !== 'module' && target.nature !== 'fichier';
     let line: number | undefined;
 
-    if (precise && t.ligne)
-      for (let i = t.ligne; i <= (t.fin ?? t.ligne) && line === undefined; i++) if (lines.has(i)) line = i;
+    if (precise && target.ligne)
+      for (let index = target.ligne; index <= (target.fin ?? target.ligne) && line === undefined; index++)
+        if (lines.has(index)) line = index;
 
     if (line !== undefined)
       out.push({
         sur: 'ligne',
-        fichier: t.fichier,
+        fichier: target.fichier,
         ligne: line,
-        corps: line === t.ligne ? r.texte : `${called(t)} : ${r.texte}`,
+        corps: line === target.ligne ? remark.texte : `${called(target)} : ${remark.texte}`,
       });
     else {
       const who = precise
-        ? `${called(t)}${t.ligne ? ` (ligne ${t.ligne})` : ''} : `
-        : t.nature === 'fichier'
+        ? `${called(target)}${target.ligne ? ` (ligne ${target.ligne})` : ''} : `
+        : target.nature === 'fichier'
           ? ''
-          : `${t.nature === 'module' ? 'Module' : 'Classe'} ${called(t)} : `;
+          : `${target.nature === 'module' ? 'Module' : 'Classe'} ${called(target)} : `;
 
-      out.push({ sur: 'fichier', fichier: t.fichier, corps: who + r.texte });
+      out.push({ sur: 'fichier', fichier: target.fichier, corps: who + remark.texte });
     }
   }
 

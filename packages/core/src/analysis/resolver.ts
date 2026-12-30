@@ -1,6 +1,6 @@
 import { CLOSING, OPENING } from '../text.ts';
-import type { Arg, Call, FileFacts, Fn, TypeDecl } from '../model.ts';
-import { idents, type Index } from './index.ts';
+import type { Argument, Call, FileFacts, Callable, TypeDeclaration } from '../model.ts';
+import { identifiers, type Index } from './index.ts';
 
 /** Profondeur de recherche : au-delà, les renvois tournent sans doute en rond. */
 const MAX_TYPE_DEPTH = 6;
@@ -59,14 +59,14 @@ const OWNER_AND_MEMBER = /^(.*)(?:\.|::)([#\w$]+)$/;
 /** Une méthode ou une fonction du dépôt. `self` : la classe de l'objet, qui peut hériter de la méthode. */
 export interface Target {
   file: FileFacts;
-  callable: Fn;
-  owner?: TypeDecl;
-  self?: TypeDecl;
-  via?: TypeDecl;
+  callable: Callable;
+  owner?: TypeDeclaration;
+  self?: TypeDeclaration;
+  via?: TypeDeclaration;
 }
 /** Classe d'une expression. `box` : c'est une collection ou un Optional de cette classe. `cls` : la classe elle-même. */
-interface Val {
-  type: TypeDecl;
+interface Value {
+  type: TypeDeclaration;
   box?: boolean;
 }
 
@@ -82,75 +82,81 @@ const UNBOX =
 const DOUBLE = /^(InMemory|Fake|Mock|Stub|Dummy|Noop)|(Mock|Fake|Stub|InMemory|Double)$/;
 
 /** Un double de test, par son nom ou son dossier. */
-export const isDouble = (t: TypeDecl): boolean => DOUBLE.test(t.name) || TEST_DOUBLE_PATH.test(t.file);
+export const isDouble = (type: TypeDeclaration): boolean =>
+  DOUBLE.test(type.name) || TEST_DOUBLE_PATH.test(type.file);
 export const isLambda = (text: string) => INLINE_FUNCTION.test(text);
-export const isRef = (text: string) => REFERENCE.test(text) && !LITERAL_WORD.test(text);
+export const isReference = (text: string) => REFERENCE.test(text) && !LITERAL_WORD.test(text);
 
 /** Coupe `a.b(c.d()).e` en `a`, `b(c.d())`, `e`. */
 function segments(text: string): string[] {
   const out: string[] = [];
-  let cur = '';
+  let current = '';
   let depth = 0;
   let quote = '';
 
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index];
 
     if (quote) {
-      cur += c;
-      if (c === '\\') cur += text[++i] ?? '';
-      else if (c === quote) quote = '';
+      current += character;
+      if (character === '\\') current += text[++index] ?? '';
+      else if (character === quote) quote = '';
       continue;
     }
 
-    if (c === '"' || c === '`' || (c === "'" && text.indexOf("'", i + 1) > 0)) {
-      quote = c;
-      cur += c;
+    if (character === '"' || character === '`' || (character === "'" && text.indexOf("'", index + 1) > 0)) {
+      quote = character;
+      current += character;
       continue;
     }
 
-    if (OPENING.includes(c)) depth++;
-    if (CLOSING.includes(c)) depth--;
-    if (!depth && (c === '.' || (c === ':' && text[i + 1] === ':') || (c === '?' && text[i + 1] === '.'))) {
-      if (c !== '.') i++;
-      out.push(cur);
-      cur = '';
-    } else cur += c;
+    if (OPENING.includes(character)) depth++;
+    if (CLOSING.includes(character)) depth--;
+    if (
+      !depth &&
+      (character === '.' ||
+        (character === ':' && text[index + 1] === ':') ||
+        (character === '?' && text[index + 1] === '.'))
+    ) {
+      if (character !== '.') index++;
+      out.push(current);
+      current = '';
+    } else current += character;
   }
 
-  out.push(cur);
+  out.push(current);
 
-  return out.map((s) => s.trim()).filter(Boolean);
+  return out.map((text) => text.trim()).filter(Boolean);
 }
 
 /** Arguments génériques de premier niveau : `Map<K, List<V>>` → `K`, `List<V>`. */
 function generics(text: string): string[] {
-  const a = text.indexOf('<');
-  const b = text.lastIndexOf('>');
+  const start = text.indexOf('<');
+  const end = text.lastIndexOf('>');
 
-  if (a < 0 || b < a) return [];
+  if (start < 0 || end < start) return [];
   const out: string[] = [];
-  let cur = '';
-  let d = 0;
+  let current = '';
+  let depth = 0;
 
-  for (const c of text.slice(a + 1, b)) {
-    if (c === '<' || OPENING.includes(c)) d++;
-    if (c === '>' || CLOSING.includes(c)) d--;
-    if (c === ',' && !d) {
-      out.push(cur);
-      cur = '';
-    } else cur += c;
+  for (const character of text.slice(start + 1, end)) {
+    if (character === '<' || OPENING.includes(character)) depth++;
+    if (character === '>' || CLOSING.includes(character)) depth--;
+    if (character === ',' && !depth) {
+      out.push(current);
+      current = '';
+    } else current += character;
   }
 
-  return [...out, cur].map((s) => s.trim()).filter(Boolean);
+  return [...out, current].map((text) => text.trim()).filter(Boolean);
 }
 
 interface NameInScopeInput {
-  callable: Fn;
+  callable: Callable;
   id: string;
   at: Target;
   depth: number;
-  owner: TypeDecl | undefined;
+  owner: TypeDeclaration | undefined;
   file: FileFacts;
 }
 
@@ -158,46 +164,46 @@ const NEW_PREFIX = 'new ';
 
 /** Début d'une expression : sa valeur, et l'indice du dernier segment consommé. */
 interface Start {
-  value: Val | undefined;
+  value: Value | undefined;
   index: number;
 }
 
-const start = (t: TypeDecl | undefined): Start => ({ value: t && { type: t }, index: 0 });
+const start = (type: TypeDeclaration | undefined): Start => ({ value: type && { type: type }, index: 0 });
 
 interface CallOnSelfInput {
   at: Target;
-  call: Pick<Call, 'name' | 'receiver' | 'isNew'> & { argumentList: Arg[] };
+  call: Pick<Call, 'name' | 'receiver' | 'isNew'> & { argumentList: Argument[] };
   argumentCount: number;
-  owner: TypeDecl | undefined;
+  owner: TypeDeclaration | undefined;
   file: FileFacts;
 }
 
 export class Resolver {
   readonly #index: Index;
-  constructor(ix: Index) {
-    this.#index = ix;
+  constructor(index: Index) {
+    this.#index = index;
   }
 
   type(
     text: string | undefined,
     file: string,
-    params: Record<string, string> = {},
+    parameters: Record<string, string> = {},
     depth = 0,
-  ): Val | undefined {
+  ): Value | undefined {
     if (!text || depth > MAX_TYPE_DEPTH) return undefined;
 
-    const s = text.trim().replace(TYPE_MODIFIERS, '');
+    const otherText = text.trim().replace(TYPE_MODIFIERS, '');
 
-    if (PARENTHESIZED.test(s)) return this.type(s.slice(1, -1), file, params, depth + 1);
+    if (PARENTHESIZED.test(otherText)) return this.type(otherText.slice(1, -1), file, parameters, depth + 1);
 
-    if (ARRAY_SUFFIX.test(s)) {
-      const v = this.type(s.slice(0, -2), file, params, depth + 1);
+    if (ARRAY_SUFFIX.test(otherText)) {
+      const value = this.type(otherText.slice(0, -2), file, parameters, depth + 1);
 
-      return v && { type: v.type, box: true };
+      return value && { type: value.type, box: true };
     }
 
-    const name = TYPE_NAME.exec(s)?.[0].split(PATH_SEPARATOR).pop() ?? '';
-    const own = params[name] ? undefined : this.#index.resolve(name, file);
+    const name = TYPE_NAME.exec(otherText)?.[0].split(PATH_SEPARATOR).pop() ?? '';
+    const own = parameters[name] ? undefined : this.#index.resolve(name, file);
 
     if (own) {
       // `type LoanId = Loan['id']` ou `type Repo = JpaRepo` : on suit l'alias simple.
@@ -206,20 +212,20 @@ export class Resolver {
       return (alias && SIMPLE_NAME.test(alias) && this.type(alias, own.file, {}, depth + 1)) || { type: own };
     }
 
-    if (params[name]) return this.type(params[name], file, {}, depth + 1);
-    const args = generics(s);
+    if (parameters[name]) return this.type(parameters[name], file, {}, depth + 1);
+    const argumentList = generics(otherText);
 
     if (BOX.test(name) || THIN.test(name)) {
-      const v = this.type(args.at(MAP_SUFFIX.test(name) ? -1 : 0), file, params, depth + 1);
+      const value = this.type(argumentList.at(MAP_SUFFIX.test(name) ? -1 : 0), file, parameters, depth + 1);
 
-      return v && { type: v.type, box: v.box || BOX.test(name) };
+      return value && { type: value.type, box: value.box || BOX.test(name) };
     }
 
-    if (UNION.test(s) && !args.length)
-      for (const p of s.split('|')) {
-        const v = this.type(p, file, params, depth + 1);
+    if (UNION.test(otherText) && !argumentList.length)
+      for (const part of otherText.split('|')) {
+        const value = this.type(part, file, parameters, depth + 1);
 
-        if (v) return v;
+        if (value) return value;
       }
 
     return undefined;
@@ -227,62 +233,74 @@ export class Resolver {
 
   /** Méthode d'une classe ou de ses parents ; à nombre d'arguments égal si elle est surchargée. */
   #own(
-    t: TypeDecl,
+    type: TypeDeclaration,
     name: string,
-    argc?: number,
+    argumentCount?: number,
     seen = new Set<string>(),
-  ): { callable: Fn; owner: TypeDecl } | undefined {
-    if (seen.has(t.id)) return undefined;
-    seen.add(t.id);
-    const c = t.methods.filter((m) => m.name === name && m.kind === 'method');
-    const concrete = c.filter((m) => !m.isAbstract);
-    const pool = concrete.length ? concrete : c;
-    const fn = (argc === undefined ? undefined : pool.find((m) => m.parameters.length === argc)) ?? pool[0];
+  ): { callable: Callable; owner: TypeDeclaration } | undefined {
+    if (seen.has(type.id)) return undefined;
+    seen.add(type.id);
+    const candidates = type.methods.filter(
+      (callable) => callable.name === name && callable.kind === 'method',
+    );
+    const concrete = candidates.filter((callable) => !callable.isAbstract);
+    const pool = concrete.length ? concrete : candidates;
+    const callable =
+      (argumentCount === undefined
+        ? undefined
+        : pool.find((callable) => callable.parameters.length === argumentCount)) ?? pool[0];
 
-    if (fn && !fn.isAbstract) return { callable: fn, owner: t };
-    let open: { callable: Fn; owner: TypeDecl } | undefined = fn && { callable: fn, owner: t };
+    if (callable && !callable.isAbstract) return { callable: callable, owner: type };
+    let open: { callable: Callable; owner: TypeDeclaration } | undefined = callable && {
+      callable: callable,
+      owner: type,
+    };
 
-    for (const s of this.#index.supers(t)) {
-      const m = this.#own(s, name, argc, seen);
+    for (const otherType of this.#index.supers(type)) {
+      const found = this.#own(otherType, name, argumentCount, seen);
 
-      if (m && !m.callable.isAbstract) return m;
-      open ??= m;
+      if (found && !found.callable.isAbstract) return found;
+      open ??= found;
     }
 
     return open;
   }
 
   /** La méthode que l'appel atteint : l'implémentation d'une interface quand elle est la seule. */
-  method(t: TypeDecl, name: string, argc?: number): Target | undefined {
-    const at = (m: { callable: Fn; owner: TypeDecl }, self: TypeDecl, via?: TypeDecl): Target => ({
-      file: this.#index.homeOf(m.owner, m.callable),
-      callable: m.callable,
-      owner: m.owner,
+  method(type: TypeDeclaration, name: string, argumentCount?: number): Target | undefined {
+    const at = (
+      found: { callable: Callable; owner: TypeDeclaration },
+      self: TypeDeclaration,
+      via?: TypeDeclaration,
+    ): Target => ({
+      file: this.#index.homeOf(found.owner, found.callable),
+      callable: found.callable,
+      owner: found.owner,
       self,
       via,
     });
 
-    const m = this.#own(t, name, argc);
+    const found = this.#own(type, name, argumentCount);
 
-    if (!m) return undefined;
-    if (!m.callable.isAbstract && !t.isAbstract) return at(m, t);
+    if (!found) return undefined;
+    if (!found.callable.isAbstract && !type.isAbstract) return at(found, type);
 
     const all = this.#index
-      .allSubs(t)
-      .filter((s) => !s.isAbstract)
+      .allSubtypes(type)
+      .filter((type) => !type.isAbstract)
       .flatMap((subject) => {
-        const x = this.#own(subject, name, argc);
+        const callable = this.#own(subject, name, argumentCount);
 
-        return x && !x.callable.isAbstract ? [{ s: subject, x }] : [];
+        return callable && !callable.callable.isAbstract ? [{ s: subject, x: callable }] : [];
       });
 
     // Un double de test ne compte pas quand une vraie implémentation existe.
-    const kept = all.filter(({ s }) => !isDouble(s));
+    const kept = all.filter(({ s: type }) => !isDouble(type));
     const real = kept.length ? kept : all;
 
-    if (real.length === 1) return at(real[0].x, real[0].s, t);
+    if (real.length === 1) return at(real[0].x, real[0].s, type);
 
-    return at(m, t);
+    return at(found, type);
   }
 
   /** Fonction ou constante exportée d'un fichier TypeScript, à travers ses réexports. */
@@ -290,55 +308,58 @@ export class Resolver {
     file: FileFacts | undefined,
     name: string,
     seen = new Set<string>(),
-  ): { file: FileFacts; callable?: Fn; value?: string } | undefined {
+  ): { file: FileFacts; callable?: Callable; value?: string } | undefined {
     if (!file || seen.has(file.path)) return undefined;
     seen.add(file.path);
-    const real = file.reexports.find((r) => !r.source && r.local === name)?.name ?? name;
-    const fn = file.functions.find((f) => f.name === real);
+    const real = file.reexports.find((imported) => !imported.source && imported.local === name)?.name ?? name;
+    const callable = file.functions.find((callable) => callable.name === real);
 
-    if (fn) return { file, callable: fn };
+    if (callable) return { file, callable: callable };
     if (file.top.locals[real]) return { file, value: real };
 
-    for (const r of file.reexports) {
-      if (!r.source || (r.local !== name && r.local !== '*')) continue;
+    for (const imported of file.reexports) {
+      if (!imported.source || (imported.local !== name && imported.local !== '*')) continue;
 
-      const x = this.exported(
-        this.#index.resolveTsImport(r.source, file.path)?.file,
-        r.local === '*' ? name : r.name,
+      const callable = this.exported(
+        this.#index.resolveTsImport(imported.source, file.path)?.file,
+        imported.local === '*' ? name : imported.name,
         seen,
       );
 
-      if (x) return x;
+      if (callable) return callable;
     }
 
     return undefined;
   }
   #imported(name: string, file: FileFacts) {
-    const i = file.lang === 'typescript' && file.imports.find((x) => x.local === name);
+    const imported = file.lang === 'typescript' && file.imports.find((imported) => imported.local === name);
 
-    return i && i.name !== '*'
-      ? this.exported(this.#index.resolveTsImport(i.source, file.path)?.file, i.name)
+    return imported && imported.name !== '*'
+      ? this.exported(this.#index.resolveTsImport(imported.source, file.path)?.file, imported.name)
       : undefined;
   }
 
   /** Fonction hors classe. `path` : le module qui la qualifie. */
   #function(name: string, file: FileFacts, path?: string): Target | undefined {
     if (path === undefined) {
-      const own = file.functions.find((f) => f.name === name);
+      const own = file.functions.find((callable) => callable.name === name);
 
       if (own) return { file, callable: own };
-      const x = this.#imported(name, file);
+      const callable = this.#imported(name, file);
 
-      if (x?.callable) return { file: x.file, callable: x.callable };
+      if (callable?.callable) return { file: callable.file, callable: callable.callable };
     } else if (file.lang === 'typescript') {
-      const i = file.imports.find((x) => x.local === path && x.name === '*');
-      const x = i && this.exported(this.#index.resolveTsImport(i.source, file.path)?.file, name);
+      const imported = file.imports.find((imported) => imported.local === path && imported.name === '*');
+      const callable =
+        imported && this.exported(this.#index.resolveTsImport(imported.source, file.path)?.file, name);
 
-      return x?.callable && { file: x.file, callable: x.callable };
+      return callable?.callable && { file: callable.file, callable: callable.callable };
     }
 
     if (file.lang !== 'rust') return undefined;
-    const use = file.imports.find((i) => i.local === (path === undefined ? name : path.split('::')[0]));
+    const use = file.imports.find(
+      (imported) => imported.local === (path === undefined ? name : path.split('::')[0]),
+    );
 
     if (path === undefined && !use) return undefined;
 
@@ -349,57 +370,67 @@ export class Resolver {
     ).split('::');
 
     const crate = this.#index.projects.find(
-      (p) => p.build === 'cargo' && p.name.replace(DASHES, '_') === full[0],
+      (project) => project.build === 'cargo' && project.name.replace(DASHES, '_') === full[0],
     );
 
     const real = path === undefined ? use!.name : name;
 
-    const c = this.#index.files
-      .filter((f) => f.lang === 'rust' && f.project === (crate?.id ?? file.project))
-      .flatMap((f) => f.functions.filter((x) => x.name === real).map((callable) => ({ file: f, callable })));
+    const candidates = this.#index.files
+      .filter((otherFile) => otherFile.lang === 'rust' && otherFile.project === (crate?.id ?? file.project))
+      .flatMap((file) =>
+        file.functions
+          .filter((callable) => callable.name === real)
+          .map((callable) => ({ file: file, callable })),
+      );
 
-    const mod = full.at(-1)!;
+    const module = full.at(-1)!;
 
     return (
-      c.find((x) => x.file.module.split('::').at(-1) === mod) ??
-      (c.length === 1 && (crate || CRATE_PATH_ROOT.test(full[0])) ? c[0] : undefined)
+      candidates.find((callable) => callable.file.module.split('::').at(-1) === module) ??
+      (candidates.length === 1 && (crate || CRATE_PATH_ROOT.test(full[0])) ? candidates[0] : undefined)
     );
   }
 
   /** Classe d'une variable, d'un champ ou du résultat d'une suite d'appels. */
-  value(text: string, at: Target, depth = 0): Val | undefined {
+  value(text: string, at: Target, depth = 0): Value | undefined {
     if (depth > MAX_LOOKUP_DEPTH) return undefined;
-    const { text: s, free } = stripWrappers(text);
+    const { text: otherText, free } = stripWrappers(text);
 
-    const as = TYPE_CAST.exec(s);
+    const as = TYPE_CAST.exec(otherText);
 
     if (as && as[2] !== 'const') return this.type(as[2], at.file.path);
-    if (isLambda(s)) return undefined;
-    const made = NEW_TYPE.exec(s);
-    const segs = segments(made ? s.replace(NEW_KEYWORD, '') : s);
+    if (isLambda(otherText)) return undefined;
+    const made = NEW_TYPE.exec(otherText);
+    const otherSegments = segments(made ? otherText.replace(NEW_KEYWORD, '') : otherText);
 
     // `new a.b.Foo()` : le nom qualifié ne fait qu'un.
-    if (made) segs.splice(0, made[1].split('.').length, `new ${made[1].split('.').pop()}`);
-    const first = segs[0] ?? '';
-    let { value: v, index: i } = this.#start(segs, at, depth);
+    if (made) otherSegments.splice(0, made[1].split('.').length, `new ${made[1].split('.').pop()}`);
+    const first = otherSegments[0] ?? '';
+    let { value: value, index: index } = this.#start(otherSegments, at, depth);
 
-    if (!v && at.file.lang === 'rust' && segs.length > 1 && LOWERCASE_START.test(first) && s.includes('::'))
-      ({ value: v, index: i } = this.#rustPath(segs, at.file, depth));
+    if (
+      !value &&
+      at.file.lang === 'rust' &&
+      otherSegments.length > 1 &&
+      LOWERCASE_START.test(first) &&
+      otherText.includes('::')
+    )
+      ({ value: value, index: index } = this.#rustPath(otherSegments, at.file, depth));
 
-    if (INDEX_ACCESS.test(first) && v && i === 0) v = { type: v.type };
+    if (INDEX_ACCESS.test(first) && value && index === 0) value = { type: value.type };
 
-    for (const seg of segs.slice(i + 1)) {
-      if (!v) return undefined;
-      v = this.#member(v, seg, at.file, depth);
+    for (const segment of otherSegments.slice(index + 1)) {
+      if (!value) return undefined;
+      value = this.#member(value, segment, at.file, depth);
     }
 
-    return v && free && !v.box ? { type: v.type } : v;
+    return value && free && !value.box ? { type: value.type } : value;
   }
 
   /** Ce que désigne le premier segment, et l'indice du dernier segment qu'il a consommé. */
-  #start(segs: string[], at: Target, depth: number): Start {
+  #start(segments: string[], at: Target, depth: number): Start {
     const { file, owner } = at;
-    const first = segs[0] ?? '';
+    const first = segments[0] ?? '';
     const id = LEADING_NAME.exec(first)?.[0] ?? '';
 
     if (first.startsWith(NEW_PREFIX))
@@ -411,267 +442,294 @@ export class Resolver {
     if (OPENING_PARENTHESIS.test(first))
       return { value: this.value(first.replace(OUTER_PARENTHESES, ''), at, depth + 1), index: 0 };
 
-    if (id === 'this' || id === 'self') return this.#startOnSelf(segs, at.self ?? owner, id);
+    if (id === 'this' || id === 'self') return this.#startOnSelf(segments, at.self ?? owner, id);
     if (id === 'super') return start(owner && this.#index.supers(owner)[0]);
 
     // `useCart.getState().clear()` : un magasin Zustand, hors d'un composant.
-    const store = GET_STATE_CALL.test(segs[1] ?? '') && this.#index.resolve(id, file.path);
+    const store = GET_STATE_CALL.test(segments[1] ?? '') && this.#index.resolve(id, file.path);
 
     if (store) return { value: { type: store }, index: 1 };
 
     if (first.includes('(')) {
-      const r = this.call({ name: id, argumentList: [] }, at, depth + 1);
+      const target = this.call({ name: id, argumentList: [] }, at, depth + 1);
 
-      return { value: r && this.result(r, depth + 1), index: 0 };
+      return { value: target && this.result(target, depth + 1), index: 0 };
     }
 
     return { value: this.#name(id, at, depth), index: 0 };
   }
 
-  #startOnSelf(segs: string[], self: TypeDecl | undefined, id: string): Start {
-    if (id !== segs[0] || !segs[1] || segs[1].includes('(') || !self) return start(self);
-    const v = this.#field(self, segs[1].replace(INDEX_SUFFIX, ''));
+  #startOnSelf(segments: string[], self: TypeDeclaration | undefined, id: string): Start {
+    if (id !== segments[0] || !segments[1] || segments[1].includes('(') || !self) return start(self);
+    const value = this.#field(self, segments[1].replace(INDEX_SUFFIX, ''));
 
-    return { value: OPENING_BRACKET.test(segs[1]) && v ? { type: v.type } : v, index: 1 };
+    return { value: OPENING_BRACKET.test(segments[1]) && value ? { type: value.type } : value, index: 1 };
   }
 
   /** `pricing::total(…)`, `orders::Order::new(…)` */
-  #rustPath(segs: string[], file: FileFacts, depth: number): Start {
-    const k = segs.findIndex((x) => UPPERCASE_START.test(x));
+  #rustPath(segments: string[], file: FileFacts, depth: number): Start {
+    const index = segments.findIndex((segment) => UPPERCASE_START.test(segment));
 
-    if (k > 0) return { ...start(this.#index.resolve(LEADING_WORD.exec(segs[k])![0], file.path)), index: k };
-    const c = segs.findIndex((x) => x.includes('('));
+    if (index > 0)
+      return {
+        ...start(this.#index.resolve(LEADING_WORD.exec(segments[index])![0], file.path)),
+        index: index,
+      };
+    const classIndex = segments.findIndex((segment) => segment.includes('('));
 
-    const r =
-      c > 0
-        ? this.#function(LEADING_WORD.exec(segs[c])?.[0] ?? '', file, segs.slice(0, c).join('::'))
+    const target =
+      classIndex > 0
+        ? this.#function(
+            LEADING_WORD.exec(segments[classIndex])?.[0] ?? '',
+            file,
+            segments.slice(0, classIndex).join('::'),
+          )
         : undefined;
 
-    return { value: r && this.result(r, depth + 1), index: c };
+    return { value: target && this.result(target, depth + 1), index: classIndex };
   }
 
   /** La valeur après un segment de plus : champ, appel, accès indexé. */
-  #member(v: Val, seg: string, file: FileFacts, depth: number): Val | undefined {
-    const name = LEADING_NAME.exec(seg)?.[0] ?? '';
-    let next: Val | undefined = v;
+  #member(value: Value, segment: string, file: FileFacts, depth: number): Value | undefined {
+    const name = LEADING_NAME.exec(segment)?.[0] ?? '';
+    let next: Value | undefined = value;
 
-    if (seg.includes('(')) {
-      if (v.box) return UNBOX.test(name) ? { type: v.type } : v;
+    if (segment.includes('(')) {
+      if (value.box) return UNBOX.test(name) ? { type: value.type } : value;
       if (UPPERCASE_START.test(name)) return undefined;
-      const m = this.method(v.type, name);
+      const target = this.method(value.type, name);
 
       // En Rust, `Foo::new(…)` et `Foo::default()` rendent un Foo, même par dérivation.
-      if (m) next = this.result(m, depth + 1);
+      if (target) next = this.result(target, depth + 1);
       else if (!(file.lang === 'rust' && TRANSPARENT_CALL.test(name)) && !UNBOX.test(name)) return undefined;
-    } else next = this.#field(v.type, name);
+    } else next = this.#field(value.type, name);
 
-    return INDEX_ACCESS.test(seg) && next ? { type: next.type } : next;
+    return INDEX_ACCESS.test(segment) && next ? { type: next.type } : next;
   }
 
-  #field(t: TypeDecl, name: string, seen = new Set<string>()): Val | undefined {
-    if (seen.has(t.id)) return undefined;
-    seen.add(t.id);
-    const f = t.fields.find((x) => x.name === name);
+  #field(type: TypeDeclaration, name: string, seen = new Set<string>()): Value | undefined {
+    if (seen.has(type.id)) return undefined;
+    seen.add(type.id);
+    const field = type.fields.find((field) => field.name === name);
 
-    if (f) {
-      const v = this.type(f.type.replace(OPTIONAL_MARK, ''), t.file, t.typeParams);
+    if (field) {
+      const value = this.type(field.type.replace(OPTIONAL_MARK, ''), type.file, type.typeParameters);
 
-      if (v || f.type || !f.initializer) return v;
+      if (value || field.type || !field.initializer) return value;
 
       return this.value(
-        f.initializer,
+        field.initializer,
         {
-          file: this.#index.byPath.get(t.file)!,
-          callable: this.#index.byPath.get(t.file)!.top,
-          owner: t,
-          self: t,
+          file: this.#index.byPath.get(type.file)!,
+          callable: this.#index.byPath.get(type.file)!.top,
+          owner: type,
+          self: type,
         },
         NEAR_THE_END,
       );
     }
 
-    for (const s of this.#index.supers(t)) {
-      const v = this.#field(s, name, seen);
+    for (const otherType of this.#index.supers(type)) {
+      const value = this.#field(otherType, name, seen);
 
-      if (v) return v;
+      if (value) return value;
     }
 
     // `struct AppState(Arc<Inner>)` : une enveloppe donne accès aux champs de ce qu'elle contient.
     const inner =
-      t.lang === 'rust' && t.fields.length === 1 && t.fields[0].name === '0'
-        ? this.type(t.fields[0].type, t.file, t.typeParams)
+      type.lang === 'rust' && type.fields.length === 1 && type.fields[0].name === '0'
+        ? this.type(type.fields[0].type, type.file, type.typeParameters)
         : undefined;
 
     return inner && this.#field(inner.type, name, seen);
   }
-  #name(id: string, at: Target, depth: number): Val | undefined {
-    const { file, callable: fn, owner } = at;
-    const l = fn.locals[id];
+  #name(id: string, at: Target, depth: number): Value | undefined {
+    const { file, callable: callable, owner } = at;
+    const local = callable.locals[id];
 
-    if (l)
+    if (local)
       return (
-        (l.type && this.type(l.type, file.path, owner?.typeParams)) ||
-        (idents(l.text)[0] === id && segments(l.text).length === 1
+        (local.type && this.type(local.type, file.path, owner?.typeParameters)) ||
+        (identifiers(local.text)[0] === id && segments(local.text).length === 1
           ? undefined
-          : this.value(l.text, at, depth + 1))
+          : this.value(local.text, at, depth + 1))
       );
-    const p = fn.parameters.find((x) => x.name === id);
+    const parameter = callable.parameters.find((parameter) => parameter.name === id);
 
-    if (p) return this.type(p.type, file.path, owner?.typeParams);
+    if (parameter) return this.type(parameter.type, file.path, owner?.typeParameters);
 
     // Paramètre ouvert dès la signature : `State(state): State<AppState>`, `{ service }: Deps`.
-    const open = fn.parameters.find(
-      (x) =>
-        CALL_OR_BODY.test(x.name) &&
-        idents(x.name)
-          .slice(x.name[0] === '{' ? 0 : 1)
+    const open = callable.parameters.find(
+      (parameter) =>
+        CALL_OR_BODY.test(parameter.name) &&
+        identifiers(parameter.name)
+          .slice(parameter.name[0] === '{' ? 0 : 1)
           .includes(id),
     );
 
     if (open) {
-      const v = this.type(open.type, file.path, owner?.typeParams);
+      const value = this.type(open.type, file.path, owner?.typeParameters);
 
       return (
-        v &&
+        value &&
         (open.name[0] === '{'
-          ? this.#field(v.type, id)
+          ? this.#field(value.type, id)
           : GENERIC_TYPE.test(open.type)
-            ? v
-            : this.#field(v.type, '0'))
+            ? value
+            : this.#field(value.type, '0'))
       );
     }
 
-    return this.nameInScope({ callable: fn, id, at, depth, owner, file });
+    return this.nameInScope({ callable: callable, id, at, depth, owner, file });
   }
 
-  private nameInScope({ callable: fn, id, at, depth, owner, file }: NameInScopeInput): Val | undefined {
-    const loop = fn.loops.find((x) => x.variables.includes(id));
+  private nameInScope({
+    callable: callable,
+    id,
+    at,
+    depth,
+    owner,
+    file,
+  }: NameInScopeInput): Value | undefined {
+    const loop = callable.loops.find((loop) => loop.variables.includes(id));
 
     if (loop) {
-      const v = this.value(loop.over, at, depth + 1);
+      const value = this.value(loop.over, at, depth + 1);
 
-      return v && { type: v.type };
+      return value && { type: value.type };
     }
 
     if (owner && file.lang === 'java') {
-      const v = this.#field(at.self ?? owner, id);
+      const value = this.#field(at.self ?? owner, id);
 
-      if (v) return v;
+      if (value) return value;
     }
 
     if (UPPERCASE_START.test(id)) {
-      const t = this.#index.resolve(id, file.path);
+      const type = this.#index.resolve(id, file.path);
 
-      if (t) return { type: t };
+      if (type) return { type: type };
     }
 
-    const top = (f: FileFacts, name: string) =>
-      f.top.locals[name] && (f !== file || fn !== f.top)
-        ? this.#name(name, { file: f, callable: f.top }, depth + 1)
+    const top = (otherFile: FileFacts, name: string) =>
+      otherFile.top.locals[name] && (otherFile !== file || callable !== otherFile.top)
+        ? this.#name(name, { file: otherFile, callable: otherFile.top }, depth + 1)
         : undefined;
 
     const own = depth < MAX_LOOKUP_DEPTH ? top(file, id) : undefined;
 
     if (own) return own;
-    const x = this.#imported(id, file);
+    const otherCallable = this.#imported(id, file);
 
-    return x?.value && depth < MAX_LOOKUP_DEPTH ? top(x.file, x.value) : undefined;
+    return otherCallable?.value && depth < MAX_LOOKUP_DEPTH
+      ? top(otherCallable.file, otherCallable.value)
+      : undefined;
   }
   /** Ce que rend une méthode, d'après sa signature, sinon d'après son dernier `return`. */
-  result(m: Target, depth: number): Val | undefined {
-    if (m.callable.returnType)
+  result(target: Target, depth: number): Value | undefined {
+    if (target.callable.returnType)
       return this.type(
-        SELF_RETURN.test(m.callable.returnType) ? m.self?.name : m.callable.returnType,
-        m.file.path,
-        m.owner?.typeParams,
+        SELF_RETURN.test(target.callable.returnType) ? target.self?.name : target.callable.returnType,
+        target.file.path,
+        target.owner?.typeParameters,
       );
-    if (m.file.lang !== 'typescript' || depth > MAX_TYPE_DEPTH) return undefined;
-    const r = [...m.callable.body.matchAll(RETURNED_EXPRESSION)].at(-1)?.[1];
+    if (target.file.lang !== 'typescript' || depth > MAX_TYPE_DEPTH) return undefined;
+    const returned = [...target.callable.body.matchAll(RETURNED_EXPRESSION)].at(-1)?.[1];
 
-    return r
-      ? this.value(r, m, depth + 1)
-      : m.callable.body.startsWith('{')
+    return returned
+      ? this.value(returned, target, depth + 1)
+      : target.callable.body.startsWith('{')
         ? undefined
-        : this.value(m.callable.body, m, depth + 1);
+        : this.value(target.callable.body, target, depth + 1);
   }
 
   call(
-    c: Pick<Call, 'name' | 'receiver' | 'isNew'> & { argumentList: Arg[] },
+    candidates: Pick<Call, 'name' | 'receiver' | 'isNew'> & { argumentList: Argument[] },
     at: Target,
     depth = 0,
   ): Target | undefined {
-    if (c.isNew || !MEMBER_NAME.test(c.name) || c.name === 'super') return undefined;
+    if (candidates.isNew || !MEMBER_NAME.test(candidates.name) || candidates.name === 'super')
+      return undefined;
     const { file, owner } = at;
-    const argc = c.argumentList.length;
+    const argumentCount = candidates.argumentList.length;
 
-    if (c.receiver === undefined) {
+    if (candidates.receiver === undefined) {
       if (file.lang === 'java') {
-        return this.callOnSelf({ at, call: c, argumentCount: argc, owner, file });
+        return this.callOnSelf({ at, call: candidates, argumentCount: argumentCount, owner, file });
       }
 
-      return at.callable.locals[c.name] || at.callable.parameters.some((p) => p.name === c.name)
+      return at.callable.locals[candidates.name] ||
+        at.callable.parameters.some((parameter) => parameter.name === candidates.name)
         ? undefined
-        : this.#function(c.name, file);
+        : this.#function(candidates.name, file);
     }
 
-    if (c.receiver === 'super') {
-      const t = owner && this.#index.supers(owner)[0];
-      const m = t && this.#own(t, c.name, argc);
+    if (candidates.receiver === 'super') {
+      const type = owner && this.#index.supers(owner)[0];
+      const found = type && this.#own(type, candidates.name, argumentCount);
 
       return (
-        m && {
-          file: this.#index.homeOf(m.owner, m.callable),
-          callable: m.callable,
-          owner: m.owner,
+        found && {
+          file: this.#index.homeOf(found.owner, found.callable),
+          callable: found.callable,
+          owner: found.owner,
           self: at.self,
         }
       );
     }
 
-    if (LOWERCASE_PATH.test(c.receiver) && !SELF_WORD.test(c.receiver)) {
-      const f = this.#function(c.name, file, c.receiver);
+    if (LOWERCASE_PATH.test(candidates.receiver) && !SELF_WORD.test(candidates.receiver)) {
+      const target = this.#function(candidates.name, file, candidates.receiver);
 
-      if (f) return f;
+      if (target) return target;
     }
 
-    const sent = MUTATE_CALL.test(c.name) && THIS_FIELD.exec(c.receiver)?.[1];
+    const sent = MUTATE_CALL.test(candidates.name) && THIS_FIELD.exec(candidates.receiver)?.[1];
 
     if (sent && at.self) {
-      const m = this.method(at.self, `${sent}.mutate`);
+      const target = this.method(at.self, `${sent}.mutate`);
 
-      if (m) return m;
+      if (target) return target;
     }
 
-    const v = this.value(c.receiver, at, depth + 1);
+    const value = this.value(candidates.receiver, at, depth + 1);
 
-    return v && !v.box ? this.method(v.type, c.name, argc) : undefined;
+    return value && !value.box ? this.method(value.type, candidates.name, argumentCount) : undefined;
   }
 
-  private callOnSelf({ at, call: c, argumentCount: argc, owner, file }: CallOnSelfInput): Target | undefined {
-    const own = at.self && this.method(at.self, c.name, argc);
+  private callOnSelf({
+    at,
+    call: candidates,
+    argumentCount: argumentCount,
+    owner,
+    file,
+  }: CallOnSelfInput): Target | undefined {
+    const own = at.self && this.method(at.self, candidates.name, argumentCount);
 
     if (own) return own;
     const outer = owner && OWNER_IN_ID.exec(owner.id)?.[1];
     const out = outer && this.#index.byId.get(`${owner!.file}#${outer}`);
-    const near = out && this.method(out, c.name, argc);
+    const near = out && this.method(out, candidates.name, argumentCount);
 
     if (near) return near;
-    const i = file.imports.find((x) => x.local === c.name);
+    const imported = file.imports.find((imported) => imported.local === candidates.name);
 
-    const t =
-      i &&
+    const type =
+      imported &&
       this.#index.types.find(
-        (x) => x.lang === 'java' && `${this.#index.byPath.get(x.file)!.packageName}.${x.name}` === i.source,
+        (type) =>
+          type.lang === 'java' &&
+          `${this.#index.byPath.get(type.file)!.packageName}.${type.name}` === imported.source,
       );
 
-    return t && this.method(t, c.name, argc);
+    return type && this.method(type, candidates.name, argumentCount);
   }
   /** Une fonction désignée sans être appelée : `controller.create`, `toDto`, `this.mapper.toDto`. */
   reference(text: string, at: Target): Target | undefined {
-    if (!isRef(text)) return undefined;
-    const m = OWNER_AND_MEMBER.exec(text);
+    if (!isReference(text)) return undefined;
+    const match = OWNER_AND_MEMBER.exec(text);
 
-    return this.call({ name: m ? m[2] : text, receiver: m?.[1], argumentList: [] }, at);
+    return this.call({ name: match ? match[2] : text, receiver: match?.[1], argumentList: [] }, at);
   }
 }
 

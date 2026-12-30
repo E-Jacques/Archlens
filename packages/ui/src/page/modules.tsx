@@ -1,25 +1,39 @@
 // Modules : l'arborescence, le détail d'un module ou d'un système, et l'architecture de leurs classes.
 import type { PatternCard } from '@archlens/core/patterns/catalog.ts';
-import type { BuildSystem, Lang, Confidence, PatternRole, LayerViolation } from '@archlens/core/model.ts';
+import type {
+  BuildSystem,
+  otherLanguage,
+  Confidence,
+  PatternRole,
+  LayerViolation,
+} from '@archlens/core/model.ts';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { h } from '../lib/dom.ts';
+import { html } from '../lib/dom.ts';
 import { Term } from '../lib/pop.tsx';
-import { Ico } from '../lib/icons.tsx';
-import { n, plain, uniq } from '../lib/text.ts';
-import { classSource, inCycle, inE, outE, packagesOf, typesOf, type Source } from './classes.ts';
+import { Icon } from '../lib/icons.tsx';
+import { counted, plain, unique } from '../lib/text.ts';
+import {
+  classSource,
+  inCycle,
+  incomingEdges,
+  outgoingEdges,
+  packagesOf,
+  typesOf,
+  type Source,
+} from './classes.ts';
 import {
   nice,
   packages,
   projects,
   types,
-  V,
+  VIEW,
   type ModuleRow,
   type PatternRow,
   type RefRow,
   type TypeRow,
 } from './data.ts';
-import { code, last, pname, stackOf, statusOf, systemOf, touched } from './map.ts';
-import { Chooser, Diagram, Link, Page, Segmented, Stat, Tag, TypeChips, type Kids } from './parts.tsx';
+import { code, last, projectName, stackOf, statusOf, systemOf, touched } from './map.ts';
+import { Chooser, Diagram, Link, Page, Segmented, Statistic, Tag, TypeChips, type Kids } from './parts.tsx';
 import { showType, TieList } from './sheets.tsx';
 import { go, ui } from './state.ts';
 import { describe, outer, system, ties, type System, type Tie } from './ties.ts';
@@ -45,8 +59,10 @@ interface Spot {
 
 export function Modules({ focus }: { focus?: string }) {
   const first =
-    [...touched].filter((id) => rows(id).length).sort((a, b) => rows(b).length - rows(a).length)[0] ??
-    [...code].sort((a, b) => b.types - a.types)[0]?.id;
+    [...touched]
+      .filter((id) => rows(id).length)
+      .sort((first, second) => rows(second).length - rows(first).length)[0] ??
+    [...code].sort((first, second) => second.types - first.types)[0]?.id;
 
   if (!first) return <Page title="Modules" lead="Aucun code analysable dans ce dépôt." />;
   let at: Spot = { key: 'm', id: first };
@@ -55,37 +71,37 @@ export function Modules({ focus }: { focus?: string }) {
     at = { key: focus[0], id: focus.slice(2) };
 
     if (at.key === 'p') {
-      const q = packages.get(at.id);
+      const packageView = packages.get(at.id);
 
-      at = { key: 'm', id: q?.project ?? '', pack: q?.name };
+      at = { key: 'm', id: packageView?.project ?? '', pack: packageView?.name };
     }
 
     // `c:` : une classe, montrée parmi celles de son module.
     if (at.key === 'c') {
-      const t = types.get(at.id);
+      const node = types.get(at.id);
 
-      at = { key: 'm', id: t?.project ?? '', classId: t?.id };
+      at = { key: 'm', id: node?.project ?? '', classId: node?.id };
     }
 
     if (at.key === 'm' && projects.has(at.id) && !projects.get(at.id)!.files) at.key = 's';
     if (at.key === 'm' ? !projects.has(at.id) : !system(at.id)) at = { key: 'm', id: first };
   }
 
-  const { key: k, id, pack, classId: cls } = at;
+  const { key: key, id, pack, classId: classId } = at;
 
   return (
     <Page title="Modules" lead={<ModulesLead />}>
       <div class="cols">
         <Chooser
           list={() => <Tree at={at} />}
-          text={k === 's' ? system(id)!.name : pack ? `${pname(id)}, ${last(pack)}` : pname(id)}
-          name={k === 's' ? 'Système' : 'Module'}
+          text={key === 's' ? system(id)!.name : pack ? `${projectName(id)}, ${last(pack)}` : projectName(id)}
+          name={key === 's' ? 'Système' : 'Module'}
         />
-        <div class="detail" key={`${k}:${id}:${pack ?? ''}`}>
-          {k === 's' ? (
+        <div class="detail" key={`${key}:${id}:${pack ?? ''}`}>
+          {key === 's' ? (
             <SystemDetail system={system(id)!} />
           ) : (
-            <ModuleDetail id={id} pack={pack} classId={cls} />
+            <ModuleDetail id={id} pack={pack} classId={classId} />
           )}
         </div>
       </div>
@@ -111,44 +127,44 @@ function ModulesLead() {
 const MAX_CLASSES = 60;
 
 /** Un agrégateur intermédiaire (un pom parent, par exemple) garde sa place dans l'arbre. */
-function nodes(s: System) {
-  const up = (m: string): string | undefined => {
-    const x = projects.get(projects.get(m)!.parent!);
+function nodes(system: System) {
+  const up = (moduleId: string): string | undefined => {
+    const project = projects.get(projects.get(moduleId)!.parent!);
 
-    return x && x.id !== s.id && x.id !== '.' ? x.id : undefined;
+    return project && project.id !== system.id && project.id !== '.' ? project.id : undefined;
   };
 
   const children = new Map<string | undefined, string[]>();
   const seen = new Set<string>();
 
-  const put = (m: string) => {
-    if (seen.has(m)) return;
-    seen.add(m);
-    const p = up(m);
+  const put = (moduleName: string) => {
+    if (seen.has(moduleName)) return;
+    seen.add(moduleName);
+    const path = up(moduleName);
 
-    (children.get(p) ?? children.set(p, []).get(p)!).push(m);
-    if (p) put(p);
+    (children.get(path) ?? children.set(path, []).get(path)!).push(moduleName);
+    if (path) put(path);
   };
 
-  s.modules.forEach(put);
+  system.modules.forEach(put);
 
-  return { kids: children, inside: new Set(s.modules) };
+  return { kids: children, inside: new Set(system.modules) };
 }
 
 /** Déplie le chemin jusqu'à ce qui est montré. Au premier affichage, un petit dépôt s'ouvre en entier. */
-function openPathTo(k: string, id: string): void {
-  if (!opened.size && V.systems.length < MOST_OPEN_SYSTEMS + 1)
-    V.systems.forEach((s) => opened.add(`s:${s.id}`));
-  opened.add(`${k}:${id}`);
+function openPathTo(key: string, id: string): void {
+  if (!opened.size && VIEW.systems.length < MOST_OPEN_SYSTEMS + 1)
+    VIEW.systems.forEach((system) => opened.add(`s:${system.id}`));
+  opened.add(`${key}:${id}`);
 
-  if (k === 'm') {
+  if (key === 'm') {
     opened.add(`s:${systemOf.get(id)}`);
     for (
-      let q = projects.get(projects.get(id)!.parent!), i = 0;
-      q && i < MOST_ANCESTORS;
-      q = projects.get(q.parent!), i++
+      let packageView = projects.get(projects.get(id)!.parent!), index = 0;
+      packageView && index < MOST_ANCESTORS;
+      packageView = projects.get(packageView.parent!), index++
     )
-      opened.add(q.files ? `m:${q.id}` : `s:${q.id}`);
+      opened.add(packageView.files ? `m:${packageView.id}` : `s:${packageView.id}`);
   }
 }
 
@@ -170,9 +186,9 @@ function TreeRow({
   at,
   depth,
   right,
-  hasChildren: kids,
-  className: cls,
-  act,
+  hasChildren: otherChildren,
+  className: classId,
+  act: action,
   title,
   children,
   here,
@@ -190,16 +206,16 @@ function TreeRow({
   return (
     <div class="li-rang">
       <button
-        class={`li ${cls}${at === here ? ' ici' : ''}`}
+        class={`li ${classId}${at === here ? ' ici' : ''}`}
         style={`padding-left:${INDENT.first + depth * INDENT.step}px`}
         title={title}
-        aria-expanded={kids ? on : undefined}
+        aria-expanded={otherChildren ? on : undefined}
         aria-current={at === here ? 'true' : undefined}
-        onClick={() => (kids && at === here ? flip() : act())}
+        onClick={() => (otherChildren && at === here ? flip() : action())}
       >
-        {kids ? (
+        {otherChildren ? (
           <span class={`chev${on ? '' : ' ferme'}`}>
-            <Ico name="down" size={16} />
+            <Icon name="down" size={16} />
           </span>
         ) : null}
         <span class="grow">{children}</span>
@@ -216,22 +232,27 @@ class TreeRows {
   private readonly here: string;
   private readonly redraw: () => void;
 
-  constructor(s: string, here: string, redraw: () => void) {
-    this.search = s;
+  constructor(needle: string, here: string, redraw: () => void) {
+    this.search = needle;
     this.here = here;
     this.redraw = redraw;
   }
 
   all(): Kids[] {
-    for (const sys of V.systems) if (sys.modules.some((m) => this.match(m))) this.system(sys);
+    for (const system of VIEW.systems)
+      if (system.modules.some((module) => this.match(module))) this.system(system);
 
     return this.out;
   }
 
-  private match(m: string): boolean {
-    const { search: s } = this;
+  private match(moduleName: string): boolean {
+    const { search: needle } = this;
 
-    return !s || plain(pname(m)).includes(s) || rows(m).some((t) => plain(t.name).includes(s));
+    return (
+      !needle ||
+      plain(projectName(moduleName)).includes(needle) ||
+      rows(moduleName).some((node) => plain(node.name).includes(needle))
+    );
   }
 
   private isOpen(key: string): boolean {
@@ -244,107 +265,116 @@ class TreeRows {
     );
   }
 
-  private system(sys: System): void {
-    const key = `s:${sys.id}`;
-    const builds = uniq(sys.modules.map((m) => nice(projects.get(m)!.nx ? 'nx' : projects.get(m)!.build)));
+  private system(system: System): void {
+    const key = `s:${system.id}`;
+    const builds = unique(
+      system.modules.map((module) => nice(projects.get(module)!.nx ? 'nx' : projects.get(module)!.build)),
+    );
 
     this.push({
       at: key,
       depth: 0,
-      right: builds.filter((b) => b !== 'aucun').join(', '),
+      right: builds.filter((build) => build !== 'aucun').join(', '),
       hasChildren: true,
       className: 'dos',
       act: () => go('modules', key),
-      children: sys.name,
+      children: system.name,
     });
 
     if (!this.isOpen(key)) return;
-    const tree = nodes(sys);
+    const tree = nodes(system);
 
-    (tree.kids.get(undefined) ?? []).forEach((m) => this.module(tree, m, 1));
+    (tree.kids.get(undefined) ?? []).forEach((moduleName) => this.module(tree, moduleName, 1));
   }
 
-  private any({ kids: children, inside }: ReturnType<typeof nodes>, x: string): boolean {
+  private any({ kids: children, inside }: ReturnType<typeof nodes>, item: string): boolean {
     return (
-      (inside.has(x) && this.match(x)) ||
-      (children.get(x) ?? []).some((y) => this.any({ kids: children, inside }, y))
+      (inside.has(item) && this.match(item)) ||
+      (children.get(item) ?? []).some((other) => this.any({ kids: children, inside }, other))
     );
   }
 
-  private module(tree: ReturnType<typeof nodes>, m: string, depth: number): void {
-    if (!this.any(tree, m)) return;
-    const own = tree.inside.has(m);
-    const key = `${own ? 'm' : 's'}:${m}`;
+  private module(tree: ReturnType<typeof nodes>, moduleName: string, depth: number): void {
+    if (!this.any(tree, moduleName)) return;
+    const own = tree.inside.has(moduleName);
+    const key = `${own ? 'm' : 's'}:${moduleName}`;
 
     this.push({
       at: key,
       depth,
-      right: own ? (statusOf(m) ?? '') : 'groupe',
+      right: own ? (statusOf(moduleName) ?? '') : 'groupe',
       hasChildren: true,
       className: own ? 'mo' : 'dos',
       act: () => go('modules', key),
-      children: pname(m),
+      children: projectName(moduleName),
     });
 
     if (!this.isOpen(key)) return;
-    (tree.kids.get(m) ?? []).forEach((b) => this.module(tree, b, depth + 1));
-    if (own) for (const p of packagesOf(m)) this.package(p, m, depth + 1);
+    (tree.kids.get(moduleName) ?? []).forEach((second) => this.module(tree, second, depth + 1));
+    if (own)
+      for (const packageView of packagesOf(moduleName)) this.package(packageView, moduleName, depth + 1);
   }
 
-  private package(p: ReturnType<typeof packagesOf>[number], m: string, depth: number): void {
-    const { search: s } = this;
+  private package(
+    packageView: ReturnType<typeof packagesOf>[number],
+    moduleName: string,
+    depth: number,
+  ): void {
+    const { search: needle } = this;
 
-    const ts = rows(m).filter(
-      (t) => t.package === p.name && (!s || plain(t.name).includes(s) || plain(pname(m)).includes(s)),
+    const nodes = rows(moduleName).filter(
+      (node) =>
+        node.package === packageView.name &&
+        (!needle || plain(node.name).includes(needle) || plain(projectName(moduleName)).includes(needle)),
     );
 
-    if (!ts.length) return;
+    if (!nodes.length) return;
 
     this.push({
-      at: `p:${p.id}`,
+      at: `p:${packageView.id}`,
       depth,
       right: 'package',
       className: 'pk',
-      act: () => go('modules', `p:${p.id}`, 'classes'),
-      title: p.name,
-      children: last(p.name),
+      act: () => go('modules', `p:${packageView.id}`, 'classes'),
+      title: packageView.name,
+      children: last(packageView.name),
     });
 
-    for (const t of ts.slice(0, MAX_CLASSES))
+    for (const node of nodes.slice(0, MAX_CLASSES))
       this.push({
-        at: `t:${t.id}`,
+        at: `t:${node.id}`,
         depth: depth + 1,
-        right: t.status ?? '',
+        right: node.status ?? '',
         className: 'cl',
-        act: () => showType(t.id),
-        children: t.name,
+        act: () => showType(node.id),
+        children: node.name,
       });
 
-    if (ts.length > MAX_CLASSES)
-      this.out.push(<p class="soft reste">{`et ${ts.length - MAX_CLASSES} autres`}</p>);
+    if (nodes.length > MAX_CLASSES)
+      this.out.push(<p class="soft reste">{`et ${nodes.length - MAX_CLASSES} autres`}</p>);
   }
 }
 
-function Tree({ at: { key: k, id } }: { at: Spot }) {
+function Tree({ at: { key: key, id } }: { at: Spot }) {
   const [text, setText] = useState('');
   const [, again] = useState(0);
   const nav = useRef<HTMLElement>(null);
-  const here = `${k}:${id}`;
+  const here = `${key}:${id}`;
 
   useLayoutEffect(() => {
-    openPathTo(k, id);
+    openPathTo(key, id);
     again((x) => x + 1);
 
     requestAnimationFrame(() => {
-      const e = nav.current?.querySelector<HTMLElement>('.ici');
+      const element = nav.current?.querySelector<HTMLElement>('.ici');
 
-      if (e) nav.current!.scrollTop = e.offsetTop - nav.current!.clientHeight / 2;
+      if (element) nav.current!.scrollTop = element.offsetTop - nav.current!.clientHeight / 2;
     });
   }, [here]);
 
-  const s = plain(text);
+  const needle = plain(text);
 
-  const out = new TreeRows(s, here, () => again((x) => x + 1)).all();
+  const out = new TreeRows(needle, here, () => again((x) => x + 1)).all();
 
   return (
     <nav class="pan arbre" aria-label="Arborescence" ref={nav}>
@@ -353,7 +383,7 @@ function Tree({ at: { key: k, id } }: { at: Spot }) {
         placeholder="Filtrer"
         aria-label="Filtrer les modules"
         value={text}
-        onInput={(e) => setText(e.currentTarget.value)}
+        onInput={(event) => setText(event.currentTarget.value)}
       />
       <div>{out.length ? out : <p class="soft reste">Rien ne correspond.</p>}</div>
     </nav>
@@ -417,48 +447,56 @@ function ReliesOn({ far, on, via }: { far: [string, string]; on: Tie[]; via: boo
   );
 }
 
-function ModuleDetail({ id, pack, classId: cls }: { id: string; pack?: string; classId?: string }) {
-  const p = projects.get(id)!;
-  const s = statusOf(id);
-  const parent = projects.get(p.parent!);
+function ModuleDetail({ id, pack, classId: classId }: { id: string; pack?: string; classId?: string }) {
+  const project = projects.get(id)!;
+  const needle = statusOf(id);
+  const parent = projects.get(project.parent!);
 
-  const pats = V.patterns.filter(
-    (x) => !x.missing && (x.project === id || x.roles.some((r) => types.get(r.typeId!)?.project === id)),
+  const patterns = VIEW.patterns.filter(
+    (pattern) =>
+      !pattern.missing &&
+      (pattern.project === id || pattern.roles.some((role) => types.get(role.typeId!)?.project === id)),
   );
 
-  const refs = V.refs.filter((r) => r.from === id && r.declared.length);
-  const tags = p.tags.filter((t) => !t.startsWith('npm:'));
+  const references = VIEW.refs.filter((reference) => reference.from === id && reference.declared.length);
+  const tags = project.tags.filter((tag) => !tag.startsWith('npm:'));
 
   return (
     <>
       <section>
         <div class="titre">
-          <h2 class="nom">{p.name}</h2>
+          <h2 class="nom">{project.name}</h2>
           <span class="soft">{stackOf([id])}</span>
-          {s ? <Stat of={s} /> : null}
+          {needle ? <Statistic of={needle} /> : null}
         </div>
-        <p class="gros">{describe(p)}</p>
+        <p class="gros">{describe(project)}</p>
       </section>
       <Both
-        by={ties.filter((t) => t.to === id)}
-        on={ties.filter((t) => t.from === id)}
+        by={ties.filter((tie) => tie.to === id)}
+        on={ties.filter((tie) => tie.from === id)}
         near={['(dépendances entrantes)', 'Aucun module ne s’appuie dessus.']}
         far={['(dépendances sortantes)', 'Il ne dépend d’aucun autre module.']}
       />
-      <ClassPanel key={cls} ids={[id]} pack={pack} classId={cls} />
-      <ModuleFacts project={p} parent={parent} tags={tags} references={refs} patterns={pats} />
+      <ClassPanel key={classId} ids={[id]} pack={pack} classId={classId} />
+      <ModuleFacts
+        project={project}
+        parent={parent}
+        tags={tags}
+        references={references}
+        patterns={patterns}
+      />
     </>
   );
 }
 
-function ModuleNames({ project: p, parent }: { project: ModuleRow; parent: ModuleRow | undefined }) {
+function ModuleNames({ project: project, parent }: { project: ModuleRow; parent: ModuleRow | undefined }) {
   return (
     <>
-      {p.coords !== p.name ? (
+      {project.coords !== project.name ? (
         <>
           <dt>Coordonnées</dt>
           <dd>
-            <code>{p.coords}</code>
+            <code>{project.coords}</code>
           </dd>
         </>
       ) : null}
@@ -467,7 +505,7 @@ function ModuleNames({ project: p, parent }: { project: ModuleRow; parent: Modul
           <dt>Rattaché à</dt>
           <dd>
             {parent.name}
-            {p.declaredBy ? <span class="soft">{` (${p.declaredBy})`}</span> : null}
+            {project.declaredBy ? <span class="soft">{` (${project.declaredBy})`}</span> : null}
           </dd>
         </>
       ) : null}
@@ -483,50 +521,56 @@ interface ModuleFactsProps {
   patterns: PatternRow[];
 }
 
-function ModuleFacts({ project: p, parent, tags, references: refs, patterns: pats }: ModuleFactsProps) {
+function ModuleFacts({
+  project: project,
+  parent,
+  tags,
+  references: references,
+  patterns: patterns,
+}: ModuleFactsProps) {
   return (
     <details class="pan">
       <summary>Build, taille et patterns</summary>
       <dl class="faits">
         <dt>Chemin</dt>
         <dd>
-          <code>{p.id}</code>
+          <code>{project.id}</code>
         </dd>
-        <ModuleNames project={p} parent={parent} />
+        <ModuleNames project={project} parent={parent} />
         <dt>Taille</dt>
-        <dd>{`${n(p.files, 'fichier')}, ${n(p.lines, 'ligne')}`}</dd>
+        <dd>{`${counted(project.files, 'fichier')}, ${counted(project.lines, 'ligne')}`}</dd>
         {tags.length ? (
           <>
             <dt>Étiquettes</dt>
             <dd>
-              {tags.map((t) => (
-                <Tag>{t}</Tag>
+              {tags.map((tag) => (
+                <Tag>{tag}</Tag>
               ))}
             </dd>
           </>
         ) : null}
-        {p.aliases.length ? (
+        {project.aliases.length ? (
           <>
             <dt>Aussi connu comme</dt>
-            <dd>{p.aliases.join(', ')}</dd>
+            <dd>{project.aliases.join(', ')}</dd>
           </>
         ) : null}
-        <DeclaredReferences references={refs} />
-        <ModulePatterns patterns={pats} />
+        <DeclaredReferences references={references} />
+        <ModulePatterns patterns={patterns} />
       </dl>
     </details>
   );
 }
 
-function DeclaredReferences({ references: refs }: { references: RefRow[] }) {
-  return refs.length ? (
+function DeclaredReferences({ references: references }: { references: RefRow[] }) {
+  return references.length ? (
     <>
       <dt>Références déclarées</dt>
       <dd class="pile">
-        {refs.map((r) => (
+        {references.map((reference) => (
           <span>
-            <b>{r.toName}</b>
-            <span class="soft">{` ${uniq(r.declared.map((d) => `${d.via}, ${d.scope}`)).join(' ; ')} : ${r.status}`}</span>
+            <b>{reference.toName}</b>
+            <span class="soft">{` ${unique(reference.declared.map((declaration) => `${declaration.via}, ${declaration.scope}`)).join(' ; ')} : ${reference.status}`}</span>
           </span>
         ))}
       </dd>
@@ -534,39 +578,42 @@ function DeclaredReferences({ references: refs }: { references: RefRow[] }) {
   ) : null;
 }
 
-function ModulePatterns({ patterns: pats }: { patterns: PatternRow[] }) {
-  return pats.length ? (
+function ModulePatterns({ patterns: patterns }: { patterns: PatternRow[] }) {
+  return patterns.length ? (
     <>
       <dt>Patterns</dt>
       <dd>
-        {pats.map((x) => (
-          <button class="puce" onClick={() => go('patterns', x.key)}>{`${x.pattern} : ${x.subject}`}</button>
+        {patterns.map((pattern) => (
+          <button
+            class="puce"
+            onClick={() => go('patterns', pattern.key)}
+          >{`${pattern.pattern} : ${pattern.subject}`}</button>
         ))}
       </dd>
     </>
   ) : null;
 }
 
-function SystemDetail({ system: s }: { system: System }) {
-  const { by, on } = outer(s);
+function SystemDetail({ system: system }: { system: System }) {
+  const { by, on } = outer(system);
 
   return (
     <>
       <section>
         <div class="titre">
-          <h2 class="nom">{s.name}</h2>
-          <span class="soft">{`Système, ${stackOf(s.modules)}`}</span>
+          <h2 class="nom">{system.name}</h2>
+          <span class="soft">{`Système, ${stackOf(system.modules)}`}</span>
         </div>
         <p class="gros">
-          {s.description ??
-            `${n(s.modules.length, 'module')} et ${n(s.modules.flatMap(rows).length, 'classe')}. Chaque cadre du diagramme est un module.`}
+          {system.description ??
+            `${counted(system.modules.length, 'module')} et ${counted(system.modules.flatMap(rows).length, 'classe')}. Chaque cadre du diagramme est un module.`}
         </p>
       </section>
       <div class="puces">
-        {s.modules.map((m) => (
-          <button key={m} class="puce" onClick={() => toModule(m)}>
-            {pname(m)}
-            {statusOf(m) ? <span class="soft">{` ${statusOf(m)}`}</span> : null}
+        {system.modules.map((module) => (
+          <button key={module} class="puce" onClick={() => toModule(module)}>
+            {projectName(module)}
+            {statusOf(module) ? <span class="soft">{` ${statusOf(module)}`}</span> : null}
           </button>
         ))}
       </div>
@@ -580,8 +627,8 @@ function SystemDetail({ system: s }: { system: System }) {
         />
       ) : null}
       <ClassPanel
-        ids={s.modules}
-        title={s.modules.length > 1 ? 'Les classes de ses modules' : 'Ses classes'}
+        ids={system.modules}
+        title={system.modules.length > 1 ? 'Les classes de ses modules' : 'Ses classes'}
       />
     </>
   );
@@ -599,11 +646,17 @@ const LEVELS = [
 /** Les classes des modules, et les voisines de celle qui est choisie. */
 function classesShown(ids: string[], only: string | undefined): TypeRow[] {
   const near = only
-    ? uniq([...(outE.get(only) ?? []).map((e) => e[1]), ...(inE.get(only) ?? []).map((e) => e[0])])
+    ? unique([
+        ...(outgoingEdges.get(only) ?? []).map((edge) => edge[1]),
+        ...(incomingEdges.get(only) ?? []).map((edge) => edge[0]),
+      ])
     : [];
 
   // Une classe choisie amène ses voisines des autres modules.
-  return uniq([...ids.flatMap(rows), ...near.map((x) => types.get(x)).filter((t) => t !== undefined)]);
+  return unique([
+    ...ids.flatMap(rows),
+    ...near.map((item) => types.get(item)).filter((node) => node !== undefined),
+  ]);
 }
 
 function NoClass({ title }: { title: string }) {
@@ -619,7 +672,7 @@ function FocusedClass({ id, leave }: { id: string; leave: () => void }) {
   return (
     <button class="btn cible" title="Montrer toutes les classes de la même façon" onClick={leave}>
       {types.get(id)!.name}
-      <Ico name="close" size={18} />
+      <Icon name="close" size={18} />
     </button>
   );
 }
@@ -629,34 +682,34 @@ type PartName = readonly [string, string];
 /** Les modules, ou les packages d'un seul module : identifiant et nom court. */
 function partsOf(ids: string[]): PartName[] {
   return ids.length > 1
-    ? ids.filter((i) => rows(i).length).map((i) => [i, pname(i)] as const)
-    : packagesOf(ids[0]).map((p) => [p.name, last(p.name)] as const);
+    ? ids.filter((id) => rows(id).length).map((id) => [id, projectName(id)] as const)
+    : packagesOf(ids[0]).map((packageView) => [packageView.name, last(packageView.name)] as const);
 }
 
 /** Deux packages qui finissent pareil gardent leur nom entier. */
 const unambiguous = (parts: PartName[]): PartName[] =>
-  parts.map(([k, l]) => [k, parts.filter((q) => q[1] === l).length > 1 ? k : l]);
+  parts.map(([key, label]) => [key, parts.filter((part) => part[1] === label).length > 1 ? key : label]);
 
-const legend = (d: Source) =>
-  h(
+const legend = (source: Source) =>
+  html(
     'div.legend',
-    h('span.k.is', 'est une sorte de'),
-    h('span.k.has', 'contient'),
-    h('span.k.use', 'utilise'),
-    d.drawn.some((t) => t.status) ? h('span.k.chg', 'changé ici') : null,
-    d.drawn.some((t) => (outE.get(t.id) ?? []).some((e) => cyclic(e[0], e[1])))
-      ? h('span.k.cyc', 'cycle')
+    html('span.k.is', 'est une sorte de'),
+    html('span.k.has', 'contient'),
+    html('span.k.use', 'utilise'),
+    source.drawn.some((node) => node.status) ? html('span.k.chg', 'changé ici') : null,
+    source.drawn.some((node) => (outgoingEdges.get(node.id) ?? []).some((edge) => cyclic(edge[0], edge[1])))
+      ? html('span.k.cyc', 'cycle')
       : null,
   );
 
 /** Colore ce qui change et les liens d'un cycle. */
-const decorate = (el: Element, a: string, b?: string) => {
-  if (b) {
-    if (cyclic(a, b)) el.classList.add('cyc');
+const decorate = (element: Element, first: string, second?: string) => {
+  if (second) {
+    if (cyclic(first, second)) element.classList.add('cyc');
   } else {
-    const t = types.get(a);
+    const node = types.get(first);
 
-    if (t?.status) el.classList.add('chg', t.status === 'ajouté' ? 'new' : 'mod');
+    if (node?.status) element.classList.add('chg', node.status === 'ajouté' ? 'new' : 'mod');
   }
 };
 
@@ -668,14 +721,14 @@ interface ClassPanelProps {
 }
 
 /** Panneau « Ses classes » : filtres, niveau de détail, diagramme cliquable. */
-function ClassPanel({ ids, pack, classId: cls, title = 'Ses classes' }: ClassPanelProps) {
-  const [only, setOnly] = useState(cls);
+function ClassPanel({ ids, pack, classId: classId, title = 'Ses classes' }: ClassPanelProps) {
+  const [only, setOnly] = useState(classId);
 
   const whole = classesShown(ids, only);
   const many = ids.length > 1;
 
   const parts = partsOf(ids);
-  const [part, setPart] = useState(!many && parts.some((p) => p[0] === pack) ? pack! : '');
+  const [part, setPart] = useState(!many && parts.some((part) => part[0] === pack) ? pack! : '');
 
   const detailed = many ? MOST_DETAILED.many : MOST_DETAILED.few;
   const [level, setLevel] = useState<number>(whole.length > detailed ? 0 : 1);
@@ -684,12 +737,15 @@ function ClassPanel({ ids, pack, classId: cls, title = 'Ses classes' }: ClassPan
 
   if (!whole.length) return <NoClass title={title} />;
 
-  const d = sourceOf(part ? whole.filter((t) => (many ? t.project : t.package) === part) : whole, {
-    level,
-    max,
-    byModule: (many || whole.some((t) => t.project !== ids[0])) && !part,
-    first: part ? undefined : only,
-  });
+  const source = sourceOf(
+    part ? whole.filter((node) => (many ? node.project : node.package) === part) : whole,
+    {
+      level,
+      max,
+      byModule: (many || whole.some((node) => node.project !== ids[0])) && !part,
+      first: part ? undefined : only,
+    },
+  );
 
   return (
     <section class="pan classes" id="classes">
@@ -705,7 +761,7 @@ function ClassPanel({ ids, pack, classId: cls, title = 'Ses classes' }: ClassPan
         only={only}
         part={part}
         setOnly={setOnly}
-        source={d}
+        source={source}
         max={max}
         setMax={setMax}
         many={many}
@@ -730,8 +786,8 @@ function PartChoice({ names, many, part, setPart, setMax }: PartChoiceProps) {
       <Segmented
         options={[['', many ? 'Tous les modules' : 'Tous les packages'], ...names]}
         value={part}
-        onPick={(v) => {
-          setPart(v);
+        onPick={(value) => {
+          setPart(value);
           setMax(MOST_CLASSES_DRAWN.first);
         }}
         label={many ? 'Module' : 'Package'}
@@ -756,7 +812,7 @@ function ClassesDrawing({
   only,
   part,
   setOnly,
-  source: d,
+  source: source,
   max,
   setMax,
   many,
@@ -766,37 +822,37 @@ function ClassesDrawing({
   return (
     <div>
       {only && !part ? <FocusedClass id={only} leave={() => setOnly(undefined)} /> : null}
-      {d.hidden ? (
+      {source.hidden ? (
         <p class="soft">
-          {`Les ${d.drawn.length} classes les plus reliées, sur ${d.drawn.length + d.hidden}. `}
+          {`Les ${source.drawn.length} classes les plus reliées, sur ${source.drawn.length + source.hidden}. `}
           {max < MOST_CLASSES_DRAWN.more ? (
             <Link onClick={() => setMax(MOST_CLASSES_DRAWN.more)}>En montrer plus</Link>
           ) : null}
         </p>
       ) : null}
-      {d.drawn.length ? (
+      {source.drawn.length ? (
         <Diagram
-          source={d.source}
-          name={`classes-${many ? 'systeme' : pname(ids[0])}`}
-          targets={d.targets}
+          source={source.source}
+          name={`classes-${many ? 'systeme' : projectName(ids[0])}`}
+          targets={source.targets}
           lit={only && !part ? [only] : undefined}
           around
           zoomLit
           onpick={showType}
           max={640}
           decorate={decorate}
-          legend={legend(d)}
+          legend={legend(source)}
         />
       ) : (
         <p class="soft">Ces classes ne se connaissent pas entre elles : il n’y a pas de lien à dessiner.</p>
       )}
-      {d.alone.length ? (
+      {source.alone.length ? (
         <div class="alone">
-          <h3>{d.drawn.length ? 'Sans lien avec les autres' : 'Classes'}</h3>
-          <TypeChips of={d.alone} />
+          <h3>{source.drawn.length ? 'Sans lien avec les autres' : 'Classes'}</h3>
+          <TypeChips of={source.alone} />
         </div>
       ) : null}
-      <ToWorkshop source={d} title={title} many={many} ids={ids} />
+      <ToWorkshop source={source} title={title} many={many} ids={ids} />
     </div>
   );
 }
@@ -808,13 +864,13 @@ interface ToWorkshopProps {
   ids: string[];
 }
 
-function ToWorkshop({ source: d, title, many, ids }: ToWorkshopProps) {
-  return d.drawn.length ? (
+function ToWorkshop({ source: source, title, many, ids }: ToWorkshopProps) {
+  return source.drawn.length ? (
     <Link
       onClick={() => {
         ui.draft = {
-          name: `Classes de ${title === 'Ses classes' ? (many ? 'ce système' : pname(ids[0])) : title}`,
-          source: d.source,
+          name: `Classes de ${title === 'Ses classes' ? (many ? 'ce système' : projectName(ids[0])) : title}`,
+          source: source.source,
         };
 
         go('mermaid');

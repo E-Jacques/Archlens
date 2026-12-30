@@ -1,5 +1,5 @@
 // Les membres d'une classe, chacun avec ce que la branche en fait.
-import { byId, D, type Touch, type TypeRow } from './data.ts';
+import { byId, DELTA, type Touch, type TypeRow } from './data.ts';
 
 const MEMBER_NAME = /^(?:new )?[^(:]+/;
 const MEMBER_PARAMETERS = /\((.*)\)/;
@@ -13,55 +13,59 @@ export interface Member {
   status?: Part['status'];
   notes?: string[];
 }
-const touched = byId(D?.touches ?? []);
-const nameOf = (s: string) => MEMBER_NAME.exec(s)![0].trim();
+const touched = byId(DELTA?.touches ?? []);
+const nameOf = (text: string) => MEMBER_NAME.exec(text)![0].trim();
 
 /** Nombre de paramètres : départage deux méthodes du même nom. */
-const arity = (s: string) => {
-  const p = MEMBER_PARAMETERS.exec(s)?.[1].trim();
+const arity = (text: string) => {
+  const path = MEMBER_PARAMETERS.exec(text)?.[1].trim();
 
-  return p ? p.split(',').length : 0;
+  return path ? path.split(',').length : 0;
 };
 
 /** Champs et méthodes, ceux qui changent d'abord. `rest` : ce qui change sans être un membre. */
-export function membersOf(t: TypeRow): { fields: Member[]; methods: Member[]; rest: Part[] } {
-  const own = touched.get(t.id);
+export function membersOf(node: TypeRow): { fields: Member[]; methods: Member[]; rest: Part[] } {
+  const own = touched.get(node.id);
   const left = new Set(own?.parts ?? []);
   const fresh = own?.status === 'ajouté' ? ('ajouté' as const) : undefined;
 
   const list = (of: string[], method: boolean): Member[] => {
     const mine = [...left].filter(
-      (p) =>
-        p.status && OPENING_PARENTHESIS.test(p.text.split(':')[0]) === method && !NOT_A_MEMBER.test(p.text),
+      (part) =>
+        part.status &&
+        OPENING_PARENTHESIS.test(part.text.split(':')[0]) === method &&
+        !NOT_A_MEMBER.test(part.text),
     );
 
     const rows = of.map((text): Member => {
       const same = mine.filter(
-        (p) =>
-          left.has(p) && p.status !== 'retiré' && nameOf(p.text.replace(VALUE_PREFIX, '')) === nameOf(text),
+        (part) =>
+          left.has(part) &&
+          part.status !== 'retiré' &&
+          nameOf(part.text.replace(VALUE_PREFIX, '')) === nameOf(text),
       );
 
-      const p = same.find((x) => arity(x.text) === arity(text)) ?? same[0];
+      const part = same.find((part) => arity(part.text) === arity(text)) ?? same[0];
 
-      if (p) {
-        left.delete(p);
+      if (part) {
+        left.delete(part);
 
-        return { text, status: p.status, notes: p.notes };
+        return { text, status: part.status, notes: part.notes };
       }
 
       return { text, ...(fresh ? { status: fresh } : {}) };
     });
 
     // Retiré, ou privé : absent de la liste publique, mais touché quand même.
-    for (const p of mine)
-      if (left.delete(p))
-        rows.push({ text: p.text.replace(VALUE_PREFIX, ''), status: p.status, notes: p.notes });
+    for (const part of mine)
+      if (left.delete(part))
+        rows.push({ text: part.text.replace(VALUE_PREFIX, ''), status: part.status, notes: part.notes });
 
-    return rows.sort((a, b) => Number(!!b.status) - Number(!!a.status));
+    return rows.sort((first, second) => Number(!!second.status) - Number(!!first.status));
   };
 
-  const methods = list(t.methods, true);
-  const fields = list(t.kind === 'enum' && t.variants.length ? t.variants : t.fields, false);
+  const methods = list(node.methods, true);
+  const fields = list(node.kind === 'enum' && node.variants.length ? node.variants : node.fields, false);
 
   return { fields, methods, rest: [...left] };
 }

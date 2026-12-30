@@ -19,59 +19,62 @@ import type { Answer, Ask } from './protocol.ts';
 
 const MEGABYTE = 1e6;
 
-const wasm = (f: string) => fileURLToPath(new URL(`./grammaires/${f}`, import.meta.url));
+const wasm = (file: string) => fileURLToPath(new URL(`./grammaires/${file}`, import.meta.url));
 
-setGrammars({ wasm: (g) => wasm(`${g}.wasm`), options: { locateFile: () => wasm('web-tree-sitter.wasm') } });
+setGrammars({
+  wasm: (grammar) => wasm(`${grammar}.wasm`),
+  options: { locateFile: () => wasm('web-tree-sitter.wasm') },
+});
 
-const say = (m: Answer) =>
+const say = (answer: Answer) =>
   new Promise<void>((ok) => {
-    process.send!(m, () => ok());
+    process.send!(answer, () => ok());
   });
 
-async function view(a: Extract<Ask, { kind: 'analyse' }>): Promise<View> {
-  const { request: q, root, token } = a;
+async function view(options: Extract<Ask, { kind: 'analyse' }>): Promise<View> {
+  const { request: request, root, token } = options;
 
-  const o = {
+  const otherOptions = {
     lenient: true,
     onProgress: (detail: string) => {
       void say({ detail });
     },
   };
 
-  if (q.kind === 'depot') return (await inspectLocal(root, { ...o, ref: q.ref })).view;
-  if (q.kind === 'branche')
+  if (request.kind === 'depot') return (await inspectLocal(root, { ...otherOptions, ref: request.ref })).view;
+  if (request.kind === 'branche')
     return (
       await compareLocal(root, {
-        ...o,
-        base: q.base,
-        head: q.head,
-        label: q.head ? undefined : situation(root).branch,
+        ...otherOptions,
+        base: request.base,
+        head: request.head,
+        label: request.head ? undefined : situation(root).branch,
       })
     ).view;
 
-  const gh = client(token);
+  const gitHub = client(token);
 
-  const t = await gh.target(q.repo, q.number, '');
+  const target = await gitHub.target(request.repo, request.number, '');
 
-  await say({ detail: t.title });
+  await say({ detail: target.title });
 
   return run(
     toJob(
-      await gh.load(t, {
+      await gitHub.load(target, {
         max: 1e9,
-        onBytes: (n) => {
-          void say({ detail: `Téléchargement : ${Math.round(n / MEGABYTE)} Mo` });
+        onBytes: (count) => {
+          void say({ detail: `Téléchargement : ${Math.round(count / MEGABYTE)} Mo` });
         },
       }),
     ),
-    o.onProgress,
+    otherOptions.onProgress,
   );
 }
 
 function client(token: string | undefined) {
   return gitHub(
-    (p, signal) =>
-      fetch(GITHUB_API + p, {
+    (path, signal) =>
+      fetch(GITHUB_API + path, {
         signal,
         headers: gitHubHeaders(token),
       }),
@@ -79,31 +82,36 @@ function client(token: string | undefined) {
   );
 }
 
-process.once('message', async (a: Ask) => {
+process.once('message', async (question: Ask) => {
   try {
-    if (a.kind === 'dossier') {
-      const s = situation(a.root);
+    if (question.kind === 'dossier') {
+      const otherSituation = situation(question.root);
 
       await say({
         folder: {
-          name: path.basename(a.root),
-          root: a.root,
-          why: s.why,
-          branch: s.branch,
-          base: mainBranch(a.root),
-          request: s.mode === 'review' ? { kind: 'branche', base: s.base! } : { kind: 'depot' },
-          branches: branches(a.root),
-          gitHub: gitHubRepo(a.root),
+          name: path.basename(question.root),
+          root: question.root,
+          why: otherSituation.why,
+          branch: otherSituation.branch,
+          base: mainBranch(question.root),
+          request:
+            otherSituation.mode === 'review'
+              ? { kind: 'branche', base: otherSituation.base! }
+              : { kind: 'depot' },
+          branches: branches(question.root),
+          gitHub: gitHubRepo(question.root),
         },
       });
     } else {
-      const v = await view(a);
+      const otherView = await view(question);
 
-      writeFileSync(a.to, html(v, { boot: a.boot }));
-      await say({ title: v.mode === 'review' ? `${v.head} → ${v.base}` : v.repo });
+      writeFileSync(question.to, html(otherView, { boot: question.boot }));
+      await say({
+        title: otherView.mode === 'review' ? `${otherView.head} → ${otherView.base}` : otherView.repo,
+      });
     }
-  } catch (e) {
-    await say({ error: (e as Error).message, jeton: e instanceof Trouble && e.kind === 'jeton' });
+  } catch (error) {
+    await say({ error: (error as Error).message, jeton: error instanceof Trouble && error.kind === 'jeton' });
   }
 
   process.exit(0);

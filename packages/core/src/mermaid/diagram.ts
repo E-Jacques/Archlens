@@ -1,4 +1,4 @@
-export interface DNode {
+export interface LayoutNode {
   id: string;
   label: string;
   shape: string;
@@ -8,7 +8,7 @@ export interface DNode {
   members: string[];
 }
 
-export interface DEdge {
+export interface LayoutEdge {
   from: string;
   to: string;
   label: string;
@@ -20,8 +20,8 @@ export interface DEdge {
 export interface Diagram {
   type: 'flowchart' | 'classDiagram';
   direction: string;
-  nodes: DNode[];
-  edges: DEdge[];
+  nodes: LayoutNode[];
+  edges: LayoutEdge[];
   groups: { id: string; label: string; parent?: string }[];
 }
 
@@ -37,7 +37,7 @@ export const emptyDiagram = (type: Diagram['type'], direction = DEFAULT_DIRECTIO
 
 /** Les nœuds d'un diagramme, créés à leur première mention. */
 export class NodeRegistry {
-  private readonly byId = new Map<string, DNode>();
+  private readonly byId = new Map<string, LayoutNode>();
   private readonly diagram: Diagram;
   private readonly shape: string;
 
@@ -47,7 +47,7 @@ export class NodeRegistry {
   }
 
   /** Le nœud `id`, rangé dans `group` s'il n'a pas encore de groupe. */
-  get(id: string, group?: string): DNode {
+  get(id: string, group?: string): LayoutNode {
     const node = this.byId.get(id) ?? this.create(id);
 
     if (group) node.group ??= group;
@@ -55,8 +55,8 @@ export class NodeRegistry {
     return node;
   }
 
-  private create(id: string): DNode {
-    const node: DNode = { id, label: id, shape: this.shape, members: [] };
+  private create(id: string): LayoutNode {
+    const node: LayoutNode = { id, label: id, shape: this.shape, members: [] };
 
     this.byId.set(id, node);
     this.diagram.nodes.push(node);

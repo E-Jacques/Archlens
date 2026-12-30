@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { inspect, type Inspection, type InspectOptions } from '@archlens/core/inspect.ts';
 import type { SourceTree } from '@archlens/core/source/tree.ts';
 import './grammars.ts';
-import { DiskTree, git, gitChanges, GitTree, isGitRepo, mergeBase, resolveRef } from './local.ts';
+import { DiskTree, git, gitChanges, GitTree, isGitRepo, mergeBase, resolveReference } from './local.ts';
 
 const SHORT_SHA = 8;
 const LOCAL_BRANCH = 'refs/heads/';
@@ -14,10 +14,10 @@ const REF_PREFIX = /^refs\/(heads|remotes)\//;
 const GITHUB_REMOTE =
   /^(?:https?:\/\/(?:[^/@]+@)?|ssh:\/\/git@|git@)(?:ssh\.)?github\.com(?::\d+)?[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
 
-const out = (root: string, ...a: string[]) => {
-  const r = spawnSync('git', a, { cwd: root });
+const out = (root: string, ...argumentList: string[]) => {
+  const result = spawnSync('git', argumentList, { cwd: root });
 
-  return r.status === 0 ? r.stdout.toString().trim() : undefined;
+  return result.status === 0 ? result.stdout.toString().trim() : undefined;
 };
 
 export interface Situation {
@@ -29,8 +29,8 @@ export interface Situation {
 }
 
 /** Ce que « archlens » sans argument doit montrer : la branche en cours si elle diffère, sinon le dépôt. */
-export function situation(dir: string): Situation {
-  const root = new DiskTree(dir).root;
+export function situation(folder: string): Situation {
+  const root = new DiskTree(folder).root;
 
   if (!isGitRepo(root) || !out(root, 'rev-parse', '--verify', '-q', 'HEAD'))
     return { mode: 'analyze', root, why: 'dossier sans historique git : vue d’ensemble du code' };
@@ -73,7 +73,7 @@ export function mainBranch(root: string): string | undefined {
   const remote = out(root, 'symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD');
 
   return [remote, 'main', 'master', 'trunk', 'develop', 'origin/main', 'origin/master'].find(
-    (b) => b && out(root, 'rev-parse', '--verify', '-q', `${b}^{commit}`),
+    (second) => second && out(root, 'rev-parse', '--verify', '-q', `${second}^{commit}`),
   );
 }
 
@@ -104,16 +104,18 @@ export function branches(root: string): Branch[] {
   const all = raw
     .split('\n')
     .filter(Boolean)
-    .map((l) => l.split('\0'))
-    .filter((x) => !x[4]);
+    .map((line) => line.split('\0'))
+    .filter((columns) => !columns[4]);
 
   const local = new Set(
-    all.filter((x) => x[0].startsWith('refs/heads/')).map((x) => x[0].slice(LOCAL_BRANCH.length)),
+    all
+      .filter((columns) => columns[0].startsWith('refs/heads/'))
+      .map((columns) => columns[0].slice(LOCAL_BRANCH.length)),
   );
 
-  return all.flatMap(([ref, head, at, subject]) => {
-    const remote = ref.startsWith('refs/remotes/');
-    const name = ref.replace(REF_PREFIX, '');
+  return all.flatMap(([reference, head, at, subject]) => {
+    const remote = reference.startsWith('refs/remotes/');
+    const name = reference.replace(REF_PREFIX, '');
 
     if (remote && local.has(name.slice(name.indexOf('/') + 1))) return [];
 
@@ -132,28 +134,28 @@ export function gitHubRepo(root: string): string | undefined {
 type Options = Omit<InspectOptions, 'repo'>;
 
 /** Le dossier tel qu'il est, ou l'une de ses refs. */
-export function inspectLocal(dir: string, o: Options & { ref?: string } = {}): Promise<Inspection> {
-  const tree = o.ref ? new GitTree(dir, o.ref) : new DiskTree(dir);
+export function inspectLocal(folder: string, options: Options & { ref?: string } = {}): Promise<Inspection> {
+  const tree = options.ref ? new GitTree(folder, options.ref) : new DiskTree(folder);
 
-  return inspect(tree, { ...o, repo: path.basename(tree.root) });
+  return inspect(tree, { ...options, repo: path.basename(tree.root) });
 }
 
 /** Une branche comparée à une autre. Sans `head`, c'est la copie de travail ; `label` lui donne alors un nom. */
 export function compareLocal(
   root: string,
-  o: Options & { base: string; head?: string; label?: string; direct?: boolean },
+  options: Options & { base: string; head?: string; label?: string; direct?: boolean },
 ): Promise<Inspection> {
-  const tree: SourceTree = o.head ? new GitTree(root, o.head) : new DiskTree(root);
+  const tree: SourceTree = options.head ? new GitTree(root, options.head) : new DiskTree(root);
 
-  if (!o.head && o.label) tree.label = o.label;
+  if (!options.head && options.label) tree.label = options.label;
   const headSha = tree instanceof GitTree ? tree.sha : undefined;
-  const tip = resolveRef(root, o.base);
-  const from = o.direct ? tip : mergeBase(root, tip, headSha ?? 'HEAD');
-  const base = new GitTree(root, from, o.base === 'HEAD' ? 'dernier commit' : o.base);
+  const tip = resolveReference(root, options.base);
+  const from = options.direct ? tip : mergeBase(root, tip, headSha ?? 'HEAD');
+  const base = new GitTree(root, from, options.base === 'HEAD' ? 'dernier commit' : options.base);
 
   return inspect(
     tree,
-    { ...o, repo: path.basename(root) },
+    { ...options, repo: path.basename(root) },
     { tree: base, changes: gitChanges(root, from, headSha) },
   );
 }

@@ -1,5 +1,5 @@
 import { escapeAll } from '../text.ts';
-import * as P from '../posix.ts';
+import * as posix from '../posix.ts';
 import { parse as parseToml } from 'smol-toml';
 import { parse as parseYaml, parseAllDocuments } from 'yaml';
 import type { BuildSystem, Project } from '../model.ts';
@@ -53,7 +53,7 @@ const PACKAGE_FILE = /^package\.json$/;
 const PNPM_WORKSPACE_FILE = /^pnpm-workspace\.yaml$/;
 const NX_PROJECT_FILE = /^project\.json$/;
 const ESLINT_FILE = /eslint/;
-const DEP_CONSTRAINTS_START = /["']?depConstraints["']?\s*:\s*\[/;
+const DEPENDENCY_CONSTRAINTS_START = /["']?depConstraints["']?\s*:\s*\[/;
 const TSCONFIG_FILE = /^tsconfig.*\.json$/;
 const TSCONFIG_SUFFIX = /\/?tsconfig[\w.-]*\.json$/;
 const DECLARED_BY_TOOL = /workspace|nx/;
@@ -69,7 +69,7 @@ export const WANTED =
 /** Du plus précis au moins précis : « . » contient tout, même un dossier d'une seule lettre. */
 export const depth = (id: string): number => (id === '.' ? 0 : id.length);
 
-export interface DeclaredRef {
+export interface DeclaredReference {
   from: string;
   to: string;
   via: string;
@@ -81,7 +81,7 @@ export interface TsPaths {
   base: string;
   paths: Record<string, string[]>;
 }
-export interface DepConstraint {
+export interface DependencyConstraint {
   sourceTag?: string;
   allSourceTags?: string[];
   onlyDependOnLibsWithTags?: string[];
@@ -90,52 +90,56 @@ export interface DepConstraint {
 export interface Workspace {
   /** Triés du chemin le plus long au plus court, pour `projectOf`. */
   projects: Project[];
-  declared: DeclaredRef[];
+  declared: DeclaredReference[];
   tsPaths: TsPaths[];
-  constraints: DepConstraint[];
+  constraints: DependencyConstraint[];
 }
 
-const dirOf = (f: string) => P.dirname(f);
-const joinId = (dir: string, rel: string) => P.normalize(P.join(dir, rel)).replace(TRAILING_SLASH, '') || '.';
-const uniq = <T>(a: T[]) => [...new Set(a)];
+const folderOf = (file: string) => posix.dirname(file);
+const joinId = (folder: string, relative: string) =>
+  posix.normalize(posix.join(folder, relative)).replace(TRAILING_SLASH, '') || '.';
+const unique = <T>(items: T[]) => [...new Set(items)];
 
 export function flatten(
   value: unknown,
   prefix = '',
   out: Record<string, string> = {},
 ): Record<string, string> {
-  if (Array.isArray(value)) value.forEach((v, i) => flatten(v, `${prefix}[${i}]`, out));
+  if (Array.isArray(value)) value.forEach((value, index) => flatten(value, `${prefix}[${index}]`, out));
   else if (value && typeof value === 'object')
-    for (const [k, v] of Object.entries(value)) flatten(v, prefix ? `${prefix}.${k}` : k, out);
+    for (const [key, otherValue] of Object.entries(value))
+      flatten(otherValue, prefix ? `${prefix}.${key}` : key, out);
   else if (value !== null && value !== undefined) out[prefix] = String(value);
 
   return out;
 }
 
 /** Retire commentaires et virgules finales sans toucher aux chaînes (tsconfig, eslintrc). */
-export function stripJsonc(s: string): string {
-  return s
-    .replace(STRING_OR_COMMENT, (_, str) => str ?? '')
-    .replace(STRING_OR_TRAILING_COMMA, (_, str) => str ?? '');
+export function stripJsonc(text: string): string {
+  return text
+    .replace(STRING_OR_COMMENT, (_, string) => string ?? '')
+    .replace(STRING_OR_TRAILING_COMMA, (_, string) => string ?? '');
 }
 
-export function globToRe(glob: string): RegExp {
-  const g = glob.replace(CURRENT_FOLDER, '').replace(TRAILING_SLASH, '');
+export function globToPattern(glob: string): RegExp {
+  const text = glob.replace(CURRENT_FOLDER, '').replace(TRAILING_SLASH, '');
 
-  const re = escapeAll(g, GLOB_SPECIAL).replace(GLOB_WILDCARD, (m) =>
-    m.startsWith('**') ? '.*' : m === '*' ? '[^/]*' : '[^/]',
+  const pattern = escapeAll(text, GLOB_SPECIAL).replace(GLOB_WILDCARD, (membership) =>
+    membership.startsWith('**') ? '.*' : membership === '*' ? '[^/]*' : '[^/]',
   );
 
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${pattern}$`);
 }
 
 const tagOf = (xml: string, tag: string) => new RegExp(`<${tag}>\\s*([^<]*?)\\s*</${tag}>`).exec(xml)?.[1];
 
 const blocks = (xml: string, tag: string) =>
-  [...xml.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => m[1]);
+  [...xml.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))].map((membership) => membership[1]);
 
-const clean = (s: unknown) =>
-  typeof s === 'string' && s.trim() ? s.trim().replace(BLANKS, ' ').slice(0, MAX_DESCRIPTION) : undefined;
+const clean = (error: unknown) =>
+  typeof error === 'string' && error.trim()
+    ? error.trim().replace(BLANKS, ' ').slice(0, MAX_DESCRIPTION)
+    : undefined;
 
 /** Détecte les modules de build (imbriqués ou non), leur hiérarchie et leurs références déclarées. */
 export function detectWorkspace(tree: SourceTree, files: string[], warnings: string[]): Workspace {
@@ -143,7 +147,7 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
 }
 
 interface ResolveMavenRefsInput {
-  substitute: (s?: string) => string;
+  substitute: (text?: string) => string;
   parentXml: string;
   folder: string;
   file: string;
@@ -156,9 +160,9 @@ class WorkspaceDetector {
   private readonly files: string[];
   private readonly text: Map<string, string>;
   private readonly byId = new Map<string, Project>();
-  private readonly declared: DeclaredRef[] = [];
+  private readonly declared: DeclaredReference[] = [];
   private readonly tsPaths: TsPaths[] = [];
-  private readonly constraints: DepConstraint[] = [];
+  private readonly constraints: DependencyConstraint[] = [];
   /** enfant → { parent, via } issu d'une déclaration explicite d'agrégateur. */
   private readonly membership = new Map<string, { parent: string; via: string }>();
   /** Résolutions différées : tous les modules doivent être connus avant. */
@@ -171,7 +175,7 @@ class WorkspaceDetector {
     gradle: 4,
     maven: 5,
   };
-  private readonly ignored: (dir: string) => boolean;
+  private readonly ignored: (folder: string) => boolean;
   // --- Maven -----------------------------------------------------------------
   private readonly maven = new Map<string, string>();
   // --- Gradle ----------------------------------------------------------------
@@ -189,8 +193,10 @@ class WorkspaceDetector {
     this.warnings = warnings;
     this.tree = tree;
     this.files = files;
-    this.text = this.tree.readAll(this.files.filter((f) => WANTED.test(f) && !TEST_SOURCE.test(f)));
-    this.ignored = gitignore(this.tree.readAll(this.files.filter((f) => P.basename(f) === '.gitignore')));
+    this.text = this.tree.readAll(this.files.filter((file) => WANTED.test(file) && !TEST_SOURCE.test(file)));
+    this.ignored = gitignore(
+      this.tree.readAll(this.files.filter((file) => posix.basename(file) === '.gitignore')),
+    );
   }
 
   run(): Workspace {
@@ -208,10 +214,10 @@ class WorkspaceDetector {
     this.readTsConfigs();
     if (!this.byId.has('.')) this.define('.', 'aucun', '');
 
-    this.later.forEach((f) => f());
+    this.later.forEach((task) => task());
 
     this.projects = [...this.byId.values()].sort(
-      (a, b) => depth(b.id) - depth(a.id) || a.id.localeCompare(b.id),
+      (first, second) => depth(second.id) - depth(first.id) || first.id.localeCompare(second.id),
     );
 
     this.attachParents();
@@ -228,18 +234,18 @@ class WorkspaceDetector {
   }
 
   private readMaven(): void {
-    this.each(POM_FILE, (file, raw, dir) => {
-      this.readPom(raw, dir, file);
+    this.each(POM_FILE, (file, raw, folder) => {
+      this.readPom(raw, folder, file);
     });
   }
 
-  private readPom(raw: string, dir: string, file: string): void {
+  private readPom(raw: string, folder: string, file: string): void {
     const xml = raw.replace(XML_COMMENT, '');
     const parentXml = blocks(xml, 'parent')[0] ?? '';
 
     const own = xml.replace(POM_NESTED_SECTION, '');
 
-    const artifact = tagOf(own, 'artifactId') ?? P.basename(dir);
+    const artifact = tagOf(own, 'artifactId') ?? posix.basename(folder);
     const group = tagOf(own, 'groupId') ?? tagOf(parentXml, 'groupId') ?? '';
 
     const props: Record<string, string> = {
@@ -249,138 +255,148 @@ class WorkspaceDetector {
       'project.parent.groupId': tagOf(parentXml, 'groupId') ?? group,
     };
 
-    for (const m of (blocks(own, 'properties')[0] ?? '').matchAll(XML_LEAF)) props[m[1]] = m[2];
-    const sub = (s = '') => s.replace(MAVEN_PROPERTY, (m, k) => props[k] ?? m);
-    const p = this.define(dir, 'maven', file, sub(artifact), `${sub(group)}:${sub(artifact)}`);
+    for (const membership of (blocks(own, 'properties')[0] ?? '').matchAll(XML_LEAF))
+      props[membership[1]] = membership[2];
+    const sub = (text = '') => text.replace(MAVEN_PROPERTY, (membership, key) => props[key] ?? membership);
+    const project = this.define(folder, 'maven', file, sub(artifact), `${sub(group)}:${sub(artifact)}`);
 
-    this.maven.set(p.coords, dir);
-    p.aggregator = tagOf(own, 'packaging') === 'pom';
-    p.description ??= clean(tagOf(own, 'description'));
+    this.maven.set(project.coords, folder);
+    project.aggregator = tagOf(own, 'packaging') === 'pom';
+    project.description ??= clean(tagOf(own, 'description'));
     // Maven 4 renomme <modules>/<module> en <subprojects>/<subproject>.
-    for (const m of [...blocks(xml, 'module'), ...blocks(xml, 'subproject')])
-      this.joinMember(dir, joinId(dir, m.trim().replace(POM_SUFFIX, '')), 'maven <modules>', file);
+    for (const membership of [...blocks(xml, 'module'), ...blocks(xml, 'subproject')])
+      this.joinMember(
+        folder,
+        joinId(folder, membership.trim().replace(POM_SUFFIX, '')),
+        'maven <modules>',
+        file,
+      );
 
     this.later.push(() => {
-      this.resolveMavenRefs({ substitute: sub, parentXml, folder: dir, file, xml });
+      this.resolveMavenRefs({ substitute: sub, parentXml, folder: folder, file, xml });
     });
   }
 
   private resolveMavenRefs({
     substitute: sub,
     parentXml,
-    folder: dir,
+    folder: folder,
     file,
     xml,
   }: ResolveMavenRefsInput): void {
-    const lookup = (x: string) => {
-      const a = sub(tagOf(x, 'artifactId'));
-      const g = sub(tagOf(x, 'groupId'));
+    const lookup = (item: string) => {
+      const first = sub(tagOf(item, 'artifactId'));
+      const text = sub(tagOf(item, 'groupId'));
 
-      return this.maven.get(`${g}:${a}`);
+      return this.maven.get(`${text}:${first}`);
     };
 
-    if (parentXml) this.addReference(dir, lookup(parentXml), 'maven', 'parent', file);
-    const mgmt = blocks(xml, 'dependencyManagement').join('');
+    if (parentXml) this.addReference(folder, lookup(parentXml), 'maven', 'parent', file);
+    const dependencyManagement = blocks(xml, 'dependencyManagement').join('');
 
-    for (const d of blocks(mgmt, 'dependency'))
-      if (tagOf(d, 'scope') === 'import') this.addReference(dir, lookup(d), 'maven', 'bom', file);
-    for (const d of blocks(xml.replace(POM_MANAGEMENT_SECTION, ''), 'dependency'))
+    for (const block of blocks(dependencyManagement, 'dependency'))
+      if (tagOf(block, 'scope') === 'import') this.addReference(folder, lookup(block), 'maven', 'bom', file);
+    for (const block of blocks(xml.replace(POM_MANAGEMENT_SECTION, ''), 'dependency'))
       this.addReference(
-        dir,
-        lookup(d.replace(POM_EXCLUSIONS, '')),
+        folder,
+        lookup(block.replace(POM_EXCLUSIONS, '')),
         'maven',
-        tagOf(d, 'type') === 'test-jar' ? 'test' : (tagOf(d, 'scope') ?? 'compile'),
+        tagOf(block, 'type') === 'test-jar' ? 'test' : (tagOf(block, 'scope') ?? 'compile'),
         file,
       );
   }
 
   private readGradleSettings(): void {
-    this.each(GRADLE_SETTINGS_FILE, (file, raw, dir) => {
-      this.readSettings(raw, dir, file);
+    this.each(GRADLE_SETTINGS_FILE, (file, raw, folder) => {
+      this.readSettings(raw, folder, file);
     });
   }
 
-  private readSettings(raw: string, dir: string, file: string): void {
-    const src = this.noComments(raw);
-    const map = new Map<string, string>([[':', dir]]);
+  private readSettings(raw: string, folder: string, file: string): void {
+    const source = this.noComments(raw);
+    const map = new Map<string, string>([[':', folder]]);
 
-    this.gradleRoots.set(dir, map);
-    const root = this.define(dir, 'gradle', file, GRADLE_ROOT_NAME.exec(src)?.[1], ':');
+    this.gradleRoots.set(folder, map);
+    const root = this.define(folder, 'gradle', file, GRADLE_ROOT_NAME.exec(source)?.[1], ':');
 
     root.aggregator = true;
 
     // include("a:b", ":c"), include 'a', 'b' — éventuellement sur plusieurs lignes.
-    for (const m of src.matchAll(GRADLE_INCLUDE))
-      for (const q of m[1].matchAll(GRADLE_QUOTED_PATH)) {
+    for (const membership of source.matchAll(GRADLE_INCLUDE))
+      for (const match of membership[1].matchAll(GRADLE_QUOTED_PATH)) {
         // Gradle crée aussi les projets intermédiaires : a:b implique a.
-        const seg = q[1].split(':');
+        const segment = match[1].split(':');
 
-        for (let i = 1; i <= seg.length; i++) {
-          const gp = ':' + seg.slice(0, i).join(':');
+        for (let index = 1; index <= segment.length; index++) {
+          const gradlePath = ':' + segment.slice(0, index).join(':');
 
-          if (!map.has(gp)) map.set(gp, joinId(dir, seg.slice(0, i).join('/')));
+          if (!map.has(gradlePath)) map.set(gradlePath, joinId(folder, segment.slice(0, index).join('/')));
         }
       }
 
-    for (const m of src.matchAll(GRADLE_PROJECT_FOLDER)) map.set(m[1], joinId(dir, m[2]));
+    for (const membership of source.matchAll(GRADLE_PROJECT_FOLDER))
+      map.set(membership[1], joinId(folder, membership[2]));
 
     this.addGradleModules(map, file);
   }
 
   private addGradleModules(map: Map<string, string>, file: string): void {
-    for (const [gp, id] of map) {
-      if (gp === ':') continue;
+    for (const [gradlePath, id] of map) {
+      if (gradlePath === ':') continue;
 
-      if (!this.files.some((f) => f.startsWith(id + '/'))) {
-        this.missing(file, gp, id);
+      if (!this.files.some((file) => file.startsWith(id + '/'))) {
+        this.missing(file, gradlePath, id);
         continue;
       }
 
       const manifest =
-        ['build.gradle.kts', 'build.gradle'].map((b) => P.join(id, b)).find((b) => this.text.has(b)) ?? file;
+        ['build.gradle.kts', 'build.gradle']
+          .map((second) => posix.join(id, second))
+          .find((second) => this.text.has(second)) ?? file;
 
-      const p = this.define(id, 'gradle', manifest, gp.split(':').pop(), gp);
+      const project = this.define(id, 'gradle', manifest, gradlePath.split(':').pop(), gradlePath);
 
-      if (manifest === file) p.aggregator = true;
+      if (manifest === file) project.aggregator = true;
 
       this.membership.set(id, {
-        parent: map.get(gp.slice(0, gp.lastIndexOf(':')) || ':')!,
+        parent: map.get(gradlePath.slice(0, gradlePath.lastIndexOf(':')) || ':')!,
         via: 'gradle include',
       });
     }
   }
 
   private readGradleBuilds(): void {
-    this.each(GRADLE_BUILD_FILE, (file, raw, dir) => {
-      if (dir.split('/').includes('buildSrc')) return;
-      const src = this.noComments(raw);
+    this.each(GRADLE_BUILD_FILE, (file, raw, folder) => {
+      if (folder.split('/').includes('buildSrc')) return;
+      const source = this.noComments(raw);
 
-      this.define(dir, 'gradle', file);
+      this.define(folder, 'gradle', file);
 
       this.later.push(() => {
         const root = [...this.gradleRoots.keys()]
-          .filter((r) => r === '.' || dir === r || dir.startsWith(r + '/'))
-          .sort((a, b) => b.length - a.length)[0];
+          .filter((key) => key === '.' || folder === key || folder.startsWith(key + '/'))
+          .sort((first, second) => second.length - first.length)[0];
 
         const map = root === undefined ? undefined : this.gradleRoots.get(root);
 
         if (!map) return;
-        const camel = (s: string) => s.replace(WORD_SEPARATOR, (_, c) => c.toUpperCase());
+        const camel = (text: string) =>
+          text.replace(WORD_SEPARATOR, (_, reference) => reference.toUpperCase());
 
         const accessor = new Map(
           [...map]
-            .filter(([gp]) => gp !== ':')
-            .map(([gp, id]) => [gp.slice(1).split(':').map(camel).join('.'), id]),
+            .filter(([gradlePath]) => gradlePath !== ':')
+            .map(([gradlePath, id]) => [gradlePath.slice(1).split(':').map(camel).join('.'), id]),
         );
 
-        for (const m of src.matchAll(GRADLE_PROJECT_DEPENDENCY))
-          this.addReference(dir, map.get(m[2]), 'gradle', m[1], file);
-        for (const m of src.matchAll(GRADLE_ACCESSOR_DEPENDENCY))
+        for (const membership of source.matchAll(GRADLE_PROJECT_DEPENDENCY))
+          this.addReference(folder, map.get(membership[2]), 'gradle', membership[1], file);
+        for (const membership of source.matchAll(GRADLE_ACCESSOR_DEPENDENCY))
           this.addReference(
-            dir,
-            accessor.get(m[2].replace(GRADLE_ACCESSOR_SUFFIX, '')),
+            folder,
+            accessor.get(membership[2].replace(GRADLE_ACCESSOR_SUFFIX, '')),
             'gradle',
-            m[1],
+            membership[1],
             file,
           );
       });
@@ -388,133 +404,149 @@ class WorkspaceDetector {
   }
 
   private readCargo(): void {
-    this.each(CARGO_FILE, (file, src, dir) => {
-      const t = parseToml(src) as any;
+    this.each(CARGO_FILE, (file, source, folder) => {
+      const manifest = parseToml(source) as any;
 
-      this.cargo.set(dir, t);
-      const p = this.define(dir, 'cargo', file, t.package?.name);
+      this.cargo.set(folder, manifest);
+      const project = this.define(folder, 'cargo', file, manifest.package?.name);
 
-      p.aggregator = !t.package;
-      p.description ??= clean(t.package?.description);
+      project.aggregator = !manifest.package;
+      project.description ??= clean(manifest.package?.description);
 
-      if (t.workspace) {
-        const ex = (t.workspace.exclude ?? []).map((x: string) => '!' + x);
+      if (manifest.workspace) {
+        const excluded = (manifest.workspace.exclude ?? []).map((item: string) => '!' + item);
 
-        this.joinGlobs(dir, [...(t.workspace.members ?? []), ...ex], 'Cargo.toml', 'cargo workspace');
+        this.joinGlobs(
+          folder,
+          [...(manifest.workspace.members ?? []), ...excluded],
+          'Cargo.toml',
+          'cargo workspace',
+        );
       }
 
       this.later.push(() => {
-        const wsDir = [...this.cargo.keys()]
-          .filter((d) => this.cargo.get(d).workspace && (d === '.' || dir === d || dir.startsWith(d + '/')))
-          .sort((a, b) => b.length - a.length)[0];
+        const workspaceFolder = [...this.cargo.keys()]
+          .filter(
+            (key) =>
+              this.cargo.get(key).workspace &&
+              (key === '.' || folder === key || folder.startsWith(key + '/')),
+          )
+          .sort((first, second) => second.length - first.length)[0];
 
-        const wsDeps = wsDir === undefined ? {} : (this.cargo.get(wsDir).workspace.dependencies ?? {});
+        const workspaceDependencies =
+          workspaceFolder === undefined ? {} : (this.cargo.get(workspaceFolder).workspace.dependencies ?? {});
 
         const byName = new Map(
-          [...this.cargo].filter(([, c]) => c.package).map(([d, c]) => [c.package.name, d]),
+          [...this.cargo]
+            .filter(([, reference]) => reference.package)
+            .map(([text, reference]) => [reference.package.name, text]),
         );
 
-        for (const tb of [t, ...Object.values(t.target ?? {})] as any[])
-          for (const [k, scope] of [
+        for (const table of [manifest, ...Object.values(manifest.target ?? {})] as any[])
+          for (const [key, scope] of [
             ['dependencies', 'normal'],
             ['dev-dependencies', 'dev'],
             ['build-dependencies', 'build'],
           ])
-            for (const [n, v] of Object.entries<any>(tb[k] ?? {})) {
-              const inherited = v?.workspace === true;
-              const d = inherited ? wsDeps[n] : v;
-              const to = d?.path ? joinId(inherited ? wsDir : dir, d.path) : byName.get(d?.package ?? n);
+            for (const [name, value] of Object.entries<any>(table[key] ?? {})) {
+              const inherited = value?.workspace === true;
+              const dependency = inherited ? workspaceDependencies[name] : value;
+              const to = dependency?.path
+                ? joinId(inherited ? workspaceFolder : folder, dependency.path)
+                : byName.get(dependency?.package ?? name);
 
-              this.addReference(dir, to, 'cargo', scope, file);
+              this.addReference(folder, to, 'cargo', scope, file);
             }
       });
     });
   }
 
   private readNxConfig(): void {
-    this.each(NX_FILE, (_f, src, dir) => {
-      this.nxRoots.push(dir);
+    this.each(NX_FILE, (_, source, folder) => {
+      this.nxRoots.push(folder);
 
       // Règles @nx/conformance : même forme que @nx/enforce-module-boundaries.
-      const find = (v: any): void => {
-        if (!v || typeof v !== 'object') return;
-        if (Array.isArray(v.depConstraints)) this.constraints.push(...v.depConstraints);
-        Object.values(v).forEach(find);
+      const find = (value: any): void => {
+        if (!value || typeof value !== 'object') return;
+        if (Array.isArray(value.depConstraints)) this.constraints.push(...value.depConstraints);
+        Object.values(value).forEach(find);
       };
 
-      find(JSON.parse(stripJsonc(src)).conformance);
+      find(JSON.parse(stripJsonc(source)).conformance);
     });
   }
 
   private readPackages(): void {
-    this.each(PACKAGE_FILE, (file, src, dir) => {
-      this.readPackage(src, dir, file);
+    this.each(PACKAGE_FILE, (file, source, folder) => {
+      this.readPackage(source, folder, file);
     });
 
-    this.each(PNPM_WORKSPACE_FILE, (file, src, dir) => {
-      this.define(dir, 'npm', file).aggregator = true;
-      this.joinGlobs(dir, parseYaml(src)?.packages ?? [], 'package.json', 'pnpm workspace');
+    this.each(PNPM_WORKSPACE_FILE, (file, source, folder) => {
+      this.define(folder, 'npm', file).aggregator = true;
+      this.joinGlobs(folder, parseYaml(source)?.packages ?? [], 'package.json', 'pnpm workspace');
     });
   }
 
-  private readPackage(src: string, dir: string, file: string): void {
-    const j = JSON.parse(src);
-    const ws: string[] = Array.isArray(j.workspaces) ? j.workspaces : (j.workspaces?.packages ?? []);
+  private readPackage(source: string, folder: string, file: string): void {
+    const manifest = JSON.parse(source);
+    const patterns: string[] = Array.isArray(manifest.workspaces)
+      ? manifest.workspaces
+      : (manifest.workspaces?.packages ?? []);
 
     // Les package.json sans nom ne servent souvent qu'à fixer "type": "module" dans un sous-dossier.
-    if (!j.name && !j.nx && !ws.length && dir !== '.') return;
-    const p = this.define(dir, 'npm', file, j.name);
+    if (!manifest.name && !manifest.nx && !patterns.length && folder !== '.') return;
+    const project = this.define(folder, 'npm', file, manifest.name);
 
-    p.description ??= clean(j.description);
-    if (j.name) this.npmNames.set(j.name, dir);
+    project.description ??= clean(manifest.description);
+    if (manifest.name) this.npmNames.set(manifest.name, folder);
 
-    if (ws.length) {
-      p.aggregator = true;
-      this.joinGlobs(dir, ws, 'package.json', 'npm workspaces');
+    if (patterns.length) {
+      project.aggregator = true;
+      this.joinGlobs(folder, patterns, 'package.json', 'npm workspaces');
     }
 
-    if (this.inNx(dir)) {
-      p.nx = true;
-      this.nxNames.set(j.nx?.name ?? p.name, dir);
-      if (j.nx?.name && j.nx.name !== p.name) p.aliases.push(j.nx.name);
+    if (this.inNx(folder)) {
+      project.nx = true;
+      this.nxNames.set(manifest.nx?.name ?? project.name, folder);
+      if (manifest.nx?.name && manifest.nx.name !== project.name) project.aliases.push(manifest.nx.name);
 
-      p.tags.push(
-        ...(j.nx?.tags ?? []),
-        j.private ? 'npm:private' : 'npm:public',
-        ...(j.keywords ?? []).map((k: string) => `npm:${k}`),
+      project.tags.push(
+        ...(manifest.nx?.tags ?? []),
+        manifest.private ? 'npm:private' : 'npm:public',
+        ...(manifest.keywords ?? []).map((keyword: string) => `npm:${keyword}`),
       );
 
-      this.implicit(dir, j.nx?.implicitDependencies, file);
+      this.implicit(folder, manifest.nx?.implicitDependencies, file);
     }
 
     this.later.push(() => {
-      for (const [k, scope] of [
+      for (const [key, scope] of [
         ['dependencies', 'prod'],
         ['devDependencies', 'dev'],
         ['peerDependencies', 'peer'],
         ['optionalDependencies', 'optional'],
       ])
-        for (const n of Object.keys(j[k] ?? {}))
-          this.addReference(dir, this.npmNames.get(n), 'npm', scope, file);
+        for (const otherKey of Object.keys(manifest[key] ?? {}))
+          this.addReference(folder, this.npmNames.get(otherKey), 'npm', scope, file);
     });
   }
 
   private readNxProjects(): void {
-    this.each(NX_PROJECT_FILE, (file, src, dir) => {
-      const j = JSON.parse(stripJsonc(src));
+    this.each(NX_PROJECT_FILE, (file, source, folder) => {
+      const manifest = JSON.parse(stripJsonc(source));
 
       // project.json n'est un manifeste Nx que sous un nx.json, ou s'il en a la forme.
-      if (!this.inNx(dir) && !j.targets && !j.projectType) return;
-      const root = j.root ?? dir;
-      const p = this.define(root, 'nx', file, j.name);
+      if (!this.inNx(folder) && !manifest.targets && !manifest.projectType) return;
+      const root = manifest.root ?? folder;
+      const project = this.define(root, 'nx', file, manifest.name);
 
-      p.nx = true;
-      for (const [n, d] of this.nxNames) if (d === root) this.nxNames.delete(n);
-      this.nxNames.set(j.name ?? p.name, root);
-      p.description ??= clean(j.metadata?.description);
-      p.tags.push(...(j.tags ?? []));
-      this.implicit(root, j.implicitDependencies, file);
-      const nxRoot = this.nxRoots.find((r) => r === '.' || root.startsWith(r + '/'));
+      project.nx = true;
+      for (const [name, text] of this.nxNames) if (text === root) this.nxNames.delete(name);
+      this.nxNames.set(manifest.name ?? project.name, root);
+      project.description ??= clean(manifest.metadata?.description);
+      project.tags.push(...(manifest.tags ?? []));
+      this.implicit(root, manifest.implicitDependencies, file);
+      const nxRoot = this.nxRoots.find((nxRoot) => nxRoot === '.' || root.startsWith(nxRoot + '/'));
 
       if (nxRoot !== undefined && root !== nxRoot)
         this.later.push(() => {
@@ -522,44 +554,51 @@ class WorkspaceDetector {
         });
     });
 
-    for (const r of this.nxRoots) {
-      const p = this.define(r, 'nx', P.join(r, 'nx.json'));
+    for (const nxRoot of this.nxRoots) {
+      const project = this.define(nxRoot, 'nx', posix.join(nxRoot, 'nx.json'));
 
-      p.nx = p.aggregator = true;
+      project.nx = project.aggregator = true;
     }
   }
 
   private readConstraints(): void {
-    this.each(ESLINT_FILE, (_f, src) => {
-      const at = src.search(DEP_CONSTRAINTS_START);
+    this.each(ESLINT_FILE, (_, source) => {
+      const at = source.search(DEPENDENCY_CONSTRAINTS_START);
 
       if (at < 0) return;
-      const start = src.indexOf('[', at);
+      const start = source.indexOf('[', at);
       let depth = 0;
       let end = start;
 
-      for (; end < src.length; end++)
-        if (src[end] === '[') depth++;
-        else if (src[end] === ']' && !--depth) break;
+      for (; end < source.length; end++)
+        if (source[end] === '[') depth++;
+        else if (source[end] === ']' && !--depth) break;
       // Un littéral JS simple, sans commentaires, est du YAML « flow » valide.
-      this.constraints.push(...parseYaml(stripJsonc(src.slice(start, end + 1))));
+      this.constraints.push(...parseYaml(stripJsonc(source.slice(start, end + 1))));
     });
   }
 
   private readTsConfigs(): void {
-    this.each(TSCONFIG_FILE, (file, src, dir) => {
-      const j = JSON.parse(stripJsonc(src));
-      const o = j.compilerOptions ?? {};
+    this.each(TSCONFIG_FILE, (file, source, folder) => {
+      const manifest = JSON.parse(stripJsonc(source));
+      const compilerOptions = manifest.compilerOptions ?? {};
 
-      if (o.paths) this.tsPaths.push({ folder: dir, base: joinId(dir, o.baseUrl ?? '.'), paths: o.paths });
+      if (compilerOptions.paths)
+        this.tsPaths.push({
+          folder: folder,
+          base: joinId(folder, compilerOptions.baseUrl ?? '.'),
+          paths: compilerOptions.paths,
+        });
 
       this.later.push(() => {
-        for (const r of j.references ?? []) {
-          const target = joinId(dir, r.path.replace(TSCONFIG_SUFFIX, '') || '.');
+        for (const reference of manifest.references ?? []) {
+          const target = joinId(folder, reference.path.replace(TSCONFIG_SUFFIX, '') || '.');
 
           const from = [...this.byId.values()]
-            .sort((a, b) => depth(b.id) - depth(a.id))
-            .find((p) => p.id === '.' || dir === p.id || dir.startsWith(p.id + '/'));
+            .sort((first, second) => depth(second.id) - depth(first.id))
+            .find(
+              (project) => project.id === '.' || folder === project.id || folder.startsWith(project.id + '/'),
+            );
 
           if (from) this.addReference(from.id, target, 'tsconfig', 'references', file);
         }
@@ -568,82 +607,95 @@ class WorkspaceDetector {
   }
 
   private attachParents(): void {
-    for (const p of this.projects) {
-      if (p.id === '.') continue;
-      const m = this.membership.get(p.id);
-      const above = this.projects.find((q) => q !== p && (q.id === '.' || p.id.startsWith(q.id + '/')))!;
+    for (const project of this.projects) {
+      if (project.id === '.') continue;
+      const membership = this.membership.get(project.id);
+      const above = this.projects.find(
+        (otherProject) =>
+          otherProject !== project &&
+          (otherProject.id === '.' || project.id.startsWith(otherProject.id + '/')),
+      )!;
       // Un module intermédiaire plus proche affine un rattachement par glob ou par nx.json, mais pas un <modules> Maven.
-      const loose = m && DECLARED_BY_TOOL.test(m.via) && above.id !== m.parent && above.id !== '.';
+      const loose =
+        membership &&
+        DECLARED_BY_TOOL.test(membership.via) &&
+        above.id !== membership.parent &&
+        above.id !== '.';
 
-      p.parent = m && !loose ? m.parent : above.id;
-      p.declaredBy = m?.via;
+      project.parent = membership && !loose ? membership.parent : above.id;
+      project.declaredBy = membership?.via;
     }
   }
 
   private readSpringConfig(): void {
     // --- Configuration d'exécution -------------------------------------------------
-    this.each(SPRING_CONFIG_FILE, (file, src) => {
-      const p = projectOf(this.projects, file);
+    this.each(SPRING_CONFIG_FILE, (file, source) => {
+      const project = projectOf(this.projects, file);
       let flat: Record<string, string> = {};
 
       if (file.endsWith('.properties')) {
-        for (const l of src.split(NEW_LINE)) {
-          const m = PROPERTY_LINE.exec(l);
+        for (const line of source.split(NEW_LINE)) {
+          const membership = PROPERTY_LINE.exec(line);
 
-          if (m) flat[m[1]] = m[2];
+          if (membership) flat[membership[1]] = membership[2];
         }
-      } else for (const d of parseAllDocuments(src)) flat = { ...flatten(d.toJS()), ...flat };
+      } else
+        for (const parseAllDocument of parseAllDocuments(source))
+          flat = { ...flatten(parseAllDocument.toJS()), ...flat };
       // Un profil ne remplace jamais la valeur par défaut.
-      p.config = SPRING_PROFILE_FILE.test(file) ? { ...flat, ...p.config } : { ...p.config, ...flat };
+      project.config = SPRING_PROFILE_FILE.test(file)
+        ? { ...flat, ...project.config }
+        : { ...project.config, ...flat };
     });
   }
 
   private readCompose(): void {
-    this.each(COMPOSE_FILE, (_file, src, dir) => {
-      const doc = parseAllDocuments(src)[0]?.toJS() as any;
+    this.each(COMPOSE_FILE, (_file, source, folder) => {
+      const doc = parseAllDocuments(source)[0]?.toJS() as any;
 
-      for (const [svc, def] of Object.entries<any>(doc?.services ?? {})) {
-        const ctx = typeof def?.build === 'string' ? def.build : def?.build?.context;
+      for (const [service, definition] of Object.entries<any>(doc?.services ?? {})) {
+        const context = typeof definition?.build === 'string' ? definition.build : definition?.build?.context;
 
-        if (!ctx) continue;
-        let id = joinId(dir, String(ctx));
+        if (!context) continue;
+        let id = joinId(folder, String(context));
 
         // Contexte à la racine avec un Dockerfile dans le module : cas courant des monorepos.
-        if (id === '.' && typeof def.build.dockerfile === 'string')
-          id = dirOf(P.normalize(def.build.dockerfile));
-        this.byId.get(id)?.aliases.push(svc);
+        if (id === '.' && typeof definition.build.dockerfile === 'string')
+          id = folderOf(posix.normalize(definition.build.dockerfile));
+        this.byId.get(id)?.aliases.push(service);
       }
     });
   }
 
   private addAliases(): void {
-    for (const p of this.projects) {
-      const n = p.config['spring.application.name'];
+    for (const project of this.projects) {
+      const name = project.config['spring.application.name'];
 
-      if (n && !n.includes('${')) p.aliases.push(n);
-      p.aliases = uniq(p.aliases).filter((a) => a !== p.name);
-      p.tags = uniq(p.tags);
+      if (name && !name.includes('${')) project.aliases.push(name);
+      project.aliases = unique(project.aliases).filter((first) => first !== project.name);
+      project.tags = unique(project.tags);
     }
   }
 
-  private guard(file: string, fn: () => void): void {
+  private guard(file: string, callable: () => void): void {
     try {
-      fn();
-    } catch (e) {
-      this.warnings.push(`${file} : illisible (${(e as Error).message.split('\n')[0]})`);
+      callable();
+    } catch (error) {
+      this.warnings.push(`${file} : illisible (${(error as Error).message.split('\n')[0]})`);
     }
   }
 
-  private each(re: RegExp, fn: (file: string, src: string, dir: string) => void): void {
-    for (const [f, src] of this.text) if (re.test(P.basename(f))) this.guard(f, () => fn(f, src, dirOf(f)));
+  private each(pattern: RegExp, callable: (file: string, source: string, folder: string) => void): void {
+    for (const [file, source] of this.text)
+      if (pattern.test(posix.basename(file))) this.guard(file, () => callable(file, source, folderOf(file)));
   }
 
   private define(id: string, build: BuildSystem, manifest: string, name?: string, coords?: string): Project {
-    const fallback = id === '.' ? P.basename(this.tree.root.replaceAll('\\', '/')) : P.basename(id);
-    let p = this.byId.get(id);
+    const fallback = id === '.' ? posix.basename(this.tree.root.replaceAll('\\', '/')) : posix.basename(id);
+    let project = this.byId.get(id);
 
-    if (!p) {
-      p = {
+    if (!project) {
+      project = {
         id,
         name: name || fallback,
         manifest,
@@ -660,14 +712,19 @@ class WorkspaceDetector {
         types: 0,
       };
 
-      this.byId.set(id, p);
-    } else if (this.RANK[build] > this.RANK[p.build]) {
+      this.byId.set(id, project);
+    } else if (this.RANK[build] > this.RANK[project.build]) {
       // Plusieurs manifestes au même endroit (pom.xml + package.json d'outillage) : le système de build principal l'emporte.
-      p.aliases.push(p.name);
-      Object.assign(p, { build, manifest, name: name || p.name, coords: coords ?? name ?? p.coords });
-    } else if (name) p.aliases.push(name);
+      project.aliases.push(project.name);
+      Object.assign(project, {
+        build,
+        manifest,
+        name: name || project.name,
+        coords: coords ?? name ?? project.coords,
+      });
+    } else if (name) project.aliases.push(name);
 
-    return p;
+    return project;
   }
 
   private addReference(from: string, to: string | undefined, via: string, scope: string, file: string): void {
@@ -688,53 +745,64 @@ class WorkspaceDetector {
 
   private joinMember(parent: string, child: string, via: string, file: string): number {
     return this.later.push(() => {
-      if (!this.byId.has(child)) this.missing(file, P.basename(child), child);
+      if (!this.byId.has(child)) this.missing(file, posix.basename(child), child);
       else if (child !== parent) this.membership.set(child, { parent, via });
     });
   }
 
   private joinGlobs(parent: string, patterns: string[], manifestName: string, via: string): number {
     return this.later.push(() => {
-      const rel = (id: string) =>
+      const relative = (id: string) =>
         parent === '.' ? id : id.startsWith(parent + '/') ? id.slice(parent.length + 1) : null;
 
-      const yes = patterns.filter((p) => !p.startsWith('!')).map(globToRe);
-      const no = patterns.filter((p) => p.startsWith('!')).map((p) => globToRe(p.slice(1)));
+      const yes = patterns.filter((pattern) => !pattern.startsWith('!')).map(globToPattern);
+      const no = patterns
+        .filter((pattern) => pattern.startsWith('!'))
+        .map((pattern) => globToPattern(pattern.slice(1)));
 
       for (const id of this.byId.keys()) {
-        const r = rel(id);
+        const otherRelative = relative(id);
 
         if (
-          r &&
+          otherRelative &&
           id !== parent &&
-          this.text.has(P.join(id, manifestName)) &&
-          yes.some((x) => x.test(r)) &&
-          !no.some((x) => x.test(r))
+          this.text.has(posix.join(id, manifestName)) &&
+          yes.some((pattern) => pattern.test(otherRelative)) &&
+          !no.some((pattern) => pattern.test(otherRelative))
         )
           this.membership.set(id, { parent, via });
       }
     });
   }
 
-  private noComments(s: string): string {
-    return s.replace(STRING_OR_COMMENT, (_, str) => str ?? '');
+  private noComments(text: string): string {
+    return text.replace(STRING_OR_COMMENT, (_, string) => string ?? '');
   }
 
-  private inNx(dir: string): boolean {
-    return this.nxRoots.some((r) => r === '.' || dir === r || dir.startsWith(r + '/'));
+  private inNx(folder: string): boolean {
+    return this.nxRoots.some(
+      (nxRoot) => nxRoot === '.' || folder === nxRoot || folder.startsWith(nxRoot + '/'),
+    );
   }
 
-  private implicit(dir: string, deps: string[] | undefined, file: string): number {
+  private implicit(folder: string, dependencies: string[] | undefined, file: string): number {
     return this.later.push(() => {
-      const excluded = new Set((deps ?? []).filter((d) => d.startsWith('!')).map((d) => d.slice(1)));
+      const excluded = new Set(
+        (dependencies ?? [])
+          .filter((dependency) => dependency.startsWith('!'))
+          .map((dependency) => dependency.slice(1)),
+      );
 
-      for (const d of deps ?? []) {
-        if (d.startsWith('!')) continue;
-        const re = globToRe(d);
+      for (const dependency of dependencies ?? []) {
+        if (dependency.startsWith('!')) continue;
+        const pattern = globToPattern(dependency);
 
-        for (const [n, id] of this.nxNames)
-          if ((n === d || (d.includes('*') && re.test(n))) && !excluded.has(n))
-            this.addReference(dir, id, 'nx', 'implicitDependencies', file);
+        for (const [name, id] of this.nxNames)
+          if (
+            (name === dependency || (dependency.includes('*') && pattern.test(name))) &&
+            !excluded.has(name)
+          )
+            this.addReference(folder, id, 'nx', 'implicitDependencies', file);
       }
     });
   }
@@ -742,5 +810,5 @@ class WorkspaceDetector {
 
 /** `projects` doit être trié du chemin le plus long au plus court. */
 export function projectOf(projects: Project[], file: string): Project {
-  return projects.find((p) => p.id === '.' || file.startsWith(p.id + '/'))!;
+  return projects.find((project) => project.id === '.' || file.startsWith(project.id + '/'))!;
 }

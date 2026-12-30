@@ -1,9 +1,9 @@
 import { useState } from 'preact/hooks';
 import { save } from '../lib/actions.ts';
-import { Ico } from '../lib/icons.tsx';
+import { Icon } from '../lib/icons.tsx';
 import { Term } from '../lib/pop.tsx';
-import { n } from '../lib/text.ts';
-import { V, type FindingRow } from './data.ts';
+import { counted } from '../lib/text.ts';
+import { VIEW, type FindingRow } from './data.ts';
 import { Link, Tag } from './parts.tsx';
 import { go, persist, repaint, saved, type Draft, type Option } from './state.ts';
 
@@ -24,35 +24,43 @@ const CRITERIA: [string, number][] = [
 ];
 
 const FREE = 'Ma propre question';
-const list = V.findings.filter((f) => f.decision);
-const fr = (x: number) => x.toFixed(1).replace('.', ',');
+const list = VIEW.findings.filter((finding) => finding.decision);
+const formatted = (x: number) => x.toFixed(1).replace('.', ',');
 const option = (name: string): Option => ({ name, pros: [], cons: [], scores: {} });
 
-function load(f?: FindingRow): Draft {
+function load(finding?: FindingRow): Draft {
   const all = (saved.decisions ??= {});
-  const q = f?.decision!.question ?? FREE;
+  const quote = finding?.decision!.question ?? FREE;
 
-  return (all[q] ??= {
-    q,
-    title: f ? q : '',
-    context: f ? `${f.title}. ${f.detail}` : '',
+  return (all[quote] ??= {
+    q: quote,
+    title: finding ? quote : '',
+    context: finding ? `${finding.title}. ${finding.detail}` : '',
     criteria: CRITERIA.map(([name, weight]) => ({ name, weight })),
-    options: f
-      ? f.decision!.options.map((o) => ({ ...option(o.name), pros: o.pros ?? [], cons: o.cons ?? [] }))
+    options: finding
+      ? finding.decision!.options.map((otherOption) => ({
+          ...option(otherOption.name),
+          pros: otherOption.pros ?? [],
+          cons: otherOption.cons ?? [],
+        }))
       : [option('Première option'), option('Deuxième option')],
   });
 }
 
 /** Moyenne pondérée des notes données ; 0 si aucune. */
-function score(d: Draft, o: Option, weights = d.criteria.map((c) => c.weight)): number {
+function score(
+  draft: Draft,
+  option: Option,
+  weights = draft.criteria.map((criterion) => criterion.weight),
+): number {
   let [sum, total] = [0, 0];
 
-  d.criteria.forEach((c, i) => {
-    const v = o.scores[c.name];
+  draft.criteria.forEach((criterion, index) => {
+    const score = option.scores[criterion.name];
 
-    if (v) {
-      sum += v * weights[i];
-      total += weights[i];
+    if (score) {
+      sum += score * weights[index];
+      total += weights[index];
     }
   });
 
@@ -60,15 +68,19 @@ function score(d: Draft, o: Option, weights = d.criteria.map((c) => c.weight)): 
 }
 
 /** Qui gagne, et ce qu'on peut en dire. */
-function conclude(d: Draft): { winner: number; say: string } {
-  const sc = d.options.map((o) => score(d, o));
-  const total = d.options.length * d.criteria.length;
+function conclude(draft: Draft): { winner: number; say: string } {
+  const values = draft.options.map((option) => score(draft, option));
+  const total = draft.options.length * draft.criteria.length;
 
   const missing =
-    total - d.options.reduce((a, o) => a + d.criteria.filter((c) => o.scores[c.name]).length, 0);
+    total -
+    draft.options.reduce(
+      (total, option) => total + draft.criteria.filter((criterion) => option.scores[criterion.name]).length,
+      0,
+    );
 
-  const top = Math.max(...sc);
-  const best = sc.filter((x) => Math.abs(x - top) < TIE).length === 1 ? sc.indexOf(top) : -1;
+  const top = Math.max(...values);
+  const best = values.filter((x) => Math.abs(x - top) < TIE).length === 1 ? values.indexOf(top) : -1;
 
   if (!total) return { winner: -1, say: 'Ajoutez un critère pour comparer.' };
   if (missing)
@@ -77,57 +89,58 @@ function conclude(d: Draft): { winner: number; say: string } {
       say:
         missing === total
           ? 'Notez chaque option ci-dessous : les blocs montent avec la note.'
-          : `Encore ${n(missing, 'note')} pour départager les options.`,
+          : `Encore ${counted(missing, 'note')} pour départager les options.`,
     };
   if (best < 0) return { winner: -1, say: 'Égalité. La notation ne tranche pas : à vous.' };
 
-  const flips = d.criteria
-    .filter((c, i) =>
-      [0, c.weight * 2].some((v) => {
-        const w = d.criteria.map((x) => x.weight);
+  const flips = draft.criteria
+    .filter((criterion, index) =>
+      [0, criterion.weight * 2].some((otherScore) => {
+        const values = draft.criteria.map((criterion) => criterion.weight);
 
-        w[i] = v;
-        const s = d.options.map((o) => score(d, o, w));
+        values[index] = otherScore;
+        const innerScore = draft.options.map((option) => score(draft, option, values));
 
-        return s.some((x, j) => j !== best && x > s[best] + EPSILON);
+        return innerScore.some((x, index) => index !== best && x > innerScore[best] + EPSILON);
       }),
     )
-    .map((c) => c.name);
+    .map((criterion) => criterion.name);
 
   return {
     winner: best,
-    say: `« ${d.options[best].name} » arrive en tête. ${flips.length ? `Le résultat bascule si le poids change pour : ${flips.join(', ')}.` : 'Le résultat tient, même en doublant ou en annulant un poids.'}`,
+    say: `« ${draft.options[best].name} » arrive en tête. ${flips.length ? `Le résultat bascule si le poids change pour : ${flips.join(', ')}.` : 'Le résultat tient, même en doublant ou en annulant un poids.'}`,
   };
 }
 
-function markdown(d: Draft, say: string): string {
+function markdown(draft: Draft, say: string): string {
   return [
-    `# ${d.q === FREE ? d.title || 'Décision' : d.q}`,
+    `# ${draft.q === FREE ? draft.title || 'Décision' : draft.q}`,
     '',
     `- Date : ${new Date().toISOString().slice(0, ISO_DAY_LENGTH)}`,
     '- Statut : proposé',
     '',
     '## Contexte',
     '',
-    d.context || '_À compléter._',
+    draft.context || '_À compléter._',
     '',
     '## Options',
     '',
-    ...d.options.flatMap((o) => [
-      `### ${o.name}`,
+    ...draft.options.flatMap((option) => [
+      `### ${option.name}`,
       '',
-      ...o.pros.map((p) => `- Pour : ${p}`),
-      ...o.cons.map((p) => `- Contre : ${p}`),
+      ...option.pros.map((pro) => `- Pour : ${pro}`),
+      ...option.cons.map((con) => `- Contre : ${con}`),
       '',
     ]),
     '## Évaluation',
     '',
-    `| Critère (poids) | ${d.options.map((o) => o.name).join(' | ')} |`,
-    `|---|${d.options.map(() => '---:|').join('')}`,
-    ...d.criteria.map(
-      (c) => `| ${c.name} (${c.weight}) | ${d.options.map((o) => o.scores[c.name] ?? '–').join(' | ')} |`,
+    `| Critère (poids) | ${draft.options.map((option) => option.name).join(' | ')} |`,
+    `|---|${draft.options.map(() => '---:|').join('')}`,
+    ...draft.criteria.map(
+      (criterion) =>
+        `| ${criterion.name} (${criterion.weight}) | ${draft.options.map((option) => option.scores[criterion.name] ?? '–').join(' | ')} |`,
     ),
-    `| **Moyenne pondérée** | ${d.options.map((o) => fr(score(d, o))).join(' | ')} |`,
+    `| **Moyenne pondérée** | ${draft.options.map((option) => formatted(score(draft, option))).join(' | ')} |`,
     '',
     '## Décision',
     '',
@@ -136,34 +149,34 @@ function markdown(d: Draft, say: string): string {
   ].join('\n');
 }
 
-function Block({ value: v }: { value: number }) {
-  const H = TOWER.least + v * TOWER.perPoint;
-  const y = TOWER.floor - H;
-  const p = (...xs: [number, number][]) => xs.map((q) => q.join()).join(' ');
+function Block({ value: score }: { value: number }) {
+  const height = TOWER.least + score * TOWER.perPoint;
+  const y = TOWER.floor - height;
+  const pointsOf = (...items: [number, number][]) => items.map((item) => item.join()).join(' ');
 
   return (
     <svg width={160} height={215} viewBox="0 0 160 215" aria-hidden="true">
       <polygon
         class="l"
-        points={p(
+        points={pointsOf(
           [TOWER.left, y],
           [TOWER.middle, y + TOWER.depth],
-          [TOWER.middle, y + TOWER.depth + H],
-          [TOWER.left, y + H],
+          [TOWER.middle, y + TOWER.depth + height],
+          [TOWER.left, y + height],
         )}
       />
       <polygon
         class="r"
-        points={p(
+        points={pointsOf(
           [TOWER.right, y],
           [TOWER.middle, y + TOWER.depth],
-          [TOWER.middle, y + TOWER.depth + H],
-          [TOWER.right, y + H],
+          [TOWER.middle, y + TOWER.depth + height],
+          [TOWER.right, y + height],
         )}
       />
       <polygon
         class="t"
-        points={p(
+        points={pointsOf(
           [TOWER.middle, y - TOWER.depth],
           [TOWER.right, y],
           [TOWER.middle, y + TOWER.depth],
@@ -176,55 +189,59 @@ function Block({ value: v }: { value: number }) {
 
 export function Decisions({ focus }: { focus?: string }) {
   const [name, setName] = useState('');
-  const d = load(focus === FREE ? undefined : (list.find((f) => f.decision!.question === focus) ?? list[0]));
-  const free = d.q === FREE;
-  const { winner: win, say } = conclude(d);
+  const draft = load(
+    focus === FREE ? undefined : (list.find((finding) => finding.decision!.question === focus) ?? list[0]),
+  );
+  const free = draft.q === FREE;
+  const { winner: winner, say } = conclude(draft);
 
-  const change = (fn: () => void) => {
-    fn();
+  const change = (callable: () => void) => {
+    callable();
     persist();
     repaint();
   };
 
   const add = () => {
-    const v = name.trim();
+    const value = name.trim();
 
-    if (!v || d.criteria.some((c) => c.name === v)) return;
-    change(() => d.criteria.push({ name: v, weight: 3 }));
+    if (!value || draft.criteria.some((criterion) => criterion.name === value)) return;
+    change(() => draft.criteria.push({ name: value, weight: 3 }));
     setName('');
   };
 
-  const questions = [...list.map((f) => f.decision!.question), FREE];
+  const questions = [...list.map((finding) => finding.decision!.question), FREE];
 
   return (
     <div class="page">
-      <QuestionChoice questions={questions} draft={d} />
-      <QuestionTitle free={free} draft={d} change={change} say={say} />
-      <Results draft={d} winner={win} change={change} free={free} />
+      <QuestionChoice questions={questions} draft={draft} />
+      <QuestionTitle free={free} draft={draft} change={change} say={say} />
+      <Results draft={draft} winner={winner} change={change} free={free} />
       <p class="conclusion" role="status">
         {say}
       </p>
       {free ? (
         <p class="centre">
-          <Link onClick={() => change(() => d.options.push(option(`Option ${d.options.length + 1}`)))}>
+          <Link
+            onClick={() => change(() => draft.options.push(option(`Option ${draft.options.length + 1}`)))}
+          >
             Ajouter une option
           </Link>
         </p>
       ) : null}
-      <Criteria draft={d} change={change} name={name} setName={setName} add={add} />
-      <Context draft={d} change={change} />
+      <Criteria draft={draft} change={change} name={name} setName={setName} add={add} />
+      <Context draft={draft} change={change} />
     </div>
   );
 }
 
-function QuestionChoice({ questions, draft: d }: { questions: string[]; draft: Draft }) {
+function QuestionChoice({ questions, draft: draft }: { questions: string[]; draft: Draft }) {
   return questions.length > 1 ? (
     <div class="choix-question">
       <label for="question">Question</label>
-      <select id="question" value={d.q} onChange={(e) => go('decisions', e.currentTarget.value)}>
-        {questions.map((q) => (
-          <option key={q} value={q}>
-            {q}
+      <select id="question" value={draft.q} onChange={(event) => go('decisions', event.currentTarget.value)}>
+        {questions.map((question) => (
+          <option key={question} value={question}>
+            {question}
           </option>
         ))}
       </select>
@@ -235,11 +252,11 @@ function QuestionChoice({ questions, draft: d }: { questions: string[]; draft: D
 interface QuestionTitleProps {
   free: boolean;
   draft: Draft;
-  change: (fn: () => void) => void;
+  change: (callable: () => void) => void;
   say: string;
 }
 
-function QuestionTitle({ free, draft: d, change, say }: QuestionTitleProps) {
+function QuestionTitle({ free, draft: draft, change, say }: QuestionTitleProps) {
   return (
     <div class="entre">
       <div class="grow">
@@ -248,21 +265,21 @@ function QuestionTitle({ free, draft: d, change, say }: QuestionTitleProps) {
             class="titre-libre"
             aria-label="Votre question"
             placeholder="Quelle est la question ?"
-            value={d.title}
-            onInput={(e) => {
-              const v = e.currentTarget.value;
+            value={draft.title}
+            onInput={(event) => {
+              const value = event.currentTarget.value;
 
               change(() => {
-                d.title = v;
+                draft.title = value;
               });
             }}
           />
         ) : (
-          <h1>{d.q}</h1>
+          <h1>{draft.q}</h1>
         )}
         <p class="lead">Notez chaque option de 1 à 5. Le poids dit combien un critère compte.</p>
       </div>
-      <button class="cta" onClick={() => save('decision.md', markdown(d, say), 'text/markdown')}>
+      <button class="cta" onClick={() => save('decision.md', markdown(draft, say), 'text/markdown')}>
         Exporter la fiche de décision
       </button>
     </div>
@@ -272,25 +289,25 @@ function QuestionTitle({ free, draft: d, change, say }: QuestionTitleProps) {
 interface ResultsProps {
   draft: Draft;
   winner: number;
-  change: (fn: () => void) => void;
+  change: (callable: () => void) => void;
   free: boolean;
 }
 
-function Results({ draft: d, winner: win, change, free }: ResultsProps) {
+function Results({ draft: draft, winner: winner, change, free }: ResultsProps) {
   return (
     <section class="resultat" aria-label="Résultat">
-      {d.options.map((o, i) => {
-        const s = score(d, o);
+      {draft.options.map((option, index) => {
+        const otherScore = score(draft, option);
 
         return (
           <OptionResult
-            key={i}
-            index={i}
-            winner={win}
-            score={s}
-            option={o}
+            key={index}
+            index={index}
+            winner={winner}
+            score={otherScore}
+            option={option}
             change={change}
-            draft={d}
+            draft={draft}
             free={free}
           />
         );
@@ -304,67 +321,67 @@ interface OptionResultProps {
   winner: number;
   score: number;
   option: Option;
-  change: (fn: () => void) => void;
+  change: (callable: () => void) => void;
   draft: Draft;
   free: boolean;
 }
 
 function OptionResult({
-  index: i,
-  winner: win,
-  score: s,
-  option: o,
+  index: index,
+  winner: winner,
+  score: score,
+  option: option,
   change,
-  draft: d,
+  draft: draft,
   free,
 }: OptionResultProps) {
   return (
-    <div class={`bloc${i === win ? ' gagne' : ''}`}>
+    <div class={`bloc${index === winner ? ' gagne' : ''}`}>
       <b class="note">
-        {s ? (
+        {score ? (
           <>
-            {fr(s)}
+            {formatted(score)}
             <span>{' sur 5'}</span>
           </>
         ) : (
           <span class="soft">Pas encore notée</span>
         )}
       </b>
-      <Block value={s} />
-      <label class="soft" for={`option-${i}`}>{`Option ${i + 1}`}</label>
+      <Block value={score} />
+      <label class="soft" for={`option-${index}`}>{`Option ${index + 1}`}</label>
       <input
-        id={`option-${i}`}
-        value={o.name}
-        onInput={(e) => {
-          const v = e.currentTarget.value;
+        id={`option-${index}`}
+        value={option.name}
+        onInput={(event) => {
+          const value = event.currentTarget.value;
 
           change(() => {
-            o.name = v;
+            option.name = value;
           });
         }}
       />
-      <div class="tete">{i === win ? <Tag bad>En tête</Tag> : null}</div>
-      <Pros option={o} />
-      {d.options.length > 2 && free ? (
-        <Link onClick={() => change(() => d.options.splice(i, 1))}>Retirer</Link>
+      <div class="tete">{index === winner ? <Tag bad>En tête</Tag> : null}</div>
+      <Pros option={option} />
+      {draft.options.length > 2 && free ? (
+        <Link onClick={() => change(() => draft.options.splice(index, 1))}>Retirer</Link>
       ) : null}
     </div>
   );
 }
 
-function Pros({ option: o }: { option: Option }) {
-  return o.pros.length + o.cons.length ? (
+function Pros({ option: option }: { option: Option }) {
+  return option.pros.length + option.cons.length ? (
     <ul class="pour">
-      {o.pros.map((p) => (
+      {option.pros.map((pro) => (
         <li>
-          <Ico name="ok" size={16} />
-          {p}
+          <Icon name="ok" size={16} />
+          {pro}
         </li>
       ))}
-      {o.cons.map((p) => (
+      {option.cons.map((con) => (
         <li class="soft">
-          <Ico name="none" size={16} />
-          {p}
+          <Icon name="none" size={16} />
+          {con}
         </li>
       ))}
     </ul>
@@ -373,30 +390,30 @@ function Pros({ option: o }: { option: Option }) {
 
 interface CriteriaProps {
   draft: Draft;
-  change: (fn: () => void) => void;
+  change: (callable: () => void) => void;
   name: string;
   setName: (value: string) => void;
   add: () => void;
 }
 
-function Criteria({ draft: d, change, name, setName, add }: CriteriaProps) {
+function Criteria({ draft: draft, change, name, setName, add }: CriteriaProps) {
   return (
     <section class="pan criteres">
       <h2>Critères</h2>
-      {d.criteria.map((c, ci) => {
-        const heavy = (v: number) =>
+      {draft.criteria.map((criterion, criterionIndex) => {
+        const heavy = (score: number) =>
           change(() => {
-            c.weight = Math.min(MOST_NOTE, Math.max(0, v));
+            criterion.weight = Math.min(MOST_NOTE, Math.max(0, score));
           });
 
         return (
           <CriterionRow
-            key={c.name}
-            criterion={c}
+            key={criterion.name}
+            criterion={criterion}
             heavy={heavy}
-            draft={d}
+            draft={draft}
             change={change}
-            criterionIndex={ci}
+            criterionIndex={criterionIndex}
           />
         );
       })}
@@ -407,49 +424,63 @@ function Criteria({ draft: d, change, name, setName, add }: CriteriaProps) {
 
 interface CriterionRowProps {
   criterion: { name: string; weight: number };
-  heavy: (v: number) => void;
+  heavy: (score: number) => void;
   draft: Draft;
-  change: (fn: () => void) => void;
+  change: (callable: () => void) => void;
   criterionIndex: number;
 }
 
-function CriterionRow({ criterion: c, heavy, draft: d, change, criterionIndex: ci }: CriterionRowProps) {
+function CriterionRow({
+  criterion: criterion,
+  heavy,
+  draft: draft,
+  change,
+  criterionIndex: criterionIndex,
+}: CriterionRowProps) {
   return (
     <div class="critere">
-      <Weight criterion={c} heavy={heavy} />
-      {d.options.map((o, oi) => {
-        const v = o.scores[c.name] ?? 0;
+      <Weight criterion={criterion} heavy={heavy} />
+      {draft.options.map((option, index) => {
+        const score = option.scores[criterion.name] ?? 0;
 
-        return <ScoreRow key={oi} option={o} criterion={c} value={v} change={change} />;
+        return <ScoreRow key={index} option={option} criterion={criterion} value={score} change={change} />;
       })}
       <button
         class="fant"
-        aria-label={`Retirer le critère ${c.name}`}
-        onClick={() => change(() => d.criteria.splice(ci, 1))}
+        aria-label={`Retirer le critère ${criterion.name}`}
+        onClick={() => change(() => draft.criteria.splice(criterionIndex, 1))}
       >
-        <Ico name="close" size={18} />
+        <Icon name="close" size={18} />
       </button>
     </div>
   );
 }
 
 function Weight({
-  criterion: c,
+  criterion: criterion,
   heavy,
 }: {
   criterion: { name: string; weight: number };
-  heavy: (v: number) => void;
+  heavy: (score: number) => void;
 }) {
   return (
     <div>
-      <b>{c.name}</b>
+      <b>{criterion.name}</b>
       <div class="poids">
         <span class="soft">Poids</span>
-        <button class="fant" aria-label={`Moins de poids pour ${c.name}`} onClick={() => heavy(c.weight - 1)}>
+        <button
+          class="fant"
+          aria-label={`Moins de poids pour ${criterion.name}`}
+          onClick={() => heavy(criterion.weight - 1)}
+        >
           −
         </button>
-        <b>{c.weight}</b>
-        <button class="fant" aria-label={`Plus de poids pour ${c.name}`} onClick={() => heavy(c.weight + 1)}>
+        <b>{criterion.weight}</b>
+        <button
+          class="fant"
+          aria-label={`Plus de poids pour ${criterion.name}`}
+          onClick={() => heavy(criterion.weight + 1)}
+        >
           +
         </button>
       </div>
@@ -461,31 +492,31 @@ interface ScoreRowProps {
   option: Option;
   criterion: { name: string; weight: number };
   value: number;
-  change: (fn: () => void) => void;
+  change: (callable: () => void) => void;
 }
 
-function ScoreRow({ option: o, criterion: c, value: v, change }: ScoreRowProps) {
+function ScoreRow({ option: option, criterion: criterion, value: score, change }: ScoreRowProps) {
   return (
     <div class="note-ligne">
-      <span class="soft">{o.name}</span>
+      <span class="soft">{option.name}</span>
       <div class="entre">
-        <div class="crans" role="group" aria-label={`${o.name}, ${c.name}`}>
-          {NOTES.map((k) => (
+        <div class="crans" role="group" aria-label={`${option.name}, ${criterion.name}`}>
+          {NOTES.map((noteIndex) => (
             <button
-              key={k}
-              class={`cran${k <= v ? ' plein' : ''}`}
-              aria-label={`${k} sur 5`}
-              aria-pressed={k === v}
+              key={noteIndex}
+              class={`cran${noteIndex <= score ? ' plein' : ''}`}
+              aria-label={`${noteIndex} sur 5`}
+              aria-pressed={noteIndex === score}
               onClick={() =>
                 change(() => {
-                  if (v === k) delete o.scores[c.name];
-                  else o.scores[c.name] = k;
+                  if (score === noteIndex) delete option.scores[criterion.name];
+                  else option.scores[criterion.name] = noteIndex;
                 })
               }
             />
           ))}
         </div>
-        <b>{v || '–'}</b>
+        <b>{score || '–'}</b>
       </div>
     </div>
   );
@@ -508,9 +539,9 @@ function NewCriterion({
           id="nouveau-critere"
           placeholder="Par exemple : délai de livraison"
           value={name}
-          onInput={(e) => setName(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') add();
+          onInput={(event) => setName(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') add();
           }}
         />
       </div>
@@ -521,7 +552,7 @@ function NewCriterion({
   );
 }
 
-function Context({ draft: d, change }: { draft: Draft; change: (fn: () => void) => void }) {
+function Context({ draft: draft, change }: { draft: Draft; change: (callable: () => void) => void }) {
   return (
     <section class="pan">
       <label class="gras" for="contexte">
@@ -536,12 +567,12 @@ function Context({ draft: d, change }: { draft: Draft; change: (fn: () => void) 
         class="prose"
         id="contexte"
         placeholder="Pourquoi se poser la question maintenant ?"
-        value={d.context}
-        onInput={(e) => {
-          const v = e.currentTarget.value;
+        value={draft.context}
+        onInput={(event) => {
+          const value = event.currentTarget.value;
 
           change(() => {
-            d.context = v;
+            draft.context = value;
           });
         }}
       />

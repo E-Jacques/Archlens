@@ -19,51 +19,53 @@ const PULL_REQUEST_NUMBER = /^\s*#?(\d+)\s*$/;
 
 let context: vscode.ExtensionContext;
 
-type Of<K extends string> = Extract<Answer, Record<K, unknown>>;
+type Of<Key extends string> = Extract<Answer, Record<Key, unknown>>;
 
 /** Pose une question au processus d'analyse. */
-function ask<K extends 'folder' | 'title'>(
-  a: Ask,
-  want: K,
-  say: (s: string) => void = () => {},
+function ask<Key extends 'folder' | 'title'>(
+  question: Ask,
+  want: Key,
+  say: (text: string) => void = () => {},
   stop?: vscode.CancellationToken,
-): Promise<Of<K>> {
+): Promise<Of<Key>> {
   return new Promise((ok, no) => {
-    const p = fork(context.asAbsolutePath('dist/worker.mjs'), [], {
-      cwd: a.root,
+    const child = fork(context.asAbsolutePath('dist/worker.mjs'), [], {
+      cwd: question.root,
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
 
-    let err = '';
+    let error = '';
 
-    p.stderr!.on('data', (b: Buffer) => {
-      err = (err + b).slice(-ERROR_TAIL);
+    child.stderr!.on('data', (bytes: Buffer) => {
+      error = (error + bytes).slice(-ERROR_TAIL);
     });
 
     stop?.onCancellationRequested(() => {
-      p.kill();
+      child.kill();
       no(new vscode.CancellationError());
     });
 
-    p.on('message', (m: Answer) => {
-      if ('detail' in m) say(m.detail);
-      else if ('error' in m) no(Object.assign(new Error(m.error), { jeton: m.jeton }));
-      else if (want in m) ok(m as Of<K>);
+    child.on('message', (answer: Answer) => {
+      if ('detail' in answer) say(answer.detail);
+      else if ('error' in answer) no(Object.assign(new Error(answer.error), { jeton: answer.jeton }));
+      else if (want in answer) ok(answer as Of<Key>);
     });
 
-    p.on('error', no);
+    child.on('error', no);
 
-    p.on('exit', (code) =>
-      no(new Error(`L’analyse s’est arrêtée (${code}). ${err.trim().split('\n').at(-1) ?? ''}`)),
+    child.on('exit', (code) =>
+      no(new Error(`L’analyse s’est arrêtée (${code}). ${error.trim().split('\n').at(-1) ?? ''}`)),
     );
 
-    p.send(a);
+    child.send(question);
   });
 }
 
 /** Le dossier à lire : celui du fichier ouvert, sinon le seul, sinon on demande. */
 async function rootOf(): Promise<string | undefined> {
-  const all = vscode.workspace.workspaceFolders?.filter((f) => f.uri.scheme === 'file') ?? [];
+  const all =
+    vscode.workspace.workspaceFolders?.filter((workspaceFolder) => workspaceFolder.uri.scheme === 'file') ??
+    [];
 
   if (!all.length) {
     void vscode.window.showInformationMessage('archlens : ouvrez d’abord un dossier.');
@@ -124,7 +126,7 @@ async function show(root: string, request: Request, panel?: vscode.WebviewPanel)
 
     const html = await readFile(to, 'utf8');
 
-    const p =
+    const otherPanel =
       panel ??
       vscode.window.createWebviewPanel('archlens', title, vscode.ViewColumn.Active, {
         enableScripts: true,
@@ -132,15 +134,15 @@ async function show(root: string, request: Request, panel?: vscode.WebviewPanel)
         localResourceRoots: [],
       });
 
-    p.title = title;
-    p.webview.html = html;
+    otherPanel.title = title;
+    otherPanel.webview.html = html;
     if (!panel)
-      p.webview.onDidReceiveMessage((m: FromPage) => {
-        void answer(m, root, request, p);
+      otherPanel.webview.onDidReceiveMessage((message: FromPage) => {
+        void answer(message, root, request, otherPanel);
       });
-  } catch (e) {
-    if (!(e instanceof vscode.CancellationError))
-      void vscode.window.showErrorMessage(`archlens : ${(e as Error).message}`);
+  } catch (error) {
+    if (!(error instanceof vscode.CancellationError))
+      void vscode.window.showErrorMessage(`archlens : ${(error as Error).message}`);
   } finally {
     await rm(to, { force: true });
   }
@@ -152,18 +154,18 @@ async function send(request: Request, remarks: Remark[], sha?: string) {
     throw new Error('Cette analyse ne vient pas d’une pull request.');
   const { accessToken } = await vscode.authentication.getSession('github', ['repo'], { createIfNone: true });
 
-  const call = (p: string, init: RequestInit = {}) =>
-    fetch(GITHUB_API + p, {
-      ...init,
+  const call = (path: string, initial: RequestInit = {}) =>
+    fetch(GITHUB_API + path, {
+      ...initial,
       headers: gitHubHeaders(accessToken),
     });
 
   return publish(
     gitHub(
-      (p, signal) => call(p, { signal }),
+      (path, signal) => call(path, { signal }),
       () => true,
     ),
-    (p, body) => call(p, { method: 'POST', body: JSON.stringify(body) }),
+    (path, body) => call(path, { method: 'POST', body: JSON.stringify(body) }),
     request.repo,
     request.number,
     remarks,
@@ -172,37 +174,41 @@ async function send(request: Request, remarks: Remark[], sha?: string) {
 }
 
 async function answer(
-  m: FromPage,
+  message: FromPage,
   root: string,
   request: Request,
   panel: vscode.WebviewPanel,
 ): Promise<void> {
-  if ('again' in m) return show(root, request, panel);
-  if ('home' in m) return void vscode.commands.executeCommand('workbench.action.quickOpen', '>archlens: ');
+  if ('again' in message) return show(root, request, panel);
+  if ('home' in message)
+    return void vscode.commands.executeCommand('workbench.action.quickOpen', '>archlens: ');
 
-  if ('save' in m) {
-    await savePage(root, m.save);
+  if ('save' in message) {
+    await savePage(root, message.save);
 
     return;
   }
 
-  if ('ask' in m) {
+  if ('ask' in message) {
     try {
       await panel.webview.postMessage({
-        ask: m.ask,
-        ok: 'remarks' in m ? saveRemarks(root, m.remarks) : await send(request, m.publish, m.sha),
+        ask: message.ask,
+        ok:
+          'remarks' in message
+            ? saveRemarks(root, message.remarks)
+            : await send(request, message.publish, message.sha),
       });
-    } catch (e) {
-      await panel.webview.postMessage({ ask: m.ask, error: (e as Error).message });
+    } catch (error) {
+      await panel.webview.postMessage({ ask: message.ask, error: (error as Error).message });
     }
 
     return;
   }
 
-  const file = path.resolve(root, m.open.file);
+  const file = path.resolve(root, message.open.file);
 
   if (path.relative(root, file).startsWith('..')) return;
-  const at = new vscode.Position(Math.max(0, m.open.line - 1), 0);
+  const at = new vscode.Position(Math.max(0, message.open.line - 1), 0);
 
   try {
     await vscode.window.showTextDocument(vscode.Uri.file(file), {
@@ -212,7 +218,7 @@ async function answer(
     });
   } catch {
     void vscode.window.showInformationMessage(
-      `archlens : ${m.open.file} n’est pas dans la copie de travail.`,
+      `archlens : ${message.open.file} n’est pas dans la copie de travail.`,
     );
   }
 }
@@ -233,16 +239,17 @@ const ago = (iso: string) =>
 
 const commands: Record<string, (root: string) => Promise<void>> = {
   async revue(root) {
-    const f = await folder(root);
+    const otherFolder = await folder(root);
 
-    if (f.request.kind === 'depot') void vscode.window.showInformationMessage(`archlens : ${f.why}.`);
-    await show(root, f.request);
+    if (otherFolder.request.kind === 'depot')
+      void vscode.window.showInformationMessage(`archlens : ${otherFolder.why}.`);
+    await show(root, otherFolder.request);
   },
   depot: (root) => show(root, { kind: 'depot' }),
   async branche(root) {
-    const f = await folder(root);
+    const otherFolder = await folder(root);
 
-    if (!f.base) {
+    if (!otherFolder.base) {
       void vscode.window.showInformationMessage(
         'archlens : aucune branche principale trouvée (main, master, develop…).',
       );
@@ -250,43 +257,48 @@ const commands: Record<string, (root: string) => Promise<void>> = {
       return;
     }
 
-    const x = await vscode.window.showQuickPick(
-      f.branches
-        .filter((b) => b.name !== f.base)
-        .map((b) => ({ label: b.name, description: b.current ? 'en cours' : ago(b.at), detail: b.subject })),
-      { placeHolder: `Branche à comparer à ${f.base}`, matchOnDetail: true },
+    const picked = await vscode.window.showQuickPick(
+      otherFolder.branches
+        .filter((branch) => branch.name !== otherFolder.base)
+        .map((branch) => ({
+          label: branch.name,
+          description: branch.current ? 'en cours' : ago(branch.at),
+          detail: branch.subject,
+        })),
+      { placeHolder: `Branche à comparer à ${otherFolder.base}`, matchOnDetail: true },
     );
 
-    if (x) await show(root, { kind: 'branche', base: f.base, head: x.label });
+    if (picked) await show(root, { kind: 'branche', base: otherFolder.base, head: picked.label });
   },
   async pr(root) {
-    const f = await folder(root);
+    const otherFolder = await folder(root);
 
     const text = await vscode.window.showInputBox({
       prompt: 'Adresse de la pull request, ou son numéro',
-      placeHolder: f.gitHub
-        ? `12, ou https://github.com/${f.gitHub}/pull/12`
+      placeHolder: otherFolder.gitHub
+        ? `12, ou https://github.com/${otherFolder.gitHub}/pull/12`
         : 'https://github.com/proprietaire/depot/pull/12',
     });
 
     if (!text) return;
-    const n = PULL_REQUEST_NUMBER.exec(text)?.[1];
-    const t = n && f.gitHub ? { repo: f.gitHub, number: Number(n) } : parseTarget(text);
+    const name = PULL_REQUEST_NUMBER.exec(text)?.[1];
+    const target =
+      name && otherFolder.gitHub ? { repo: otherFolder.gitHub, number: Number(name) } : parseTarget(text);
 
-    if (!t?.number) {
+    if (!target?.number) {
       void vscode.window.showErrorMessage('archlens : ce n’est pas une pull request GitHub.');
 
       return;
     }
 
-    await show(root, { kind: 'distant', repo: t.repo, number: t.number });
+    await show(root, { kind: 'distant', repo: target.repo, number: target.number });
   },
 };
 
-export function activate(c: vscode.ExtensionContext): void {
-  context = c;
+export function activate(extension: vscode.ExtensionContext): void {
+  context = extension;
   for (const [name, run] of Object.entries(commands))
-    c.subscriptions.push(
+    extension.subscriptions.push(
       vscode.commands.registerCommand(`archlens.${name}`, async () => {
         const root = await rootOf();
 
@@ -294,8 +306,8 @@ export function activate(c: vscode.ExtensionContext): void {
 
         try {
           await run(root);
-        } catch (e) {
-          void vscode.window.showErrorMessage(`archlens : ${(e as Error).message}`);
+        } catch (error) {
+          void vscode.window.showErrorMessage(`archlens : ${(error as Error).message}`);
         }
       }),
     );

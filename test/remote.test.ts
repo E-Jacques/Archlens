@@ -7,51 +7,53 @@ import { libraryRepo } from './library.ts';
 import { run, type GitHubFile } from '@archlens/github/run.ts';
 import { ArchiveTree } from '@archlens/core/source/archive.ts';
 import { gitChanges } from '@archlens/node/local.ts';
-import { cli, dir } from './helpers.ts';
+import { cli, folder } from './helpers.ts';
 
 const repo = libraryRepo();
-const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, maxBuffer: 1e9 });
+const git = (workingFolder: string, ...argumentList: string[]) =>
+  execFileSync('git', argumentList, { cwd: workingFolder, maxBuffer: 1e9 });
 
 /** L'archive d'un commit, comme GitHub la sert, livrée par petits morceaux. */
-const stream = (b: Uint8Array, step = 700) =>
+const stream = (bytes: Uint8Array, step = 700) =>
   new ReadableStream<Uint8Array>({
-    start(c) {
-      for (let i = 0; i < b.length; i += step) c.enqueue(new Uint8Array(b.subarray(i, i + step)));
-      c.close();
+    start(archive) {
+      for (let index = 0; index < bytes.length; index += step)
+        archive.enqueue(new Uint8Array(bytes.subarray(index, index + step)));
+      archive.close();
     },
   });
 
-const tar = (cwd: string, ref: string) =>
-  gzipSync(git(cwd, 'archive', '--format=tar', '--prefix=moi-library-abc123/', ref));
+const tar = (workingFolder: string, reference: string) =>
+  gzipSync(git(workingFolder, 'archive', '--format=tar', '--prefix=moi-library-abc123/', reference));
 
 test('une pull request lue depuis les archives GitHub donne la même revue que le dépôt local', async () => {
-  const S = { ajouté: 'added', supprimé: 'removed', modifié: 'modified', déplacé: 'renamed' };
+  const Selector = { ajouté: 'added', supprimé: 'removed', modifié: 'modified', déplacé: 'renamed' };
 
-  const files: GitHubFile[] = gitChanges(repo, 'main', 'feature').map((c) => ({
-    filename: c.path,
-    previous_filename: c.from,
-    status: S[c.status],
-    additions: c.added,
-    deletions: c.removed,
+  const files: GitHubFile[] = gitChanges(repo, 'main', 'feature').map((change) => ({
+    filename: change.path,
+    previous_filename: change.from,
+    status: Selector[change.status],
+    additions: change.added,
+    deletions: change.removed,
   }));
 
-  const pr = { number: 7, title: 'Alertes', url: 'https://github.com/moi/library/pull/7' };
+  const pullRequest = { number: 7, title: 'Alertes', url: 'https://github.com/moi/library/pull/7' };
 
-  const v = await run({
+  const view = await run({
     repo: 'library',
     base: { archive: stream(tar(repo, 'main')), label: 'main' },
     head: { archive: stream(tar(repo, 'feature')), label: 'feature' },
     files,
-    pr,
+    pr: pullRequest,
   });
 
   const local = JSON.parse(
     cli(['review', '--base', 'main', '--head', 'feature', '-f', 'json', '--quiet'], repo).out,
   );
 
-  const { pr: got, ...rest } = JSON.parse(JSON.stringify(v));
+  const { pr: got, ...rest } = JSON.parse(JSON.stringify(view));
 
-  assert.deepEqual(got, pr);
+  assert.deepEqual(got, pullRequest);
   assert.deepEqual(rest, local);
   const alone = await run({ repo: 'library', head: { archive: stream(tar(repo, 'main')), label: 'main' } });
 
@@ -62,7 +64,7 @@ test('une pull request lue depuis les archives GitHub donne la même revue que l
 test('archive : noms longs et accentués, liens et gros fichiers ignorés, archive coupée signalée', async () => {
   const long = `src/${'tres-long-dossier/'.repeat(14)}Été.ts`;
 
-  const d = dir({
+  const otherFolder = folder({
     [long]: 'export class Ete {}',
     'src/a.ts': 'export class A {}',
     'src/gros.ts': `//${'x'.repeat(1_600_000)}`,
@@ -70,12 +72,12 @@ test('archive : noms longs et accentués, liens et gros fichiers ignorés, archi
     '.gitattributes': 'x export-ignore',
   });
 
-  execFileSync('ln', ['-s', 'a.ts', path.join(d, 'src/lien.ts')]);
-  git(d, 'init', '-q');
-  git(d, 'add', '-A');
+  execFileSync('ln', ['-s', 'a.ts', path.join(otherFolder, 'src/lien.ts')]);
+  git(otherFolder, 'init', '-q');
+  git(otherFolder, 'add', '-A');
 
   git(
-    d,
+    otherFolder,
     '-c',
     'user.name=t',
     '-c',
@@ -87,23 +89,23 @@ test('archive : noms longs et accentués, liens et gros fichiers ignorés, archi
     'x',
   );
 
-  const b = tar(d, 'HEAD');
-  const t = await ArchiveTree.read(stream(b, 97), 'r', 'l');
+  const bytes = tar(otherFolder, 'HEAD');
+  const tree = await ArchiveTree.read(stream(bytes, 97), 'r', 'l');
 
-  assert.deepEqual(t.list(), ['.gitattributes', 'image.png', 'src/a.ts', 'src/gros.ts', long].sort());
+  assert.deepEqual(tree.list(), ['.gitattributes', 'image.png', 'src/a.ts', 'src/gros.ts', long].sort());
 
   assert.deepEqual(
-    [...t.readAll(t.list())],
+    [...tree.readAll(tree.list())],
     [
       ['src/a.ts', 'export class A {}'],
       [long, 'export class Ete {}'],
     ],
   );
 
-  assert.equal(t.partial, true);
+  assert.equal(tree.partial, true);
 
   await assert.rejects(
-    ArchiveTree.read(stream(b.subarray(0, b.length / 2)), 'r', 'l'),
+    ArchiveTree.read(stream(bytes.subarray(0, bytes.length / 2)), 'r', 'l'),
     /illisible ou incomplète/,
   );
 });

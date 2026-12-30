@@ -1,7 +1,7 @@
 import { roleOf } from '../analysis/roles.ts';
 import { depth } from '../analysis/projects.ts';
 import { systems } from '../analysis/systems.ts';
-import type { Finding, PatternInstance, Snapshot, TypeDecl } from '../model.ts';
+import type { Finding, PatternInstance, Snapshot, TypeDeclaration } from '../model.ts';
 import type { Review, TypeChange } from '../review/diff.ts';
 import {
   classDiagram,
@@ -22,228 +22,263 @@ const SYNTHETIC_METHOD = /^<|\.mutate$/;
 const NON_NAME_CHARACTERS = /[^\w@/.-]+/;
 
 /** Ligne de début et de fin de chaque membre, privés compris : une remarque se pose dessus. */
-const lines = (t: TypeDecl) =>
+const lines = (type: TypeDeclaration) =>
   Object.fromEntries([
-    ...t.fields.filter((f) => f.name !== '=').map((f) => [f.name, [f.line, f.endLine ?? f.line]]),
-    ...t.methods
-      .filter((m) => !SYNTHETIC_METHOD.test(m.name))
-      .map((m) => [`${m.name}()`, [m.line, m.endLine]]),
+    ...type.fields
+      .filter((field) => field.name !== '=')
+      .map((field) => [field.name, [field.line, field.endLine ?? field.line]]),
+    ...type.methods
+      .filter((callable) => !SYNTHETIC_METHOD.test(callable.name))
+      .map((callable) => [`${callable.name}()`, [callable.line, callable.endLine]]),
   ]) as Record<string, [number, number]>;
 
-const members = (t: TypeDecl) => ({
-  fields: t.fields.filter((f) => f.name !== '=').map((f) => `${f.name}: ${f.type || '?'}`),
-  methods: t.methods
-    .filter((m) => m.name !== '<init>' && m.visibility !== 'private')
+const members = (type: TypeDeclaration) => ({
+  fields: type.fields
+    .filter((field) => field.name !== '=')
+    .map((field) => `${field.name}: ${field.type || '?'}`),
+  methods: type.methods
+    .filter((callable) => callable.name !== '<init>' && callable.visibility !== 'private')
     .map(
-      (m) =>
-        `${m.kind === 'constructor' ? 'new ' : ''}${m.name}(${m.parameters.map((p) => (p.type ? `${p.name}: ${p.type}` : p.name)).join(', ')})${m.returnType ? `: ${m.returnType}` : ''}`,
+      (callable) =>
+        `${callable.kind === 'constructor' ? 'new ' : ''}${callable.name}(${callable.parameters.map((parameter) => (parameter.type ? `${parameter.name}: ${parameter.type}` : parameter.name)).join(', ')})${callable.returnType ? `: ${callable.returnType}` : ''}`,
     ),
 });
 
 /** Vue sérialisable : sert de JSON public (agents, CI) et de données à la page HTML. */
-export function buildView(s: Snapshot, findings: Finding[], repo = '', r?: Review) {
+export function buildView(snapshot: Snapshot, findings: Finding[], repo = '', review?: Review) {
   const name = (id: string) =>
-    s.projects.some((p) => p.id === id) || !r ? projectName(s, id) : projectName(r.base, id);
+    snapshot.projects.some((project) => project.id === id) || !review
+      ? projectName(snapshot, id)
+      : projectName(review.base, id);
 
-  const status = new Map(r?.types.filter((t) => t.status !== 'supprimé').map((t) => [t.type.id, t]) ?? []);
+  const status = new Map(
+    review?.types
+      .filter((change) => change.status !== 'supprimé')
+      .map((change) => [change.type.id, change]) ?? [],
+  );
   // Cibles cliquables de chaque diagramme : identifiant Mermaid → module, package ou type.
   const targets: Record<string, Targets> = {};
-  const T = (k: string) => (targets[k] = {});
+  const T = (key: string) => (targets[key] = {});
 
-  const pat = (p: PatternInstance) => ({
-    ...p,
-    projectName: name(p.project),
-    card: CATALOG[p.pattern],
-    diagram: patternDiagram(s, p, T(p.key)),
+  const pattern = (pattern: PatternInstance) => ({
+    ...pattern,
+    projectName: name(pattern.project),
+    card: CATALOG[pattern.pattern],
+    diagram: patternDiagram(snapshot, pattern, T(pattern.key)),
   });
 
   return {
     schema: 'archlens/1',
-    mode: r ? ('review' as const) : ('analyze' as const),
+    mode: review ? ('review' as const) : ('analyze' as const),
     repo,
-    label: s.label,
-    base: r?.base.label,
-    head: r?.head.label,
-    projects: projectsView(s, r, T),
-    systems: systems(s.projects),
-    refs: refsView(s, name, r),
-    packages: packagesView(s, T),
-    types: typesView(s, status),
-    interfaces: interfacesView(s, name),
-    links: s.links.map((l) => ({ ...l, fromName: name(l.from), toName: name(l.to) })),
-    patterns: s.patterns.map(pat),
-    sequences: sequenceViews(s, r),
-    screens: screenViews(s, r),
-    findings: findingsView(s, findings, r),
-    typeEdges: s.typeEdges.map((e) => [e.from, e.to, e.kind] as const),
+    label: snapshot.label,
+    base: review?.base.label,
+    head: review?.head.label,
+    projects: projectsView(snapshot, review, T),
+    systems: systems(snapshot.projects),
+    refs: referencesView(snapshot, name, review),
+    packages: packagesView(snapshot, T),
+    types: typesView(snapshot, status),
+    interfaces: interfacesView(snapshot, name),
+    links: snapshot.links.map((link) => ({ ...link, fromName: name(link.from), toName: name(link.to) })),
+    patterns: snapshot.patterns.map(pattern),
+    sequences: sequenceViews(snapshot, review),
+    screens: screenViews(snapshot, review),
+    findings: findingsView(snapshot, findings, review),
+    typeEdges: snapshot.typeEdges.map((edge) => [edge.from, edge.to, edge.kind] as const),
     targets,
-    cycles: { modules: s.projectCycles, packages: s.moduleCycles },
-    warnings: s.warnings,
-    diagrams: diagramsView(s, r, T),
-    review: r && reviewView(r, name),
+    cycles: { modules: snapshot.projectCycles, packages: snapshot.moduleCycles },
+    warnings: snapshot.warnings,
+    diagrams: diagramsView(snapshot, review, T),
+    review: review && reviewView(review, name),
   };
 }
 
 function diagramsView(
-  s: Snapshot,
-  r: Review | undefined,
-  T: (k: string) => {},
+  snapshot: Snapshot,
+  review: Review | undefined,
+  T: (key: string) => {},
 ): { carte: string; sequence: string | undefined } {
   return {
-    carte: modulesMap(s, { review: r, external: true, targets: T('carte') }),
-    sequence: s.links.some((l) => l.kind !== 'library') ? interfacesSequence(s) : undefined,
+    carte: modulesMap(snapshot, { review: review, external: true, targets: T('carte') }),
+    sequence: snapshot.links.some((link) => link.kind !== 'library')
+      ? interfacesSequence(snapshot)
+      : undefined,
   };
 }
 
-function findingsView(s: Snapshot, findings: Finding[], r: Review | undefined) {
-  const home = new Map([...(r?.base.files ?? []), ...s.files].map((f) => [f.path, f.project]));
+function findingsView(snapshot: Snapshot, findings: Finding[], review: Review | undefined) {
+  const home = new Map(
+    [...(review?.base.files ?? []), ...snapshot.files].map((file) => [file.path, file.project]),
+  );
 
   const holder = (file: string) =>
     home.get(file) ??
-    s.projects
-      .filter((p) => p.id === '.' || file.startsWith(p.id + '/'))
-      .sort((a, b) => depth(b.id) - depth(a.id))[0]?.id;
+    snapshot.projects
+      .filter((project) => project.id === '.' || file.startsWith(project.id + '/'))
+      .sort((first, second) => depth(second.id) - depth(first.id))[0]?.id;
 
   // Un constat porte sur les modules de ses fichiers, et sur ceux que son titre nomme.
-  const named = (t: string) =>
-    s.projects
-      .filter((p) => p.files && p.name.length > 2 && t.split(NON_NAME_CHARACTERS).includes(p.name))
-      .map((p) => p.id);
+  const named = (text: string) =>
+    snapshot.projects
+      .filter(
+        (project) =>
+          project.files && project.name.length > 2 && text.split(NON_NAME_CHARACTERS).includes(project.name),
+      )
+      .map((project) => project.id);
 
-  return findings.map((f) => ({
-    ...f,
-    label: RULES[f.rule]?.label ?? f.rule,
-    why: RULES[f.rule]?.why,
-    ask: f.decision?.question ?? RULES[f.rule]?.ask,
+  return findings.map((finding) => ({
+    ...finding,
+    label: RULES[finding.rule]?.label ?? finding.rule,
+    why: RULES[finding.rule]?.why,
+    ask: finding.decision?.question ?? RULES[finding.rule]?.ask,
     modules: [
-      ...new Set([...f.locs.map((l) => holder(l.file)).filter((x) => x !== undefined), ...named(f.title)]),
+      ...new Set([
+        ...finding.locs.map((location) => holder(location.file)).filter((item) => item !== undefined),
+        ...named(finding.title),
+      ]),
     ],
   }));
 }
 
-function typesView(s: Snapshot, status: Map<string, TypeChange>) {
-  return s.types.map((t) => ({
-    id: t.id,
-    name: t.name,
-    kind: t.kind,
-    role: roleOf(t)?.role,
-    abstract: t.isAbstract,
-    file: t.file,
-    line: t.line,
-    project: t.project,
-    package: t.module,
-    extends: t.extends,
-    implements: t.implements,
-    variants: t.variants,
-    ...s.metrics[t.id],
-    ...members(t),
-    lines: lines(t),
-    status: status.get(t.id)?.status,
-    changes: status.get(t.id)?.details,
+function typesView(snapshot: Snapshot, status: Map<string, TypeChange>) {
+  return snapshot.types.map((type) => ({
+    id: type.id,
+    name: type.name,
+    kind: type.kind,
+    role: roleOf(type)?.role,
+    abstract: type.isAbstract,
+    file: type.file,
+    line: type.line,
+    project: type.project,
+    package: type.module,
+    extends: type.extends,
+    implements: type.implements,
+    variants: type.variants,
+    ...snapshot.metrics[type.id],
+    ...members(type),
+    lines: lines(type),
+    status: status.get(type.id)?.status,
+    changes: status.get(type.id)?.details,
   }));
 }
 
-function interfacesView(s: Snapshot, name: (id: string) => string) {
-  return s.interfaces.map((i) => ({
-    ...i,
-    projectName: name(i.project),
-    links: s.links
+function interfacesView(snapshot: Snapshot, name: (id: string) => string) {
+  return snapshot.interfaces.map((point) => ({
+    ...point,
+    projectName: name(point.project),
+    links: snapshot.links
       .filter(
-        (l) => l.evidence.some((e) => e.file === i.loc.file && e.line === i.loc.line) && l.kind === i.kind,
+        (link) =>
+          link.evidence.some(
+            (location) => location.file === point.loc.file && location.line === point.loc.line,
+          ) && link.kind === point.kind,
       )
-      .map((l) => ({
-        project: name(l.from === i.project ? l.to : l.from),
-        confidence: l.confidence,
-        label: l.label,
+      .map((link) => ({
+        project: name(link.from === point.project ? link.to : link.from),
+        confidence: link.confidence,
+        label: link.label,
       })),
   }));
 }
 
-function packagesView(s: Snapshot, T: (k: string) => {}) {
-  return s.modules.map((m) => ({
-    ...m,
-    diagram: m.types
+function packagesView(snapshot: Snapshot, T: (key: string) => {}) {
+  return snapshot.modules.map((module) => ({
+    ...module,
+    diagram: module.types
       ? classDiagram(
-          s,
-          s.types.filter((t) => t.project === m.project && t.module === m.name),
-          { max: 25, targets: T(m.id) },
+          snapshot,
+          snapshot.types.filter((type) => type.project === module.project && type.module === module.name),
+          { max: 25, targets: T(module.id) },
         )
       : undefined,
   }));
 }
 
-function projectsView(s: Snapshot, r: Review | undefined, T: (k: string) => {}) {
-  return s.projects.map(({ config: _c, ...p }) => ({
-    ...p,
-    status: r?.modules.added.some((m) => m.id === p.id) ? 'ajouté' : undefined,
-    diagram: p.files ? packagesMap(s, p.id, T(p.id)) : undefined,
+function projectsView(snapshot: Snapshot, review: Review | undefined, T: (key: string) => {}) {
+  return snapshot.projects.map(({ config: _, ...project }) => ({
+    ...project,
+    status: review?.modules.added.some((otherProject) => otherProject.id === project.id)
+      ? 'ajouté'
+      : undefined,
+    diagram: project.files ? packagesMap(snapshot, project.id, T(project.id)) : undefined,
   }));
 }
 
-function refsView(s: Snapshot, name: (id: string) => string, r: Review | undefined) {
-  return s.refs.map((x) => ({
-    ...x,
-    fromName: name(x.from),
-    toName: name(x.to),
-    isNew: r?.refs.added.some((y) => y.from === x.from && y.to === x.to) || undefined,
+function referencesView(snapshot: Snapshot, name: (id: string) => string, review: Review | undefined) {
+  return snapshot.refs.map((reference) => ({
+    ...reference,
+    fromName: name(reference.from),
+    toName: name(reference.to),
+    isNew:
+      review?.refs.added.some(
+        (otherReference) => otherReference.from === reference.from && otherReference.to === reference.to,
+      ) || undefined,
   }));
 }
 
 /** `pr` : la pull request d'où vient la revue, quand on la connaît. */
 /** Ce que la page dit de la revue. */
-function reviewView(r: Review, name: (id: string) => string) {
+function reviewView(review: Review, name: (id: string) => string) {
   return {
-    verdict: r.verdict,
-    delta: delta(r),
-    files: r.files.map((f) => ({ ...f, projectName: name(f.project) })),
-    modulesAdded: r.modules.added.map((p) => p.name),
-    modulesRemoved: r.modules.removed.map((p) => p.name),
-    refsAdded: r.refs.added.map((x) => ({ from: name(x.from), to: name(x.to), status: x.status })),
-    refsRemoved: r.refs.removed.map((x) => ({ from: name(x.from), to: name(x.to) })),
-    types: changedTypes(r, name),
-    interfaces: changedInterfaces(r, name),
+    verdict: review.verdict,
+    delta: delta(review),
+    files: review.files.map((change) => ({ ...change, projectName: name(change.project) })),
+    modulesAdded: review.modules.added.map((project) => project.name),
+    modulesRemoved: review.modules.removed.map((project) => project.name),
+    refsAdded: review.refs.added.map((reference) => ({
+      from: name(reference.from),
+      to: name(reference.to),
+      status: reference.status,
+    })),
+    refsRemoved: review.refs.removed.map((reference) => ({
+      from: name(reference.from),
+      to: name(reference.to),
+    })),
+    types: changedTypes(review, name),
+    interfaces: changedInterfaces(review, name),
     patterns: {
-      added: r.patterns.added.map((p) => `${p.pattern} : ${p.subject}`),
-      removed: r.patterns.removed.map((p) => `${p.pattern} : ${p.subject}`),
-      changed: r.patterns.changed.map((p) => ({
-        name: `${p.after.pattern} : ${p.after.subject}`,
-        details: p.details,
+      added: review.patterns.added.map((pattern) => `${pattern.pattern} : ${pattern.subject}`),
+      removed: review.patterns.removed.map((pattern) => `${pattern.pattern} : ${pattern.subject}`),
+      changed: review.patterns.changed.map((change) => ({
+        name: `${change.after.pattern} : ${change.after.subject}`,
+        details: change.details,
       })),
     },
-    resolved: r.resolved,
-    preexisting: r.preexisting,
+    resolved: review.resolved,
+    preexisting: review.preexisting,
   };
 }
 
-function changedInterfaces(r: Review, name: (id: string) => string) {
-  return r.interfaces.map((i) => ({
-    status: i.status,
-    label: i.point.label,
-    kind: i.point.kind,
-    role: i.point.role,
-    project: name(i.point.project),
-    projectId: i.point.project,
-    channel: i.point.channel,
-    handler: i.point.handler,
-    loc: i.point.loc,
-    details: i.details,
-    breaking: i.breaking,
-    consumers: i.consumers,
+function changedInterfaces(review: Review, name: (id: string) => string) {
+  return review.interfaces.map((change) => ({
+    status: change.status,
+    label: change.point.label,
+    kind: change.point.kind,
+    role: change.point.role,
+    project: name(change.point.project),
+    projectId: change.point.project,
+    channel: change.point.channel,
+    handler: change.point.handler,
+    loc: change.point.loc,
+    details: change.details,
+    breaking: change.breaking,
+    consumers: change.consumers,
   }));
 }
 
-function changedTypes(r: Review, name: (id: string) => string) {
-  return r.types.map((t) => ({
-    name: t.type.name,
-    kind: t.type.kind,
-    file: t.type.file,
-    line: t.type.line,
-    project: name(t.type.project),
-    package: t.type.module,
-    status: t.status,
-    from: t.from,
-    details: t.details,
-    dependents: t.dependents,
+function changedTypes(review: Review, name: (id: string) => string) {
+  return review.types.map((change) => ({
+    name: change.type.name,
+    kind: change.type.kind,
+    file: change.type.file,
+    line: change.type.line,
+    project: name(change.type.project),
+    package: change.type.module,
+    status: change.status,
+    from: change.from,
+    details: change.details,
+    dependents: change.dependents,
   }));
 }
 

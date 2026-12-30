@@ -10,7 +10,7 @@ export interface PatternCard {
   ask: string;
 }
 
-const c = <const Name extends string>(
+const card = <const Name extends string>(
   name: Name,
   family: PatternCard['family'],
   intent: string,
@@ -21,7 +21,7 @@ const c = <const Name extends string>(
 ): PatternCard & { name: Name } => ({ name, family, intent, benefits, watch, alternative, ask });
 
 const CARDS = [
-  c(
+  card(
     'Architecture hexagonale',
     'Architecture',
     'Isoler le domaine derrière des ports ; la technique vit dans des adaptateurs qui dépendent du domaine, jamais l’inverse.',
@@ -30,7 +30,7 @@ const CARDS = [
     'Architecture en couches, si le domaine se résume à du CRUD.',
     'Le domaine compile-t-il sans framework ni pilote ?',
   ),
-  c(
+  card(
     'Clean Architecture',
     'Architecture',
     'Organiser le code en cercles : entités, cas d’usage, puis adaptateurs et frameworks. Les dépendances pointent vers le centre.',
@@ -39,7 +39,7 @@ const CARDS = [
     'Hexagonale (plus légère), ou couches simples.',
     'Un cas d’usage se lit-il seul, sans ouvrir l’infrastructure ?',
   ),
-  c(
+  card(
     'Architecture en couches',
     'Architecture',
     'Séparer présentation, services et accès aux données ; chaque couche n’appelle que celle du dessous.',
@@ -48,7 +48,7 @@ const CARDS = [
     'Hexagonale, si la logique métier grossit.',
     'La logique métier est-elle dans le service ou a-t-elle glissé ailleurs ?',
   ),
-  c(
+  card(
     'CQRS',
     'Architecture',
     'Séparer les commandes (écriture) des requêtes (lecture).',
@@ -57,7 +57,7 @@ const CARDS = [
     'Un service unique, si lectures et écritures partagent le même modèle.',
     'Une requête modifie-t-elle l’état ? Une commande renvoie-t-elle des données ?',
   ),
-  c(
+  card(
     'Event Sourcing',
     'Architecture',
     'Stocker la suite des événements plutôt que l’état courant.',
@@ -66,7 +66,7 @@ const CARDS = [
     'Table d’état avec journal d’audit.',
     'Comment lit-on un événement écrit il y a deux ans ?',
   ),
-  c(
+  card(
     'Architecture événementielle',
     'Architecture',
     'Faire communiquer les modules par événements publiés sur un canal.',
@@ -75,7 +75,7 @@ const CARDS = [
     'Appel synchrone, si la réponse est attendue immédiatement.',
     'Chaque consommateur est-il idempotent, et où vont les messages en échec ?',
   ),
-  c(
+  card(
     'Microservices',
     'Architecture',
     'Découper le système en services déployables séparément.',
@@ -84,7 +84,7 @@ const CARDS = [
     'Monolithe modulaire.',
     'Peut-on livrer un service sans coordonner les autres ?',
   ),
-  c(
+  card(
     'Monolithe modulaire',
     'Architecture',
     'Un seul déploiement, découpé en modules aux frontières explicites.',
@@ -93,7 +93,7 @@ const CARDS = [
     'Microservices, si les cycles de livraison divergent.',
     'Les modules passent-ils par une API publique ou par les entrailles des autres ?',
   ),
-  c(
+  card(
     'Backend for Frontend',
     'Architecture',
     'Dédier un backend à une interface pour agréger et adapter les appels.',
@@ -102,7 +102,7 @@ const CARDS = [
     'Passerelle d’API générique, GraphQL.',
     'Le BFF se limite-t-il à agréger et adapter ?',
   ),
-  c(
+  card(
     'Atomic Design',
     'Front-end',
     'Composer l’interface du plus simple au plus complexe : atomes, molécules, organismes, gabarits, pages.',
@@ -111,7 +111,7 @@ const CARDS = [
     'Découpage par fonctionnalité (Feature-Sliced Design).',
     'Un atome connaît-il le métier ou un appel réseau ?',
   ),
-  c(
+  card(
     'Feature-Sliced Design',
     'Front-end',
     'Découper le front en couches (app, pages, widgets, features, entities, shared) puis en tranches métier.',
@@ -120,7 +120,7 @@ const CARDS = [
     'Atomic Design pour une bibliothèque de composants.',
     'Une tranche importe-t-elle une autre tranche de sa couche ?',
   ),
-  c(
+  card(
     'Conteneur / Présentation',
     'Front-end',
     'Séparer les composants qui obtiennent les données de ceux qui les affichent.',
@@ -129,7 +129,7 @@ const CARDS = [
     'Hooks dédiés à la donnée.',
     'Un composant de présentation fait-il un appel réseau ?',
   ),
-  c(
+  card(
     'Store unidirectionnel (Flux/Redux)',
     'Front-end',
     'Centraliser l’état ; les vues émettent des actions, des réducteurs purs calculent l’état suivant.',
@@ -138,7 +138,7 @@ const CARDS = [
     'État local, bibliothèque de cache serveur.',
     'Cet état doit-il vraiment être global ?',
   ),
-  c(
+  card(
     'MVVM',
     'Front-end',
     'Lier la vue à un ViewModel qui expose état et actions.',
@@ -147,7 +147,7 @@ const CARDS = [
     'Conteneur / Présentation.',
     'Le ViewModel dépend-il de la vue ?',
   ),
-  c(
+  card(
     'Micro-frontends',
     'Front-end',
     'Composer une interface à partir d’applications livrées séparément.',
@@ -156,7 +156,7 @@ const CARDS = [
     'Monorepo front avec modules.',
     'Qui possède les dépendances partagées ?',
   ),
-  c(
+  card(
     'Repository',
     'Domaine et intégration',
     'Présenter la persistance comme une collection d’objets du domaine.',
@@ -165,7 +165,7 @@ const CARDS = [
     'Requêtes dédiées (côté lecture d’un CQRS).',
     'L’interface parle-t-elle le langage du domaine ou celui de la base ?',
   ),
-  c(
+  card(
     'DDD tactique',
     'Domaine et intégration',
     'Modéliser le métier avec agrégats, entités, objets-valeurs et événements.',
@@ -174,7 +174,7 @@ const CARDS = [
     'Transaction script, si les règles sont simples.',
     'Quel invariant cet agrégat protège-t-il ?',
   ),
-  c(
+  card(
     'Specification',
     'Domaine et intégration',
     'Encapsuler un critère métier dans un objet combinable.',
@@ -183,7 +183,7 @@ const CARDS = [
     'Prédicat ou fonction.',
     'La même règle existe-t-elle aussi dans une requête ?',
   ),
-  c(
+  card(
     'Unit of Work',
     'Domaine et intégration',
     'Regrouper les modifications d’une opération et les valider en une fois.',
@@ -192,7 +192,7 @@ const CARDS = [
     'Transaction déclarative du framework.',
     'Que se passe-t-il si une étape échoue ?',
   ),
-  c(
+  card(
     'Transactional Outbox',
     'Domaine et intégration',
     'Écrire l’événement dans la même transaction que les données, puis le publier.',
@@ -201,7 +201,7 @@ const CARDS = [
     'Capture de changements (CDC).',
     'Le consommateur est-il idempotent ?',
   ),
-  c(
+  card(
     'Saga',
     'Domaine et intégration',
     'Coordonner une transaction répartie par étapes compensables.',
@@ -210,7 +210,7 @@ const CARDS = [
     'Regrouper les données dans un même service.',
     'Chaque étape a-t-elle sa compensation ?',
   ),
-  c(
+  card(
     'Couche anti-corruption',
     'Domaine et intégration',
     'Traduire le modèle d’un système externe pour qu’il ne contamine pas le domaine.',
@@ -219,7 +219,7 @@ const CARDS = [
     'Consommer directement le modèle externe, s’il est stable.',
     'Des types du système externe apparaissent-ils hors de cette couche ?',
   ),
-  c(
+  card(
     'Tolérance aux pannes',
     'Domaine et intégration',
     'Protéger un appel distant : délai, nouvelle tentative, disjoncteur, repli.',
@@ -228,7 +228,7 @@ const CARDS = [
     'Appel asynchrone par message.',
     'L’opération réessayée est-elle idempotente ?',
   ),
-  c(
+  card(
     'Singleton',
     'Création',
     "Garantir une instance unique et un point d'accès global.",
@@ -237,7 +237,7 @@ const CARDS = [
     'Injecter une instance unique depuis la racine de composition.',
     "L'unicité est-elle une contrainte réelle ou une commodité d'accès ?",
   ),
-  c(
+  card(
     'Factory Method',
     'Création',
     'Déléguer à une méthode le choix de la classe concrète à instancier.',
@@ -246,7 +246,7 @@ const CARDS = [
     'Passer un constructeur ou une fonction en paramètre.',
     'Combien de produits concrets existent réellement, et qui choisit ?',
   ),
-  c(
+  card(
     'Abstract Factory',
     'Création',
     'Créer des familles d’objets cohérents sans nommer leurs classes concrètes.',
@@ -255,7 +255,7 @@ const CARDS = [
     'Plusieurs Factory Method, ou une configuration d’injection par famille.',
     'Le nombre de familles varie-t-il plus que le nombre de produits ?',
   ),
-  c(
+  card(
     'Builder',
     'Création',
     'Construire pas à pas un objet complexe, séparément de sa représentation.',
@@ -267,7 +267,7 @@ const CARDS = [
     'Objet d’options (TS), Default + mise à jour de struct (Rust), record (Java).',
     'Que se passe-t-il si un champ obligatoire est oublié ?',
   ),
-  c(
+  card(
     'Prototype',
     'Création',
     'Créer un objet en copiant une instance existante.',
@@ -276,7 +276,7 @@ const CARDS = [
     'Constructeur de copie, objets immuables.',
     'La copie partage-t-elle des sous-objets mutables ?',
   ),
-  c(
+  card(
     'Adapter',
     'Structure',
     'Traduire une interface existante vers celle attendue par le client.',
@@ -285,7 +285,7 @@ const CARDS = [
     'Modifier directement l’adapté si on en est propriétaire.',
     'Des types de la bibliothèque adaptée fuient-ils dans l’interface cible ?',
   ),
-  c(
+  card(
     'Bridge',
     'Structure',
     'Faire évoluer indépendamment une abstraction et son implémentation.',
@@ -294,7 +294,7 @@ const CARDS = [
     'Strategy, si seule l’implémentation varie.',
     'Les deux hiérarchies évoluent-elles vraiment séparément ?',
   ),
-  c(
+  card(
     'Composite',
     'Structure',
     'Traiter uniformément un objet seul et un groupe d’objets, en arbre.',
@@ -303,7 +303,7 @@ const CARDS = [
     'Type somme (enum Rust, union TS) avec fonction récursive.',
     'Un nœud peut-il se contenir lui-même ?',
   ),
-  c(
+  card(
     'Decorator',
     'Structure',
     'Ajouter des responsabilités à un objet en l’enveloppant, sans changer son interface.',
@@ -312,7 +312,7 @@ const CARDS = [
     'Intercepteur ou middleware du framework.',
     'Où l’ordre d’empilement est-il défini et documenté ?',
   ),
-  c(
+  card(
     'Facade',
     'Structure',
     'Offrir un point d’entrée simple à un sous-système.',
@@ -321,7 +321,7 @@ const CARDS = [
     'API de module explicite (exports, visibilité package).',
     'La façade décide-t-elle du métier ou ne fait-elle qu’orchestrer ?',
   ),
-  c(
+  card(
     'Flyweight',
     'Structure',
     'Partager les objets identiques pour économiser la mémoire.',
@@ -330,7 +330,7 @@ const CARDS = [
     'Cache avec éviction, interning de la bibliothèque standard.',
     'Qu’est-ce qui borne la taille du cache ?',
   ),
-  c(
+  card(
     'Proxy',
     'Structure',
     'Contrôler l’accès à un objet via un substitut de même interface.',
@@ -339,7 +339,7 @@ const CARDS = [
     'Decorator pour enrichir plutôt que contrôler.',
     'Le client doit-il savoir que l’appel peut être distant, refusé ou périmé ?',
   ),
-  c(
+  card(
     'Chain of Responsibility',
     'Comportement',
     'Faire passer une requête le long d’une chaîne jusqu’à un traitant.',
@@ -348,7 +348,7 @@ const CARDS = [
     'Liste de middlewares explicite.',
     'Que se passe-t-il en bout de chaîne ?',
   ),
-  c(
+  card(
     'Command',
     'Comportement',
     'Encapsuler une action dans un objet.',
@@ -357,7 +357,7 @@ const CARDS = [
     'Fonction ou closure, si ni annulation ni sérialisation.',
     'Les commandes sont-elles rejouables sans effet de bord ?',
   ),
-  c(
+  card(
     'Interpreter',
     'Comportement',
     'Représenter une grammaire par une hiérarchie d’expressions évaluables.',
@@ -366,7 +366,7 @@ const CARDS = [
     'Générateur de parseur, moteur de règles.',
     'La grammaire va-t-elle grandir ?',
   ),
-  c(
+  card(
     'Iterator',
     'Comportement',
     'Parcourir une collection sans exposer sa structure.',
@@ -375,7 +375,7 @@ const CARDS = [
     'Générateur (TS), adaptateurs d’itérateur (Rust), Stream (Java).',
     'Le parcours est-il fini et réentrant ?',
   ),
-  c(
+  card(
     'Mediator',
     'Comportement',
     'Centraliser les échanges entre objets qui ne se connaissent plus.',
@@ -384,7 +384,7 @@ const CARDS = [
     'Bus d’événements ou Observer.',
     'Le médiateur connaît-il le détail de chaque collègue ?',
   ),
-  c(
+  card(
     'Memento',
     'Comportement',
     'Capturer l’état d’un objet pour le restaurer plus tard.',
@@ -393,7 +393,7 @@ const CARDS = [
     'Event sourcing, structures persistantes.',
     'L’historique est-il borné ?',
   ),
-  c(
+  card(
     'Observer',
     'Comportement',
     'Notifier automatiquement des abonnés d’un changement.',
@@ -406,7 +406,7 @@ const CARDS = [
     'Flux réactif, messagerie entre services.',
     'Qui se désabonne, et que devient l’erreur d’un abonné ?',
   ),
-  c(
+  card(
     'State',
     'Comportement',
     'Changer le comportement d’un objet selon son état interne.',
@@ -415,7 +415,7 @@ const CARDS = [
     'Enum + match exhaustif, table de transitions.',
     'Le graphe des transitions est-il visible quelque part ?',
   ),
-  c(
+  card(
     'Strategy',
     'Comportement',
     'Rendre interchangeables des algorithmes d’une même famille.',
@@ -424,7 +424,7 @@ const CARDS = [
     'Fonction passée en paramètre, enum si les variantes sont fermées.',
     'Où se fait le choix, et que se passe-t-il si aucune variante ne convient ?',
   ),
-  c(
+  card(
     'Template Method',
     'Comportement',
     'Fixer le squelette d’un algorithme et laisser les étapes aux sous-types.',
@@ -433,7 +433,7 @@ const CARDS = [
     'Composition avec Strategy.',
     'Les sous-types respectent-ils les invariants du squelette ?',
   ),
-  c(
+  card(
     'Visitor',
     'Comportement',
     'Ajouter des opérations à une hiérarchie sans la modifier.',
@@ -447,4 +447,6 @@ const CARDS = [
 /** Le nom d'un pattern : une faute de frappe ne compile pas. */
 export type PatternName = (typeof CARDS)[number]['name'];
 
-export const CATALOG: Record<string, PatternCard> = Object.fromEntries(CARDS.map((x) => [x.name, x]));
+export const CATALOG: Record<string, PatternCard> = Object.fromEntries(
+  CARDS.map((card) => [card.name, card]),
+);

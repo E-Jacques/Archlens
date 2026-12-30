@@ -25,17 +25,17 @@ export interface Job {
 }
 
 export const toChanges = (files: GitHubFile[]): RawChange[] =>
-  files.map((f) => ({
-    path: f.filename,
-    added: f.additions,
-    removed: f.deletions,
-    ...(f.status === 'renamed'
-      ? { from: f.previous_filename, status: 'déplacé' as const }
+  files.map((file) => ({
+    path: file.filename,
+    added: file.additions,
+    removed: file.deletions,
+    ...(file.status === 'renamed'
+      ? { from: file.previous_filename, status: 'déplacé' as const }
       : {
           status:
-            f.status === 'added' || f.status === 'copied'
+            file.status === 'added' || file.status === 'copied'
               ? ('ajouté' as const)
-              : f.status === 'removed'
+              : file.status === 'removed'
                 ? ('supprimé' as const)
                 : ('modifié' as const),
         }),

@@ -22,12 +22,14 @@ export class ArchiveTree implements SourceTree {
     this.label = label;
   }
 
-  static async read(gz: ReadableStream<Uint8Array>, root: string, label: string): Promise<ArchiveTree> {
+  static async read(archive: ReadableStream<Uint8Array>, root: string, label: string): Promise<ArchiveTree> {
     const tree = new ArchiveTree(root, label);
 
     try {
       for await (const [name, body] of entries(
-        gz.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>),
+        archive.pipeThrough(
+          new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>,
+        ),
       )) {
         // GitHub range tout sous un dossier « propriétaire-dépôt-sha ».
         const path = name.slice(name.indexOf('/') + 1);
@@ -42,8 +44,8 @@ export class ArchiveTree implements SourceTree {
           tree.partial ||= EXPORT_IGNORE.test(text.decode(await body.bytes()));
         tree.#files.set(path, wanted ? await body.bytes() : undefined);
       }
-    } catch (e) {
-      throw new UserError(`L'archive de ${label} est illisible ou incomplète (${(e as Error).message}).`);
+    } catch (error) {
+      throw new UserError(`L'archive de ${label} est illisible ou incomplète (${(error as Error).message}).`);
     }
 
     return tree;
@@ -54,15 +56,15 @@ export class ArchiveTree implements SourceTree {
   }
 
   readAll(paths: string[]): Map<string, string> {
-    const m = new Map<string, string>();
+    const header = new Map<string, string>();
 
-    for (const p of paths) {
-      const b = this.#files.get(p);
+    for (const path of paths) {
+      const bytes = this.#files.get(path);
 
-      if (b) m.set(p, text.decode(b));
+      if (bytes) header.set(path, text.decode(bytes));
     }
 
-    return m;
+    return header;
   }
 }
 
@@ -94,26 +96,26 @@ const SPACE_CODE = 32;
 const PAX_PATH = 'path=';
 const TRUNCATED = 'fin inattendue';
 
-function field(b: Uint8Array, { from, length }: { from: number; length: number }): string {
-  const s = b.subarray(from, from + length);
-  const end = s.indexOf(0);
+function field(bytes: Uint8Array, { from, length }: { from: number; length: number }): string {
+  const otherBytes = bytes.subarray(from, from + length);
+  const end = otherBytes.indexOf(0);
 
-  return text.decode(end < 0 ? s : s.subarray(0, end));
+  return text.decode(end < 0 ? otherBytes : otherBytes.subarray(0, end));
 }
 
 /** Le chemin donné par un enregistrement pax : « longueur clé=valeur\n », la longueur étant en octets. */
-function paxPath(b: Uint8Array): string | undefined {
+function paxPath(bytes: Uint8Array): string | undefined {
   let found: string | undefined;
 
-  for (let i = 0; i < b.length;) {
-    const space = b.indexOf(SPACE_CODE, i);
-    const length = parseInt(text.decode(b.subarray(i, space)), 10);
+  for (let index = 0; index < bytes.length;) {
+    const space = bytes.indexOf(SPACE_CODE, index);
+    const length = parseInt(text.decode(bytes.subarray(index, space)), 10);
 
     if (!(length > 0)) break;
-    const line = text.decode(b.subarray(space + 1, i + length - 1));
+    const line = text.decode(bytes.subarray(space + 1, index + length - 1));
 
     if (line.startsWith(PAX_PATH)) found = line.slice(PAX_PATH.length);
-    i += length;
+    index += length;
   }
 
   return found;
@@ -144,28 +146,28 @@ class ByteReader {
   }
 
   /** Les `n` octets suivants, ou rien si le flux est fini. `keep` à faux : on les saute. */
-  async take(n: number, keep = true): Promise<Uint8Array | undefined> {
-    const out = new Uint8Array(keep ? n : 0);
+  async take(count: number, keep = true): Promise<Uint8Array | undefined> {
+    const out = new Uint8Array(keep ? count : 0);
 
-    for (let got = 0; got < n;) {
+    for (let got = 0; got < count;) {
       if (this.#position === this.#buffer.length) {
-        const r = await this.#reader.read();
+        const archive = await this.#reader.read();
 
-        if (r.done) {
+        if (archive.done) {
           if (got) throw new Error(TRUNCATED);
 
           return undefined;
         }
 
-        [this.#buffer, this.#position] = [r.value, 0];
+        [this.#buffer, this.#position] = [archive.value, 0];
         continue;
       }
 
-      const k = Math.min(n - got, this.#buffer.length - this.#position);
+      const size = Math.min(count - got, this.#buffer.length - this.#position);
 
-      if (keep) out.set(this.#buffer.subarray(this.#position, this.#position + k), got);
-      got += k;
-      this.#position += k;
+      if (keep) out.set(this.#buffer.subarray(this.#position, this.#position + size), got);
+      got += size;
+      this.#position += size;
     }
 
     return out;
@@ -191,9 +193,10 @@ async function* entries(tar: ReadableStream<Uint8Array>): AsyncGenerator<[string
     const padding = (BLOCK_SIZE - (size % BLOCK_SIZE)) % BLOCK_SIZE;
 
     if (type === PAX_HEADER || type === GNU_LONG_NAME) {
-      const b = (await reader.take(size))!;
+      const bytes = (await reader.take(size))!;
 
-      longName = type === GNU_LONG_NAME ? field(b, { from: 0, length: size }) : (paxPath(b) ?? longName);
+      longName =
+        type === GNU_LONG_NAME ? field(bytes, { from: 0, length: size }) : (paxPath(bytes) ?? longName);
 
       await reader.take(padding, false);
       continue;

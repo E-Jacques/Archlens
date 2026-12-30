@@ -1,8 +1,8 @@
 // Routeurs React : React Router (objets ou JSX) et TanStack Router (fichiers ou code).
 import type { Index } from '../../analysis/index.ts';
 import type { Target, Resolver } from '../../analysis/resolver.ts';
-import type { Arg, Call, FileFacts, Str, TypeDecl } from '../../model.ts';
-import type { Ctx, Route, RouterAdapter, Routing } from '../ports.ts';
+import type { Argument, Call, FileFacts, PartialText, TypeDeclaration } from '../../model.ts';
+import type { FrontContext, Route, RouterAdapter, Routing } from '../ports.ts';
 import { joined } from '../angular/router.ts';
 
 const MAX_VIEW_DEPTH = 3;
@@ -35,62 +35,69 @@ const HISTORY_RECEIVER = /(router|history|navigation|navigate)$/i;
 const NAVIGATE_HOOK = /^use(\w*)Navigate\b/;
 
 /** `{id}` ou `$id` → `:id` ; `_authenticated` et `(auth)` ne sont pas dans l'adresse. */
-const clean = (s: string) =>
+const clean = (text: string) =>
   joined(
-    ...s
+    ...text
       .replace(QUERY_OR_FRAGMENT, '')
       .split('/')
-      .filter((x) => !PATHLESS_SEGMENT.test(x))
-      .map((x) =>
-        PARAMETER_SEGMENT.test(x) ? `:${x.slice(1)}` : x === '$' ? '**' : x.replace(TRAILING_UNDERSCORE, ''),
+      .filter((segment) => !PATHLESS_SEGMENT.test(segment))
+      .map((segment) =>
+        PARAMETER_SEGMENT.test(segment)
+          ? `:${segment.slice(1)}`
+          : segment === '$'
+            ? '**'
+            : segment.replace(TRAILING_UNDERSCORE, ''),
       ),
   );
 
 /** Une adresse à ouvrir : ce qu'on ne sait pas calculer devient `:x`. */
-export function address(s: Str | undefined, file: FileFacts, cx: Ctx): string[] {
-  if (!s) return [];
-  const v = cx.index.evaluate(s, file).value.replace(QUERY_OR_FRAGMENT, '');
+export function address(text: PartialText | undefined, file: FileFacts, context: FrontContext): string[] {
+  if (!text) return [];
+  const value = context.index.evaluate(text, file).value.replace(QUERY_OR_FRAGMENT, '');
 
-  if (!v || BRACED.test(v) || EXTERNAL_URL.test(v)) return [];
+  if (!value || BRACED.test(value) || EXTERNAL_URL.test(value)) return [];
 
-  const p = v
+  const path = value
     .replace(TEMPLATE_HOLE, ':x')
     .split('/')
-    .map((x) => (x.startsWith('$') ? ':x' : x.includes(':x') ? ':x' : x))
+    .map((segment) => (segment.startsWith('$') ? ':x' : segment.includes(':x') ? ':x' : segment))
     .join('/');
 
-  return [p.startsWith('/') ? clean(p) : p];
+  return [path.startsWith('/') ? clean(path) : path];
 }
 
-const tables = (f: FileFacts) => Object.entries(f.routes ?? {}).filter(([, a]) => a.text === 'react');
+const tables = (file: FileFacts) =>
+  Object.entries(file.routes ?? {}).filter(([, argument]) => argument.text === 'react');
 
-const uses = (t: TypeDecl, re: RegExp) =>
-  t.fields.filter((f) => re.test(f.initializer ?? '')).map((f) => f.name);
+const uses = (type: TypeDeclaration, pattern: RegExp) =>
+  type.fields.filter((field) => pattern.test(field.initializer ?? '')).map((field) => field.name);
 
 export const reactRouter: RouterAdapter = {
   tech: 'React',
-  find(cx: Ctx): Routing {
-    return new RouteReader().run(cx);
+  find(context: FrontContext): Routing {
+    return new RouteReader().run(context);
   },
-  opens(c: Call, at: Target, cx: Ctx) {
-    const a = c.argumentList[0];
+  opens(call: Call, at: Target, context: FrontContext) {
+    const argument = call.argumentList[0];
 
-    if (!a) return undefined;
+    if (!argument) return undefined;
 
     // `throw redirect({ to })`, `navigate('/x')`, `router.push('/x')`, `history.replace('/x')`
     const nav =
-      NAVIGATE_CALL.test(c.name) ||
-      (HISTORY_METHOD.test(c.name) && HISTORY_RECEIVER.test(c.receiver ?? '')) ||
+      NAVIGATE_CALL.test(call.name) ||
+      (HISTORY_METHOD.test(call.name) && HISTORY_RECEIVER.test(call.receiver ?? '')) ||
       (at.self?.fields.some(
-        (f) => f.name === c.name && c.receiver === 'this' && NAVIGATE_HOOK.test(f.type),
+        (field) => field.name === call.name && call.receiver === 'this' && NAVIGATE_HOOK.test(field.type),
       ) ??
         false);
 
     return nav
       ? address(
-          a.properties?.to?.string ?? a.properties?.pathname?.string ?? (a.properties ? undefined : a.string),
+          argument.properties?.to?.string ??
+            argument.properties?.pathname?.string ??
+            (argument.properties ? undefined : argument.string),
           at.file,
-          cx,
+          context,
         )
       : undefined;
   },
@@ -105,18 +112,18 @@ class RouteReader {
   private index!: Index;
   private resolver!: Resolver;
 
-  run(cx: Ctx): Routing {
-    ({ index: this.index, resolver: this.resolver } = cx);
+  run(context: FrontContext): Routing {
+    ({ index: this.index, resolver: this.resolver } = context);
 
     this.findMade();
     this.emitMade();
     const seen = new Set<string>();
 
     return {
-      routes: this.out.filter((r) => {
-        const k = `${r.app}|${r.path}|${r.view.id}`;
+      routes: this.out.filter((route) => {
+        const key = `${route.app}|${route.path}|${route.view.id}`;
 
-        return !seen.has(k) && seen.add(k);
+        return !seen.has(key) && seen.add(key);
       }),
       moves: this.moves,
     };
@@ -125,108 +132,116 @@ class RouteReader {
   private findMade(): void {
     this.made = [];
 
-    for (const f of this.index.files)
-      for (const [name, a] of tables(f)) {
-        const p = a.items?.[0]?.properties;
+    for (const file of this.index.files)
+      for (const [name, argument] of tables(file)) {
+        const properties = argument.items?.[0]?.properties;
 
-        if (p?.fileRoute)
+        if (properties?.fileRoute)
           this.made.push({
-            file: f,
+            file: file,
             name,
-            id: this.index.evaluate(p.fileRoute.string, f).value,
-            properties: p,
+            id: this.index.evaluate(properties.fileRoute.string, file).value,
+            properties: properties,
           });
-        else if (p?.getParentRoute) this.made.push({ file: f, name, id: '', properties: p });
+        else if (properties?.getParentRoute)
+          this.made.push({ file: file, name, id: '', properties: properties });
       }
 
     const nested = new Set(
-      this.index.files.flatMap((f) =>
-        tables(f).flatMap(([, a]) =>
-          (a.items ?? []).flatMap((r) =>
-            r.properties || !REFERENCE.test(r.text) ? [] : [r.text.replace(SPREAD, '')],
+      this.index.files.flatMap((file) =>
+        tables(file).flatMap(([, argument]) =>
+          (argument.items ?? []).flatMap((argument) =>
+            argument.properties || !REFERENCE.test(argument.text) ? [] : [argument.text.replace(SPREAD, '')],
           ),
         ),
       ),
     );
 
-    for (const f of this.index.files)
-      for (const [name, a] of tables(f))
+    for (const file of this.index.files)
+      for (const [name, argument] of tables(file))
         if (
-          a.items &&
-          !a.items[0]?.properties?.fileRoute &&
-          !a.items[0]?.properties?.getParentRoute &&
+          argument.items &&
+          !argument.items[0]?.properties?.fileRoute &&
+          !argument.items[0]?.properties?.getParentRoute &&
           !nested.has(name)
         )
-          this.walk(a, f, { app: f.project, path: '', before: [] });
+          this.walk(argument, file, { app: file.project, path: '', before: [] });
 
-    for (const m of this.made) if (!m.id) m.id = this.full(m).replace(SLASHES, '/');
+    for (const made of this.made) if (!made.id) made.id = this.full(made).replace(SLASHES, '/');
   }
 
   private emitMade(): void {
-    for (const m of this.made) {
-      this.emitRoute(m);
+    for (const made of this.made) {
+      this.emitRoute(made);
     }
   }
 
-  private emitRoute(m: Made): void {
-    const file = m.id.endsWith('/') ? m.id : `${m.id}/`;
+  private emitRoute(made: Made): void {
+    const file = made.id.endsWith('/') ? made.id : `${made.id}/`;
 
     // Une route qui a des enfants n'est qu'un cadre autour d'eux.
     if (
-      m.properties.fileRoute
-        ? !m.id.endsWith('/') &&
-          this.made.some((x) => x !== m && x.properties.fileRoute && x.id.startsWith(file))
-        : this.made.some((x) => this.parentOf(x) === m)
+      made.properties.fileRoute
+        ? !made.id.endsWith('/') &&
+          this.made.some(
+            (otherMade) =>
+              otherMade !== made && otherMade.properties.fileRoute && otherMade.id.startsWith(file),
+          )
+        : this.made.some((otherMade) => this.parentOf(otherMade) === made)
     )
       return;
-    const twin = this.made.find((x) => x !== m && x.id === m.id && x.file.project === m.file.project);
+    const twin = this.made.find(
+      (otherMade) =>
+        otherMade !== made && otherMade.id === made.id && otherMade.file.project === made.file.project,
+    );
 
     const frames = this.made
       .filter(
-        (x) =>
-          x !== m &&
-          x.file.project === m.file.project &&
-          x.id &&
-          m.id.startsWith(x.id.endsWith('/') ? x.id : `${x.id}/`) &&
-          x.id !== '/',
+        (otherMade) =>
+          otherMade !== made &&
+          otherMade.file.project === made.file.project &&
+          otherMade.id &&
+          made.id.startsWith(otherMade.id.endsWith('/') ? otherMade.id : `${otherMade.id}/`) &&
+          otherMade.id !== '/',
       )
-      .sort((a, b) => a.id.length - b.id.length);
+      .sort((first, second) => first.id.length - second.id.length);
 
-    const c = m.properties.component;
+    const argument = made.properties.component;
 
-    if (!c) return;
+    if (!argument) return;
     // Écrit sur place, `component: () => <Page />` ne fait que nommer l'écran.
-    const view = this.viewOf(c.text.replace(ARROW_START, ''), m.file) ?? this.viewOf(c.text, m.file);
+    const view =
+      this.viewOf(argument.text.replace(ARROW_START, ''), made.file) ?? this.viewOf(argument.text, made.file);
 
     if (!view) return;
 
-    const before = [...frames, m, ...(twin ? [twin] : [])]
-      .map((x) => this.callableOf(x.properties.beforeLoad, x.file))
-      .filter((x): x is Target => !!x);
+    const before = [...frames, made, ...(twin ? [twin] : [])]
+      .map((made) => this.callableOf(made.properties.beforeLoad, made.file))
+      .filter((target): target is Target => !!target);
 
-    const loaders = [m, ...(twin ? [twin] : [])]
-      .map((x) => this.callableOf(x.properties.loader, x.file))
-      .filter((x): x is Target => !!x);
+    const loaders = [made, ...(twin ? [twin] : [])]
+      .map((made) => this.callableOf(made.properties.loader, made.file))
+      .filter((target): target is Target => !!target);
 
-    this.emit(view, { app: m.file.project, path: clean(m.id), before }, loaders);
+    this.emit(view, { app: made.file.project, path: clean(made.id), before }, loaders);
   }
 
   private farFile(text: string, file: FileFacts): FileFacts | undefined {
-    const m = LAZY_IMPORT.exec(text);
+    const match = LAZY_IMPORT.exec(text);
 
-    return m ? this.index.resolveTsImport(m[2], file.path)?.file : undefined;
+    return match ? this.index.resolveTsImport(match[2], file.path)?.file : undefined;
   }
 
-  private pick(f: FileFacts | undefined, name: string): TypeDecl | undefined {
-    if (!f) return undefined;
-    const real = f.reexports.find((r) => !r.source && r.local === name)?.name ?? name;
-    const t = this.index.exported(f, name) ?? f.types.find((x) => x.name === real);
+  private pick(file: FileFacts | undefined, name: string): TypeDeclaration | undefined {
+    if (!file) return undefined;
+    const real = file.reexports.find((imported) => !imported.source && imported.local === name)?.name ?? name;
+    const type = this.index.exported(file, name) ?? file.types.find((type) => type.name === real);
 
-    return t?.markup ? t : undefined;
+    return type?.markup ? type : undefined;
   }
 
   /** `Page`, `<Guard><Page /></Guard>`, `lazy(() => import('./page'))` : le composant affiché, le plus à l'intérieur. */
-  private viewOf(text: string, file: FileFacts, depth = 0): TypeDecl | undefined {
+  private viewOf(text: string, file: FileFacts, depth = 0): TypeDeclaration | undefined {
     const far = this.farFile(text, file);
 
     if (far)
@@ -234,34 +249,37 @@ class RouteReader {
         this.pick(far, LAZY_EXPORT.exec(text.slice(text.indexOf('import(')))?.[1] ?? 'default') ??
         this.pick(far, 'Component')
       );
-    let last: TypeDecl | undefined;
+    let last: TypeDeclaration | undefined;
 
     for (const [, name] of text.matchAll(COMPONENT_USE)) {
-      const t = this.index.resolve(name, file.path);
+      const type = this.index.resolve(name, file.path);
 
-      if (t?.markup) {
-        last = t;
+      if (type?.markup) {
+        last = type;
         continue;
       }
 
-      const l = file.top.locals[name];
+      const local = file.top.locals[name];
 
-      if (l && depth < MAX_VIEW_DEPTH) last = this.viewOf(l.text, file, depth + 1) ?? last;
+      if (local && depth < MAX_VIEW_DEPTH) last = this.viewOf(local.text, file, depth + 1) ?? last;
     }
 
     return last;
   }
 
-  private callableOf(a: Arg | undefined, file: FileFacts): Target | undefined {
-    if (!a) return undefined;
-    const t = this.resolver.reference(a.text.replace(CALL_ARGUMENTS, ''), { file, callable: file.top });
+  private callableOf(argument: Argument | undefined, file: FileFacts): Target | undefined {
+    if (!argument) return undefined;
+    const target = this.resolver.reference(argument.text.replace(CALL_ARGUMENTS, ''), {
+      file,
+      callable: file.top,
+    });
 
-    if (t) return t;
+    if (target) return target;
 
     // Écrite sur place : ses appels sont ceux du fichier, à sa position.
     const calls = [file.top, ...file.functions]
-      .flatMap((f) => f.calls)
-      .filter((c) => c.start >= a.start && c.end <= a.end);
+      .flatMap((callable) => callable.calls)
+      .filter((call) => call.start >= argument.start && call.end <= argument.end);
 
     return calls.length
       ? {
@@ -271,7 +289,7 @@ class RouteReader {
             name: 'chargement',
             kind: 'function',
             calls,
-            body: a.text,
+            body: argument.text,
             locals: file.top.locals,
             line: calls[0].line,
           },
@@ -279,7 +297,7 @@ class RouteReader {
       : undefined;
   }
 
-  private emit(view: TypeDecl, at: In, loaders: Target[]): void {
+  private emit(view: TypeDeclaration, at: RouteScope, loaders: Target[]): void {
     const names = uses(view, LOADER_DATA_CALL);
 
     this.out.push({
@@ -292,39 +310,40 @@ class RouteReader {
     });
   }
 
-  private walk(rows: Arg, file: FileFacts, on: In, depth = 0): void {
+  private walk(rows: Argument, file: FileFacts, on: RouteScope, depth = 0): void {
     if (depth > MAX_ROUTE_DEPTH) return;
 
-    for (const r of rows.items ?? []) {
-      this.readRoute(r, file, on, depth);
+    for (const argument of rows.items ?? []) {
+      this.readRoute(argument, file, on, depth);
     }
   }
 
-  private readRoute(r: Arg, file: FileFacts, on: In, depth: number): void {
-    const p = r.properties;
+  private readRoute(argument: Argument, file: FileFacts, on: RouteScope, depth: number): void {
+    const properties = argument.properties;
 
-    if (!p) {
-      const id = SPREAD_OR_NAME.exec(r.text)?.[1];
-      const i = id && file.imports.find((x) => x.local === id);
-      const f = i ? this.index.resolveTsImport(i.source, file.path)?.file : file;
-      const t = id && f?.routes?.[i ? i.name : id];
+    if (!properties) {
+      const id = SPREAD_OR_NAME.exec(argument.text)?.[1];
+      const imported = id && file.imports.find((imported) => imported.local === id);
+      const otherFile = imported ? this.index.resolveTsImport(imported.source, file.path)?.file : file;
+      const table = id && otherFile?.routes?.[imported ? imported.name : id];
 
-      if (t) this.walk(t, f!, on, depth + 1);
+      if (table) this.walk(table, otherFile!, on, depth + 1);
 
       return;
     }
 
-    const own = p.path
+    const own = properties.path
       ? this.index
-          .evaluate(p.path.string, file)
+          .evaluate(properties.path.string, file)
           .value.replace(TEMPLATE_HOLE, ':x')
           .replace(QUESTION_MARKS, '')
       : '';
 
     const path = own.startsWith('/') ? clean(own) : clean(`${on.path}/${own}`.replace(TRAILING_STAR, '**'));
 
-    const text = (p.element ?? p.Component ?? p.component ?? p.lazy)?.text ?? '';
-    const far = p.lazy && this.farFile(p.lazy.text, file);
+    const text =
+      (properties.element ?? properties.Component ?? properties.component ?? properties.lazy)?.text ?? '';
+    const far = properties.lazy && this.farFile(properties.lazy.text, file);
     const to = REDIRECT_ELEMENT.exec(text)?.[2];
 
     if (to !== undefined) {
@@ -334,18 +353,18 @@ class RouteReader {
     }
 
     const load = [
-      this.callableOf(p.loader, file),
+      this.callableOf(properties.loader, file),
       ...(far
-        ? ['loader', 'clientLoader'].map((n) => {
-            const x = this.resolver.exported(far, n);
+        ? ['loader', 'clientLoader'].map((name) => {
+            const callable = this.resolver.exported(far, name);
 
-            return x?.callable && { file: x.file, callable: x.callable };
+            return callable?.callable && { file: callable.file, callable: callable.callable };
           })
         : []),
-    ].filter((x): x is Target => !!x);
+    ].filter((callable): callable is Target => !!callable);
 
-    if (p.children?.items) {
-      this.walk(p.children, file, { ...on, path, before: [...on.before, ...load] }, depth + 1);
+    if (properties.children?.items) {
+      this.walk(properties.children, file, { ...on, path, before: [...on.before, ...load] }, depth + 1);
 
       return;
     }
@@ -356,24 +375,24 @@ class RouteReader {
   }
 
   // Une route écrite en code connaît son parent.
-  private parentOf(m: Made): Made | undefined {
-    const id = ARROW_TARGET.exec(m.properties.getParentRoute?.text ?? '')?.[1];
+  private parentOf(made: Made): Made | undefined {
+    const id = ARROW_TARGET.exec(made.properties.getParentRoute?.text ?? '')?.[1];
 
     if (!id) return undefined;
-    const i = m.file.imports.find((x) => x.local === id);
-    const f = i ? this.index.resolveTsImport(i.source, m.file.path)?.file : m.file;
+    const imported = made.file.imports.find((imported) => imported.local === id);
+    const file = imported ? this.index.resolveTsImport(imported.source, made.file.path)?.file : made.file;
 
-    return this.made.find((x) => x.file === f && x.name === (i ? i.name : id));
+    return this.made.find((made) => made.file === file && made.name === (imported ? imported.name : id));
   }
 
-  private full(m: Made, d = 0): string {
-    const up = d < MAX_ROUTE_DEPTH ? this.parentOf(m) : undefined;
+  private full(made: Made, direction = 0): string {
+    const up = direction < MAX_ROUTE_DEPTH ? this.parentOf(made) : undefined;
 
-    return `${up ? this.full(up, d + 1) : ''}/${m.properties.path ? this.index.evaluate(m.properties.path.string, m.file).value : `_${m.name}`}`;
+    return `${up ? this.full(up, direction + 1) : ''}/${made.properties.path ? this.index.evaluate(made.properties.path.string, made.file).value : `_${made.name}`}`;
   }
 }
 
-interface In {
+interface RouteScope {
   app: string;
   path: string;
   before: Target[];
@@ -383,5 +402,5 @@ interface Made {
   file: FileFacts;
   name: string;
   id: string;
-  properties: Record<string, Arg>;
+  properties: Record<string, Argument>;
 }

@@ -2,16 +2,16 @@
 import type { TouchedModule } from '@archlens/core/review/delta.ts';
 import { useState } from 'preact/hooks';
 import { HOST } from '../lib/host.ts';
-import { Ico, type IconName } from '../lib/icons.tsx';
-import { capital, lastOf, n } from '../lib/text.ts';
+import { Icon, type IconName } from '../lib/icons.tsx';
+import { capital, lastOf, counted } from '../lib/text.ts';
 import { toast } from '../lib/actions.ts';
 import {
-  D,
+  DELTA,
   points,
-  R,
+  REVIEW,
   ROLE,
-  SEV,
-  V,
+  SEVERITIES,
+  VIEW,
   type DeltaLink,
   type FindingRow,
   type Relation,
@@ -21,9 +21,9 @@ import {
   alarmed,
   deltaMap,
   kindLabel,
-  mname,
+  moduleName,
   SEEN,
-  touchedMods,
+  touchedModules,
   touches,
   touchesFor,
   touchesOf,
@@ -33,7 +33,7 @@ import { code, repoMap, stackOf, type RepoMapOptions } from './map.ts';
 import { typesOf } from './classes.ts';
 import {
   Link,
-  Locs,
+  Locations,
   MapScreen,
   Rich,
   Segmented,
@@ -80,7 +80,7 @@ const FINAL_PERIOD = /\.$/;
 
 const VERDICT_ICON: Record<string, IconName> = { bloquant: 'critique', 'à discuter': 'haute', fluide: 'ok' };
 const seen = SEEN;
-const minor = V.findings.filter((f) => SEV.indexOf(f.severity) >= FIRST_MINOR_SEVERITY);
+const minor = VIEW.findings.filter((finding) => SEVERITIES.indexOf(finding.severity) >= FIRST_MINOR_SEVERITY);
 
 export const drawDelta = deltaMap;
 const drawRepo = repoMap;
@@ -93,9 +93,9 @@ export const repoSurface =
       padding: pad,
       onmodule: showProject,
       onsystem: showSystem,
-      onflow: (k: string) => go('echanges', k),
-      onfinding: (i: number) => {
-        const at = points.findIndex((p) => p.i === i);
+      onflow: (key: string) => go('echanges', key),
+      onfinding: (index: number) => {
+        const at = points.findIndex((entry) => entry.i === index);
 
         if (at >= 0) go('revue', String(at + 1));
       },
@@ -119,36 +119,37 @@ export interface Scope {
 }
 
 /** Ce qu'un constat désigne sur la carte des changements. */
-export function scope(f: FindingRow): Scope | undefined {
-  const ids: string[] = touchesFor(f).map((t: Touch) => t.id);
-  const modules = f.modules.filter((m) => touchedMods.has(m));
+export function scope(finding: FindingRow): Scope | undefined {
+  const ids: string[] = touchesFor(finding).map((touch: Touch) => touch.id);
+  const modules = finding.modules.filter((module) => touchedModules.has(module));
 
   return ids.length || modules.length
     ? {
         ids,
         modules: ids.length
-          ? [...new Set([...modules, ...ids.map((i) => touches.get(i)!.project)])]
+          ? [...new Set([...modules, ...ids.map((id) => touches.get(id)!.project)])]
           : modules,
       }
     : undefined;
 }
 
 /** Choisit un élément : la carte s'en approche, sa fiche s'ouvre. */
-export const pick = (t: { id: string }): void => {
-  if (touches.has(t.id)) showTouch(t.id, true);
-  else showType(t.id, true);
+export const pick = (target: { id: string }): void => {
+  if (touches.has(target.id)) showTouch(target.id, true);
+  else showType(target.id, true);
 };
 
 /** L'élément vient d'être touché sur la carte : inutile de la déplacer. */
-export const pickOnly = (t: { id: string }): void => (touches.has(t.id) ? showTouch(t.id) : showType(t.id));
+export const pickOnly = (target: { id: string }): void =>
+  touches.has(target.id) ? showTouch(target.id) : showType(target.id);
 
 /** Combien d'éléments de ce statut sont à l'écran. */
-function tally(s: string): number {
-  if (inClasses()) return umlClasses(ui.umlOf).filter((c) => c.status === s).length;
+function tally(text: string): number {
+  if (inClasses()) return umlClasses(ui.umlOf).filter((classNode) => classNode.status === text).length;
 
   return (
-    D!.touches.filter((t) => t.status === s).length +
-    D!.modules.filter((m) => m.status === s && !touchesOf(m.id).length).length
+    DELTA!.touches.filter((touch) => touch.status === text).length +
+    DELTA!.modules.filter((module) => module.status === text && !touchesOf(module.id).length).length
   );
 }
 
@@ -156,30 +157,30 @@ function tally(s: string): number {
 function LegendFilter() {
   const [off, setOff] = useState<string[]>([]);
 
-  const flip = (s: string) => {
-    const next = off.includes(s) ? off.filter((x) => x !== s) : [...off, s];
+  const flip = (text: string) => {
+    const next = off.includes(text) ? off.filter((item) => item !== text) : [...off, text];
 
     setOff(next);
-    ui.map?.show?.(new Set(Object.keys(TONES).filter((x) => !next.includes(x))));
+    ui.map?.show?.(new Set(Object.keys(TONES).filter((key) => !next.includes(key))));
   };
 
   return (
     <div class="legende" role="group" aria-label="Éléments montrés">
       {Object.keys(TONES)
         .filter(tally)
-        .map((s) => {
-          const c = tally(s);
+        .map((key) => {
+          const count = tally(key);
 
           return (
             <button
-              key={s}
-              class={`pastille ${TONES[s]}`}
-              aria-pressed={!off.includes(s)}
-              title={`Montrer ou cacher : ${seen[s][1]}`}
-              onClick={() => flip(s)}
+              key={key}
+              class={`pastille ${TONES[key]}`}
+              aria-pressed={!off.includes(key)}
+              title={`Montrer ou cacher : ${seen[key][1]}`}
+              onClick={() => flip(key)}
             >
-              <b>{SIGNS[s]}</b>
-              {` ${c} ${inClasses() ? `${seen[s][0]}e${c > 1 ? 's' : ''}` : seen[s][c > 1 ? 1 : 0]}`}
+              <b>{SIGNS[key]}</b>
+              {` ${count} ${inClasses() ? `${seen[key][0]}e${count > 1 ? 's' : ''}` : seen[key][count > 1 ? 1 : 0]}`}
             </button>
           );
         })}
@@ -187,18 +188,18 @@ function LegendFilter() {
   );
 }
 
-export const TouchRow = ({ touch: t }: { touch: Touch }) => (
-  <button class={`touche-ligne ${TONES[t.status]}`} onClick={() => pick(t)}>
-    <b class="signe" aria-label={t.status}>
-      {SIGNS[t.status]}
+export const TouchRow = ({ touch: touch }: { touch: Touch }) => (
+  <button class={`touche-ligne ${TONES[touch.status]}`} onClick={() => pick(touch)}>
+    <b class="signe" aria-label={touch.status}>
+      {SIGNS[touch.status]}
     </b>
     <span class="grow">
-      <b>{t.name}</b>
-      <span class="soft">{`${kindLabel(t)}${t.parts[0] ? ` : ${t.parts[0].text}${t.parts.length > 1 ? `, +${t.parts.length - 1}` : ''}` : ''}`}</span>
+      <b>{touch.name}</b>
+      <span class="soft">{`${kindLabel(touch)}${touch.parts[0] ? ` : ${touch.parts[0].text}${touch.parts.length > 1 ? `, +${touch.parts.length - 1}` : ''}` : ''}`}</span>
     </span>
-    {alarmed.has(t.id) ? (
+    {alarmed.has(touch.id) ? (
       <span class="mal" title="Un point à examiner en parle">
-        <Ico name="haute" size={18} />
+        <Icon name="haute" size={18} />
       </span>
     ) : null}
   </button>
@@ -207,24 +208,30 @@ export const TouchRow = ({ touch: t }: { touch: Touch }) => (
 /** La carte en toutes lettres : même contenu, lisible au clavier et au lecteur d'écran. */
 function TouchList() {
   const uml = inClasses();
-  const listed = (id: string): Touch[] => touchesOf(id).filter((t: Touch) => !uml || classOf.has(t.id));
+  const listed = (id: string): Touch[] =>
+    touchesOf(id).filter((touch: Touch) => !uml || classOf.has(touch.id));
 
-  const mods = D!.modules.filter(
-    (m) => m.status && (!uml || (listed(m.id).length && (!ui.umlOf || m.id === ui.umlOf))),
+  const modules = DELTA!.modules.filter(
+    (module) =>
+      module.status && (!uml || (listed(module.id).length && (!ui.umlOf || module.id === ui.umlOf))),
   );
 
-  const others = uml && !ui.umlOf ? D!.touches.filter((t) => !classOf.has(t.id)).length : 0;
+  const others = uml && !ui.umlOf ? DELTA!.touches.filter((touch) => !classOf.has(touch.id)).length : 0;
 
   return (
     <section class="touches">
       <h2>{uml ? 'Classes touchées' : 'Ce qui change'}</h2>
       <OthersNote others={others} />
-      {mods.map((m) => {
-        const xs = listed(m.id);
+      {modules.map((module) => {
+        const touches = listed(module.id);
 
-        return <ModuleTouches key={`${m.id}${uml}`} modules={mods} module={m} touches={xs} />;
+        return (
+          <ModuleTouches key={`${module.id}${uml}`} modules={modules} module={module} touches={touches} />
+        );
       })}
-      {!mods.length && !uml ? <p class="soft">Aucun élément de code ne change de fonctionnement.</p> : null}
+      {!modules.length && !uml ? (
+        <p class="soft">Aucun élément de code ne change de fonctionnement.</p>
+      ) : null}
     </section>
   );
 }
@@ -232,7 +239,7 @@ function TouchList() {
 function OthersNote({ others }: { others: number }) {
   return others ? (
     <p class="soft">
-      {`${n(others, 'autre changement', 'autres changements')} hors des classes (routes, fonctions, configuration) : `}
+      {`${counted(others, 'autre changement', 'autres changements')} hors des classes (routes, fonctions, configuration) : `}
       <Link
         onClick={() => {
           ui.look = 'carte';
@@ -246,28 +253,28 @@ function OthersNote({ others }: { others: number }) {
 }
 
 function ModuleTouches({
-  modules: mods,
-  module: m,
-  touches: xs,
+  modules: modules,
+  module: module,
+  touches: touches,
 }: {
   modules: TouchedModule[];
   module: TouchedModule;
   touches: Touch[];
 }) {
   return (
-    <details open={mods.length < MOST_OPEN_MODULES + 1 || undefined}>
+    <details open={modules.length < MOST_OPEN_MODULES + 1 || undefined}>
       <summary>
-        <span class={`signe ${TONES[m.status!]}`}>{SIGNS[m.status!]}</span>
-        {` ${m.name} `}
-        <span class="soft">{xs.length || ''}</span>
+        <span class={`signe ${TONES[module.status!]}`}>{SIGNS[module.status!]}</span>
+        {` ${module.name} `}
+        <span class="soft">{touches.length || ''}</span>
       </summary>
       <div>
-        <Link onClick={() => showChanges(m.id, true)}>Voir le module</Link>
-        {xs.slice(0, MOST.changed).map((t) => (
-          <TouchRow key={t.id} touch={t} />
+        <Link onClick={() => showChanges(module.id, true)}>Voir le module</Link>
+        {touches.slice(0, MOST.changed).map((touch) => (
+          <TouchRow key={touch.id} touch={touch} />
         ))}
-        {xs.length > MOST.changed ? (
-          <p class="soft">{`et ${xs.length - MOST.changed} autres sur la carte`}</p>
+        {touches.length > MOST.changed ? (
+          <p class="soft">{`et ${touches.length - MOST.changed} autres sur la carte`}</p>
         ) : null}
       </div>
     </details>
@@ -277,25 +284,25 @@ function ModuleTouches({
 function ReadingList() {
   const [all, setAll] = useState(false);
 
-  if (!R!.files.length) return null;
+  if (!REVIEW!.files.length) return null;
 
   return (
     <div class="a-lire">
-      <p class="soft">{`${n(R!.files.length, 'fichier modifié', 'fichiers modifiés')} en tout.`}</p>
+      <p class="soft">{`${counted(REVIEW!.files.length, 'fichier modifié', 'fichiers modifiés')} en tout.`}</p>
       <ol class="lecture">
-        {(all ? toRead : toRead.slice(0, MOST.toRead)).map((f, i) => (
-          <li key={f.path}>
+        {(all ? toRead : toRead.slice(0, MOST.toRead)).map((file, index) => (
+          <li key={file.path}>
             <button
-              class={`fichier${saved.read[f.path] ? ' lu' : ''}`}
-              title={`${f.path}\n${f.reasons.join('\n')}`}
+              class={`fichier${saved.read[file.path] ? ' lu' : ''}`}
+              title={`${file.path}\n${file.reasons.join('\n')}`}
               onClick={() =>
-                V.projects.some((p) => p.id === f.project)
-                  ? showProject(f.project, 'fichiers')
-                  : showChanges(f.project)
+                VIEW.projects.some((project) => project.id === file.project)
+                  ? showProject(file.project, 'fichiers')
+                  : showChanges(file.project)
               }
             >
-              <span class="soft">{saved.read[f.path] ? <Ico name="ok" size={14} /> : i + 1}</span>
-              {lastOf(f.path)}
+              <span class="soft">{saved.read[file.path] ? <Icon name="ok" size={14} /> : index + 1}</span>
+              {lastOf(file.path)}
             </button>
           </li>
         ))}
@@ -310,41 +317,44 @@ function ReadingList() {
 }
 
 function Facts() {
-  const r = R!;
+  const review = REVIEW!;
 
-  const of = (s: string) =>
-    r.interfaces
-      .filter((i) => i.status === s)
-      .map((i) => `${i.project} ${ROLE[i.role]} ${i.channel ?? i.label}`);
+  const of = (text: string) =>
+    review.interfaces
+      .filter((interfaceName) => interfaceName.status === text)
+      .map(
+        (interfaceName) =>
+          `${interfaceName.project} ${ROLE[interfaceName.role]} ${interfaceName.channel ?? interfaceName.label}`,
+      );
 
   const rows: [string, string[]][] = (
     [
-      ['Modules ajoutés', r.modulesAdded],
-      ['Modules supprimés', r.modulesRemoved],
-      ['Nouvelles dépendances', r.refsAdded.map((x) => `${x.from} → ${x.to}`)],
-      ['Dépendances retirées', r.refsRemoved.map((x) => `${x.from} → ${x.to}`)],
+      ['Modules ajoutés', review.modulesAdded],
+      ['Modules supprimés', review.modulesRemoved],
+      ['Nouvelles dépendances', review.refsAdded.map((edge) => `${edge.from} → ${edge.to}`)],
+      ['Dépendances retirées', review.refsRemoved.map((edge) => `${edge.from} → ${edge.to}`)],
       ['Échanges ajoutés', of('ajoutée')],
       ['Échanges retirés', of('supprimée')],
       ['Contrats modifiés', of('contrat modifié')],
-      ['Patterns apparus', r.patterns.added],
-      ['Patterns disparus', r.patterns.removed],
-      ['Patterns modifiés', r.patterns.changed.map((p) => p.name)],
+      ['Patterns apparus', review.patterns.added],
+      ['Patterns disparus', review.patterns.removed],
+      ['Patterns modifiés', review.patterns.changed.map((change) => change.name)],
     ] as [string, string[]][]
-  ).filter(([, xs]) => xs.length);
+  ).filter(([, names]) => names.length);
 
   if (!rows.length) return null;
 
   return (
     <Fold title="Dépendances, contrats et patterns">
       <dl class="faits">
-        {rows.map(([l, xs]) => (
+        {rows.map(([label, names]) => (
           <>
-            <dt>{l}</dt>
+            <dt>{label}</dt>
             <dd>
-              {xs.slice(0, MOST.names).map((x) => (
-                <Tag>{x}</Tag>
+              {names.slice(0, MOST.names).map((name) => (
+                <Tag>{name}</Tag>
               ))}
-              {xs.length > MOST.names ? <span class="soft">{`+${xs.length - MOST.names}`}</span> : null}
+              {names.length > MOST.names ? <span class="soft">{`+${names.length - MOST.names}`}</span> : null}
             </dd>
           </>
         ))}
@@ -360,39 +370,39 @@ const Fold = ({ title, children }: { title: string; children: Kids }) => (
   </details>
 );
 
-const Minor = ({ finding: f }: { finding: FindingRow }) => (
+const Minor = ({ finding: finding }: { finding: FindingRow }) => (
   <div class="mineur">
-    <b>{f.title}</b>
+    <b>{finding.title}</b>
     <p>
-      <Rich>{f.detail}</Rich>
+      <Rich>{finding.detail}</Rich>
     </p>
     <p class="soft">
-      <Rich>{f.recommendation}</Rich>
+      <Rich>{finding.recommendation}</Rich>
     </p>
-    {f.locs.length ? <Locs of={f.locs.slice(0, MOST.places)} /> : null}
+    {finding.locs.length ? <Locations of={finding.locs.slice(0, MOST.places)} /> : null}
   </div>
 );
 
 /** Rien à dessiner : le dire, plutôt qu'une carte vide. */
 function noChange(): Surface {
-  const el = document.createElement('div');
+  const element = document.createElement('div');
 
-  el.className = 'rien';
-  const some = D!.modules.length;
-  const [b, p] = [document.createElement('b'), document.createElement('p')];
+  element.className = 'rien';
+  const some = DELTA!.modules.length;
+  const [otherElement, innerElement] = [document.createElement('b'), document.createElement('p')];
 
-  b.textContent = some ? 'Aucune classe ne change' : 'Aucun élément de code ne change';
-  p.className = 'soft';
+  otherElement.textContent = some ? 'Aucune classe ne change' : 'Aucun élément de code ne change';
+  innerElement.className = 'soft';
 
-  p.textContent = some
+  innerElement.textContent = some
     ? 'Les changements portent sur autre chose : la carte les montre.'
-    : D!.quiet.length
-      ? `${n(D!.quiet.length, 'fichier modifié', 'fichiers modifiés')}, sans effet sur le fonctionnement.`
+    : DELTA!.quiet.length
+      ? `${counted(DELTA!.quiet.length, 'fichier modifié', 'fichiers modifiés')}, sans effet sur le fonctionnement.`
       : 'Les deux branches font la même chose.';
 
-  el.append(b, p);
+  element.append(otherElement, innerElement);
 
-  return Object.assign(el, { zoom() {}, fit() {}, light() {}, show() {} });
+  return Object.assign(element, { zoom() {}, fit() {}, light() {}, show() {} });
 }
 
 function Card({ onClick, target, children }: { onClick: () => void; target?: unknown; children: Kids }) {
@@ -412,17 +422,21 @@ function Card({ onClick, target, children }: { onClick: () => void; target?: unk
 
 /** Un point à examiner par carte ; au-delà de cinq, la suite est repliée. */
 function pointCards(branch: boolean): Kids[] {
-  const cards: Kids[] = (branch || !R ? points : []).map(({ f, i }, at) => {
-    const v = verdictOf(f);
+  const cards: Kids[] = (branch || !REVIEW ? points : []).map(({ f: finding, i: index }, at) => {
+    const verdict = verdictOf(finding);
 
     return (
-      <Card key={i} target={branch ? scope(f) : { finding: i }} onClick={() => go('revue', String(at + 1))}>
-        <Severity of={f.severity} />
-        <span>{f.title}</span>
-        {v ? (
+      <Card
+        key={index}
+        target={branch ? scope(finding) : { finding: index }}
+        onClick={() => go('revue', String(at + 1))}
+      >
+        <Severity of={finding.severity} />
+        <span>{finding.title}</span>
+        {verdict ? (
           <span class="avis-donne">
-            <Ico name={VERDICT[v][1]} size={16} />
-            {VERDICT[v][0]}
+            <Icon name={VERDICT[verdict][1]} size={16} />
+            {VERDICT[verdict][0]}
           </span>
         ) : null}
       </Card>
@@ -446,28 +460,28 @@ function pointCards(branch: boolean): Kids[] {
 /** Ce qu'il y a à découvrir dans le dépôt : ses systèmes, ses échanges et ses patterns. */
 function depotCards(): Kids[] {
   const cards: Kids[] = [
-    ...V.systems.slice(0, MOST.systems).map((s) => (
-      <Card key={s.id} target={{ system: s.id }} onClick={() => showSystem(s.id)}>
-        <b>{s.name}</b>
-        <span class="soft">{`${n(s.modules.length, 'module')}, ${n(s.modules.flatMap(typesOf).length, 'classe')} en ${stackOf(s.modules)}`}</span>
+    ...VIEW.systems.slice(0, MOST.systems).map((system) => (
+      <Card key={system.id} target={{ system: system.id }} onClick={() => showSystem(system.id)}>
+        <b>{system.name}</b>
+        <span class="soft">{`${counted(system.modules.length, 'module')}, ${counted(system.modules.flatMap(typesOf).length, 'classe')} en ${stackOf(system.modules)}`}</span>
       </Card>
     )),
   ];
 
-  if (V.interfaces.length)
+  if (VIEW.interfaces.length)
     cards.push(
       <Card onClick={() => go('echanges')}>
         <b>Échanges</b>
-        <span class="soft">{`${n(exchanges().length, 'route ou message', 'routes et messages')} entre modules ou vers l’extérieur`}</span>
+        <span class="soft">{`${counted(exchanges().length, 'route ou message', 'routes et messages')} entre modules ou vers l’extérieur`}</span>
       </Card>,
     );
-  const known = V.patterns.filter((p) => !p.missing).length;
+  const known = VIEW.patterns.filter((pattern) => !pattern.missing).length;
 
   if (known)
     cards.push(
       <Card onClick={() => go('patterns')}>
         <b>Patterns</b>
-        <span class="soft">{`${n(known, 'façon de faire reconnue', 'façons de faire reconnues')} dans le code`}</span>
+        <span class="soft">{`${counted(known, 'façon de faire reconnue', 'façons de faire reconnues')} dans le code`}</span>
       </Card>,
     );
 
@@ -500,7 +514,7 @@ const UmlKey = () => (
           [0, 0, 'contient'],
           [1, 0, 'crée ou utilise'],
         ] as const
-      ).map(([dash, tri, text]) => (
+      ).map(([dash, triangle, text]) => (
         <li key={text}>
           <svg
             width="54"
@@ -512,10 +526,10 @@ const UmlKey = () => (
             aria-hidden="true"
           >
             <path
-              d={`M2 9h${tri ? LEGEND_LINE.withArrow : LEGEND_LINE.plain}`}
+              d={`M2 9h${triangle ? LEGEND_LINE.withArrow : LEGEND_LINE.plain}`}
               stroke-dasharray={dash ? '5 4' : undefined}
             />
-            <path d={tri ? 'M40 3l12 6-12 6z' : 'M43 3l8 6-8 6'} />
+            <path d={triangle ? 'M40 3l12 6-12 6z' : 'M43 3l8 6-8 6'} />
           </svg>
           {text}
         </li>
@@ -537,8 +551,8 @@ function Refresh() {
 
     try {
       await HOST!.refresh!();
-    } catch (e) {
-      toast((e as Error).message);
+    } catch (error) {
+      toast((error as Error).message);
       setBusy(false);
     }
   };
@@ -558,7 +572,7 @@ const changesSurface = (uml: boolean) => (pad: Pad) =>
     keep: uml ? ui.umlAt : ui.mapAt,
     onpick: pickOnly,
     onmodule: (id) => showChanges(id),
-    onlink: (l) => (uml ? showRelation(l as Relation) : showLink(l as DeltaLink)),
+    onlink: (link) => (uml ? showRelation(link as Relation) : showLink(link as DeltaLink)),
   });
 
 /** Le texte du bouton qui mène à la visite, selon ce qui est déjà jugé. */
@@ -576,12 +590,12 @@ function MainAction({ branch }: { branch: boolean }) {
   return !branch ? (
     <button class="cta" onClick={() => go('modules')}>
       Explorer les modules
-      <Ico name="next" />
+      <Icon name="next" />
     </button>
   ) : points.length ? (
     <button class="cta" onClick={openVisit}>
       {visitLabel()}
-      <Ico name="next" />
+      <Icon name="next" />
     </button>
   ) : (
     <p>Aucun contrat rompu, aucune règle enfreinte.</p>
@@ -602,13 +616,13 @@ function WhatToSee({ branch, uml }: { branch: boolean; uml: boolean }) {
 }
 
 function OverviewPanel({ branch, uml }: { branch: boolean; uml: boolean }) {
-  const quiet = branch ? D!.quiet : [];
+  const quiet = branch ? DELTA!.quiet : [];
 
   return (
     <>
       <OverviewHead branch={branch} />
       <MainAction branch={branch} />
-      {!branch && !R && points.length ? (
+      {!branch && !REVIEW && points.length ? (
         <button class="btn" onClick={openVisit}>{`Visiter les ${points.length} points à examiner`}</button>
       ) : null}
       <WhatToSee branch={branch} uml={uml} />
@@ -620,16 +634,16 @@ function OverviewPanel({ branch, uml }: { branch: boolean; uml: boolean }) {
       ) : null}
       <QuietFiles quiet={quiet} />
       {branch ? <Facts /> : null}
-      {minor.length && (branch || !R) ? (
-        <Fold title={n(minor.length, 'point mineur', 'points mineurs')}>
-          {minor.map((f, i) => (
-            <Minor key={i} finding={f} />
+      {minor.length && (branch || !REVIEW) ? (
+        <Fold title={counted(minor.length, 'point mineur', 'points mineurs')}>
+          {minor.map((finding, index) => (
+            <Minor key={index} finding={finding} />
           ))}
         </Fold>
       ) : null}
       <ResolvedFindings branch={branch} />
-      {branch && R!.preexisting ? (
-        <p class="soft">{`${n(R!.preexisting, 'autre point existait', 'autres points existaient')} déjà avant la branche.`}</p>
+      {branch && REVIEW!.preexisting ? (
+        <p class="soft">{`${counted(REVIEW!.preexisting, 'autre point existait', 'autres points existaient')} déjà avant la branche.`}</p>
       ) : null}
       <ReadingLimits />
     </>
@@ -637,11 +651,11 @@ function OverviewPanel({ branch, uml }: { branch: boolean; uml: boolean }) {
 }
 
 export function Overview() {
-  const branch = !!R && !ui.repoOnly;
+  const branch = !!REVIEW && !ui.repoOnly;
   const uml = inClasses();
-  const empty = branch && (!D!.modules.length || (uml && !umlClasses(ui.umlOf).length));
+  const empty = branch && (!DELTA!.modules.length || (uml && !umlClasses(ui.umlOf).length));
 
-  const draw = !branch ? repoSurface({ quiet: !!R }) : empty ? noChange : changesSurface(uml);
+  const draw = !branch ? repoSurface({ quiet: !!REVIEW }) : empty ? noChange : changesSurface(uml);
 
   const top = <OverviewTools uml={uml} branch={branch} />;
 
@@ -659,7 +673,7 @@ export function Overview() {
 function OverviewTools({ uml, branch }: { uml: boolean; branch: boolean }) {
   return (
     <>
-      {R ? (
+      {REVIEW ? (
         <Segmented
           options={[
             ['carte', 'Carte'],
@@ -668,18 +682,18 @@ function OverviewTools({ uml, branch }: { uml: boolean; branch: boolean }) {
           ]}
           value={ui.repoOnly ? 'depot' : ui.look}
           label="Que regarder"
-          onPick={(v) => {
-            ui.repoOnly = v === 'depot';
-            if (!ui.repoOnly) ui.look = v;
-            if (v !== 'classes') ui.umlOf = undefined;
+          onPick={(value) => {
+            ui.repoOnly = value === 'depot';
+            if (!ui.repoOnly) ui.look = value;
+            if (value !== 'classes') ui.umlOf = undefined;
             repaint();
           }}
         />
       ) : null}
       {uml && ui.umlOf ? (
         <button class="btn cible" title="Montrer tous les modules" onClick={() => toClasses()}>
-          {mname(ui.umlOf)}
-          <Ico name="close" size={18} />
+          {moduleName(ui.umlOf)}
+          <Icon name="close" size={18} />
         </button>
       ) : null}
       {branch ? <LegendFilter key={`${ui.look}${ui.umlOf}`} /> : <ViewSwitch />}
@@ -691,25 +705,25 @@ function OverviewTools({ uml, branch }: { uml: boolean; branch: boolean }) {
 function OverviewHead({ branch }: { branch: boolean }) {
   return (
     <div class="apercu" data-apercu="1">
-      {V.pr && branch ? (
+      {VIEW.pr && branch ? (
         <p class="pr">
-          <a href={V.pr.url} target="_blank" rel="noopener">
-            {`#${V.pr.number}`}
-            <Ico name="out" size={15} />
+          <a href={VIEW.pr.url} target="_blank" rel="noopener">
+            {`#${VIEW.pr.number}`}
+            <Icon name="out" size={15} />
           </a>
-          {` ${V.pr.title}`}
+          {` ${VIEW.pr.title}`}
         </p>
       ) : null}
       {branch ? (
         <>
-          <p class={`verdict${R!.verdict.level === 'fluide' ? '' : ' mal'}`}>
-            <Ico name={VERDICT_ICON[R!.verdict.level]} />
-            {capital(R!.verdict.level)}
+          <p class={`verdict${REVIEW!.verdict.level === 'fluide' ? '' : ' mal'}`}>
+            <Icon name={VERDICT_ICON[REVIEW!.verdict.level]} />
+            {capital(REVIEW!.verdict.level)}
           </p>
-          <h1>{R!.verdict.text.replace(FINAL_PERIOD, '')}</h1>
+          <h1>{REVIEW!.verdict.text.replace(FINAL_PERIOD, '')}</h1>
         </>
       ) : (
-        <h1>{`${n(code.length, 'module')} dans ${n(V.systems.length, 'système')}`}</h1>
+        <h1>{`${counted(code.length, 'module')} dans ${counted(VIEW.systems.length, 'système')}`}</h1>
       )}
     </div>
   );
@@ -719,10 +733,10 @@ function QuietFiles({ quiet }: { quiet: { path: string; why: string }[] }) {
   return quiet.length ? (
     <Fold title={`Sans effet sur le fonctionnement (${quiet.length})`}>
       <ul class="calmes">
-        {quiet.slice(0, MOST.quiet).map((q) => (
-          <li key={q.path} title={q.path}>
-            <b>{lastOf(q.path)}</b>
-            <span class="soft">{q.why}</span>
+        {quiet.slice(0, MOST.quiet).map((file) => (
+          <li key={file.path} title={file.path}>
+            <b>{lastOf(file.path)}</b>
+            <span class="soft">{file.why}</span>
           </li>
         ))}
         {quiet.length > MOST.quiet ? <li class="soft">{`et ${quiet.length - MOST.quiet} autres`}</li> : null}
@@ -732,11 +746,11 @@ function QuietFiles({ quiet }: { quiet: { path: string; why: string }[] }) {
 }
 
 function ResolvedFindings({ branch }: { branch: boolean }) {
-  return branch && R!.resolved.length ? (
-    <Fold title={`Réglé par cette branche (${R!.resolved.length})`}>
+  return branch && REVIEW!.resolved.length ? (
+    <Fold title={`Réglé par cette branche (${REVIEW!.resolved.length})`}>
       <ul>
-        {R!.resolved.map((f) => (
-          <li>{f.title}</li>
+        {REVIEW!.resolved.map((finding) => (
+          <li>{finding.title}</li>
         ))}
       </ul>
     </Fold>
@@ -744,15 +758,15 @@ function ResolvedFindings({ branch }: { branch: boolean }) {
 }
 
 function ReadingLimits() {
-  return V.warnings.length ? (
-    <Fold title={`Limites de la lecture (${V.warnings.length})`}>
+  return VIEW.warnings.length ? (
+    <Fold title={`Limites de la lecture (${VIEW.warnings.length})`}>
       <p class="soft">
         archlens lit les fichiers du dépôt sans rien lancer ni construire. Le reste de l’analyse n’est pas
         touché.
       </p>
       <ul class="limites">
-        {V.warnings.map((w) => (
-          <li>{w}</li>
+        {VIEW.warnings.map((warning) => (
+          <li>{warning}</li>
         ))}
       </ul>
     </Fold>

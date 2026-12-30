@@ -5,8 +5,8 @@ import type { Remark } from '@archlens/core/remarks.ts';
 import { flipTheme, store } from '../lib/actions.ts';
 import { closePop } from '../lib/pop.tsx';
 import { PHONE, type Drawer } from '../lib/nav.ts';
-import { points, R, V, type FindingRow } from './data.ts';
-import { initMermaid } from './diagram.ts';
+import { points, REVIEW, VIEW, type FindingRow } from './data.ts';
+import { startMermaid } from './diagram.ts';
 import { LARGE } from './map.ts';
 
 /** Sous cette largeur, la fiche se pose sur l'écran au lieu de se ranger à côté. */
@@ -14,7 +14,7 @@ const STACKED_BELOW = 1000;
 
 /** Une surface dessinée (carte ou diagramme UML) et ce qu'on peut lui demander. */
 export type Surface = (HTMLElement | SVGSVGElement) & {
-  zoom(f: number): void;
+  zoom(factor: number): void;
   fit(): void;
   light(target?: unknown): void;
   select?(id?: string): void;
@@ -38,7 +38,7 @@ interface Sheet {
 export const ui = {
   view: store.get<string>(STORED.view) ?? (LARGE || PHONE.matches ? 'plan' : 'relief'),
   /** Sur une branche : la carte, le diagramme de classes, ou le dépôt entier. */
-  repoOnly: !R,
+  repoOnly: !REVIEW,
   look: 'carte',
   /** Diagramme de classes réduit à ce module. */
   umlOf: undefined as string | undefined,
@@ -60,8 +60,8 @@ export const ui = {
 
 let paint = () => {};
 
-export const onRepaint = (fn: () => void): void => {
-  paint = fn;
+export const onRepaint = (callable: () => void): void => {
+  paint = callable;
 };
 
 export const repaint = (): void => paint();
@@ -87,22 +87,25 @@ interface Saved {
   decisions?: Record<string, Draft>;
   remarks?: Remark[];
 }
-const KEY = `archlens:${V.repo}:${V.base ?? ''}:${V.head ?? V.label}`;
+const KEY = `archlens:${VIEW.repo}:${VIEW.base ?? ''}:${VIEW.head ?? VIEW.label}`;
 
 export const saved: Saved = { verdicts: {}, read: {}, ...store.get<Saved>(KEY) };
 export const persist = (): void => store.set(KEY, saved);
-const fkey = (f: FindingRow) => `${f.rule}|${f.title}`;
+const findingKey = (finding: FindingRow) => `${finding.rule}|${finding.title}`;
 
-export const verdictOf = (f: FindingRow): Verdict | undefined => saved.verdicts[fkey(f)];
+export const verdictOf = (finding: FindingRow): Verdict | undefined => saved.verdicts[findingKey(finding)];
 export const VERDICT: Record<Verdict, [string, Verdict]> = {
   fix: ['À corriger', 'fix'],
   talk: ['À discuter', 'talk'],
   ok: ['C’est voulu', 'ok'],
 };
-export const count = (k: Verdict): number => points.filter(({ f }) => verdictOf(f) === k).length;
-export const judged = (): number => points.filter(({ f }) => verdictOf(f)).length;
-export const toRead = R
-  ? R.files.filter((f) => f.impact === 'structure' || (f.impact === 'build' && f.reasons.length))
+export const count = (verdict: Verdict): number =>
+  points.filter(({ f: finding }) => verdictOf(finding) === verdict).length;
+export const judged = (): number => points.filter(({ f: finding }) => verdictOf(finding)).length;
+export const toRead = REVIEW
+  ? REVIEW.files.filter(
+      (file) => file.impact === 'structure' || (file.impact === 'build' && file.reasons.length),
+    )
   : [];
 
 // ---------------------------------------------------------------- Navigation
@@ -112,10 +115,10 @@ const hash = () => location.hash.slice(1).split('/');
 export const screen = (): Place => (hash()[0] || 'synthese') as Place;
 
 export function focusOf(): string | undefined {
-  const f = hash()[1];
+  const file = hash()[1];
 
   try {
-    return f ? decodeURIComponent(f) : undefined;
+    return file ? decodeURIComponent(file) : undefined;
   } catch {
     return undefined;
   }
@@ -155,68 +158,70 @@ export function closeSheet(back = true): void {
 }
 
 /** Ouvre une fiche par-dessus les précédentes. `move` : la carte s'approche de l'élément. */
-export function openSheet(s: Sheet, move = false): void {
+export function openSheet(sheet: Sheet, move = false): void {
   if (!ui.trail.length) opener = document.activeElement as HTMLElement;
   closePop();
-  ui.trail = [...ui.trail, s];
+  ui.trail = [...ui.trail, sheet];
   repaint();
-  if (move) ui.map?.select?.(s.select);
+  if (move) ui.map?.select?.(sheet.select);
 }
 
 export function backSheet(): void {
   ui.trail = ui.trail.slice(0, -1);
   repaint();
-  const s = ui.trail.at(-1);
+  const sheet = ui.trail.at(-1);
 
-  if (s?.select) ui.map?.select?.(s.select);
+  if (sheet?.select) ui.map?.select?.(sheet.select);
 }
 
 /** Sommes-nous devant le diagramme de classes de la branche ? */
-export const inClasses = (): boolean => !!R && !ui.repoOnly && ui.look === 'classes';
+export const inClasses = (): boolean => !!REVIEW && !ui.repoOnly && ui.look === 'classes';
 
 export function toClasses(id?: string, pick?: string): void {
   if (ui.umlOf !== id) ui.umlAt = { scale: 0 };
   ui.umlOf = id;
   ui.look = 'classes';
-  ui.repoOnly = !R;
+  ui.repoOnly = !REVIEW;
   go('synthese');
   if (pick) requestAnimationFrame(() => ui.map?.select?.(pick));
 }
 
 export const visitAt = (): number => {
-  const x = hash()[1];
+  const item = hash()[1];
 
-  return x === 'bilan' ? points.length : Math.min(points.length, Math.max(0, (parseInt(x, 10) || 1) - 1));
+  return item === 'bilan'
+    ? points.length
+    : Math.min(points.length, Math.max(0, (parseInt(item, 10) || 1) - 1));
 };
 
 export const step = (to: number): void =>
   go('revue', to >= points.length ? 'bilan' : String(Math.max(0, to) + 1));
 
 export function openVisit(): void {
-  const first = points.findIndex(({ f }) => !verdictOf(f));
+  const first = points.findIndex(({ f: finding }) => !verdictOf(finding));
 
   go('revue', first < 0 ? 'bilan' : String(first + 1));
 }
 
-export function judge(k: Verdict): void {
+export function judge(verdict: Verdict): void {
   const at = visitAt();
-  const p = points[at];
+  const entry = points[at];
 
-  if (!p) return;
-  saved.verdicts[fkey(p.f)] = k;
+  if (!entry) return;
+  saved.verdicts[findingKey(entry.f)] = verdict;
   persist();
   step(at + 1);
 }
 
-export function setView(v: string): void {
-  ui.view = v;
-  store.set(STORED.view, v);
+export function setView(value: string): void {
+  ui.view = value;
+  store.set(STORED.view, value);
   repaint();
 }
 
 export function toggleTheme(): void {
   flipTheme();
-  initMermaid();
+  startMermaid();
   ui.paint++;
   repaint();
 }
@@ -235,14 +240,14 @@ export function reviewComment(): string {
 
   return (
     [
-      `## Revue d’architecture : ${V.head ?? V.label}${V.base ? ` → ${V.base}` : ''}`,
+      `## Revue d’architecture : ${VIEW.head ?? VIEW.label}${VIEW.base ? ` → ${VIEW.base}` : ''}`,
       head,
       '',
-      ...points.map(({ f }) => {
-        const v = verdictOf(f);
-        const l = f.locs[0];
+      ...points.map(({ f: finding }) => {
+        const verdict = verdictOf(finding);
+        const location = finding.locs[0];
 
-        return `- **${v ? VERDICT[v][0] : 'Sans avis'}** (${f.severity}) ${f.title}${l ? ` (\`${l.file}:${l.line}\`)` : ''}${v === 'fix' || v === 'talk' ? `\n  ${f.recommendation}` : ''}`;
+        return `- **${verdict ? VERDICT[verdict][0] : 'Sans avis'}** (${finding.severity}) ${finding.title}${location ? ` (\`${location.file}:${location.line}\`)` : ''}${verdict === 'fix' || verdict === 'talk' ? `\n  ${finding.recommendation}` : ''}`;
       }),
     ]
       .join('\n')

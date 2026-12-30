@@ -1,4 +1,12 @@
-import type { Finding, Loc, PatternInstance, Snapshot, TypeDecl, EdgeKind, Fn } from '../model.ts';
+import type {
+  Finding,
+  SourceLocation,
+  PatternInstance,
+  Snapshot,
+  TypeDeclaration,
+  EdgeKind,
+  Callable,
+} from '../model.ts';
 import type { Review, FileChange } from '../review/diff.ts';
 import { classDiagram, modulesMap, patternDiagram } from '../mermaid/export.ts';
 import { CATALOG } from '../patterns/catalog.ts';
@@ -23,32 +31,32 @@ const NEW_LINES = /\n/g;
 const ROLE_ANNOTATION =
   /^(Service|Component|Repository|RestController|Controller|Injectable|ApplicationScoped|Configuration)$/;
 
-const loc = (l: Loc) => `\`${l.file}:${l.line}\``;
-const cell = (s: string) => s.replace(PIPES, '\\|').replace(NEW_LINES, ' ');
+const location = (location: SourceLocation) => `\`${location.file}:${location.line}\``;
+const cell = (text: string) => text.replace(PIPES, '\\|').replace(NEW_LINES, ' ');
 
-const table = (h: string[], rows: string[][]) => [
-  `| ${h.join(' | ')} |`,
-  `|${h.map(() => '---').join('|')}|`,
-  ...rows.map((r) => `| ${r.map(cell).join(' | ')} |`),
+const table = (header: string[], rows: string[][]) => [
+  `| ${header.join(' | ')} |`,
+  `|${header.map(() => '---').join('|')}|`,
+  ...rows.map((role) => `| ${role.map(cell).join(' | ')} |`),
   '',
 ];
 
-const fence = (m: string) => ['```mermaid', m, '```', ''];
-const plural = (n: number, s: string, p = s + 's') => `${n} ${n > 1 ? p : s}`;
+const fence = (diagram: string) => ['```mermaid', diagram, '```', ''];
+const plural = (count: number, text: string, path = text + 's') => `${count} ${count > 1 ? path : text}`;
 
-function findingsMd(fs: Finding[]): string[] {
+function findingsMarkdown(findings: Finding[]): string[] {
   const out: string[] = [];
 
-  for (const f of fs)
+  for (const finding of findings)
     out.push(
-      `### [${f.severity}] ${f.title}`,
+      `### [${finding.severity}] ${finding.title}`,
       '',
-      f.detail,
+      finding.detail,
       '',
-      ...(f.locs.length ? [`Où : ${f.locs.map(loc).join(', ')}`, ''] : []),
-      `Que faire : ${f.recommendation}`,
+      ...(finding.locs.length ? [`Où : ${finding.locs.map(location).join(', ')}`, ''] : []),
+      `Que faire : ${finding.recommendation}`,
       '',
-      `<sub>${f.rule}</sub>`,
+      `<sub>${finding.rule}</sub>`,
       '',
     );
 
@@ -56,104 +64,113 @@ function findingsMd(fs: Finding[]): string[] {
 }
 
 /** Arbre des modules avec packages et classes. */
-export function moduleTree(s: Snapshot, withTypes: boolean): string[] {
+export function moduleTree(snapshot: Snapshot, withTypes: boolean): string[] {
   const out: string[] = [];
 
   const visit = (id: string, depth: number) => {
-    const p = s.projects.find((x) => x.id === id)!;
+    const project = snapshot.projects.find((project) => project.id === id)!;
     const pad = '  '.repeat(depth);
 
     const meta = [
-      p.build !== 'aucun' ? p.build : '',
-      p.nx && p.build !== 'nx' ? 'nx' : '',
-      p.aggregator && !p.files ? 'agrégateur' : plural(p.types, 'type'),
-      p.tags.filter((t) => !t.startsWith('npm:')).join(', '),
+      project.build !== 'aucun' ? project.build : '',
+      project.nx && project.build !== 'nx' ? 'nx' : '',
+      project.aggregator && !project.files ? 'agrégateur' : plural(project.types, 'type'),
+      project.tags.filter((tag) => !tag.startsWith('npm:')).join(', '),
     ].filter(Boolean);
 
-    out.push(`${pad}- **${p.name}** (${meta.join(' · ')}) — \`${p.id}\``);
+    out.push(`${pad}- **${project.name}** (${meta.join(' · ')}) — \`${project.id}\``);
 
-    for (const m of s.modules.filter((x) => x.project === id)) {
-      const ts = s.types.filter((t) => t.project === id && t.module === m.name);
+    for (const module of snapshot.modules.filter((module) => module.project === id)) {
+      const types = snapshot.types.filter((type) => type.project === id && type.module === module.name);
 
       out.push(
-        `${pad}  - \`${m.name}\`${withTypes && ts.length ? ` : ${ts.map((t) => t.name).join(', ')}` : ` : ${plural(ts.length, 'type')}`}`,
+        `${pad}  - \`${module.name}\`${withTypes && types.length ? ` : ${types.map((type) => type.name).join(', ')}` : ` : ${plural(types.length, 'type')}`}`,
       );
     }
 
-    s.projects.filter((x) => x.parent === id).forEach((x) => visit(x.id, depth + 1));
+    snapshot.projects
+      .filter((project) => project.parent === id)
+      .forEach((project) => visit(project.id, depth + 1));
   };
 
-  s.projects.filter((p) => !p.parent).forEach((p) => visit(p.id, 0));
+  snapshot.projects.filter((project) => !project.parent).forEach((project) => visit(project.id, 0));
 
   return out;
 }
 
-export function patternMd(s: Snapshot, p: PatternInstance, diagram = false): string[] {
-  const c = CATALOG[p.pattern];
+export function patternMarkdown(snapshot: Snapshot, pattern: PatternInstance, diagram = false): string[] {
+  const card = CATALOG[pattern.pattern];
   const roles = new Map<string, string[]>();
 
-  p.roles.forEach((r) => (roles.get(r.role) ?? roles.set(r.role, []).get(r.role)!).push(`\`${r.name}\``));
+  pattern.roles.forEach((role) =>
+    (roles.get(role.role) ?? roles.set(role.role, []).get(role.role)!).push(`\`${role.name}\``),
+  );
 
   return [
-    `### ${p.pattern}${p.variant ? ` (${p.variant})` : ''} — \`${p.subject}\``,
+    `### ${pattern.pattern}${pattern.variant ? ` (${pattern.variant})` : ''} — \`${pattern.subject}\``,
     '',
-    `${c.intent} Confiance ${p.confidence} (${Math.round(p.score * 100)} %), module ${projectName(s, p.project)}, ${loc(p.roles[0].loc)}.`,
+    `${card.intent} Confiance ${pattern.confidence} (${Math.round(pattern.score * 100)} %), module ${projectName(snapshot, pattern.project)}, ${location(pattern.roles[0].loc)}.`,
     '',
     ...[...roles].map(
-      ([r, n]) =>
-        `- ${r} : ${n.slice(0, MAX_NAMES).join(', ')}${n.length > MAX_NAMES ? ` (+${n.length - MAX_NAMES})` : ''}`,
+      ([role, names]) =>
+        `- ${role} : ${names.slice(0, MAX_NAMES).join(', ')}${names.length > MAX_NAMES ? ` (+${names.length - MAX_NAMES})` : ''}`,
     ),
-    `- Indices : ${p.evidence.join(' ; ')}`,
+    `- Indices : ${pattern.evidence.join(' ; ')}`,
     '',
     '**Utilisation**',
     '',
-    ...p.usage.map((u) => `- ${u}`),
-    ...(p.usageSites.length
+    ...pattern.usage.map((url) => `- ${url}`),
+    ...(pattern.usageSites.length
       ? [
-          `- Utilisé dans : ${p.usageSites
+          `- Utilisé dans : ${pattern.usageSites
             .slice(0, MAX_ENTRIES)
-            .map((u) => `${u.what} (${loc(u)})`)
+            .map((usageSite) => `${usageSite.what} (${location(usageSite)})`)
             .join(' ; ')}`,
         ]
       : ['- Aucun site d’utilisation trouvé hors du pattern.']),
     '',
-    `**En revue** : ${c.ask} Points de vigilance : ${c.watch.join(' ; ')}. Alternative : ${c.alternative}`,
+    `**En revue** : ${card.ask} Points de vigilance : ${card.watch.join(' ; ')}. Alternative : ${card.alternative}`,
     '',
-    ...(diagram ? fence(patternDiagram(s, p)) : []),
+    ...(diagram ? fence(patternDiagram(snapshot, pattern)) : []),
   ];
 }
 
-export function analyzeMd(s: Snapshot, findings: Finding[]): string {
-  const name = (id: string) => projectName(s, id);
-  const code = s.projects.filter((p) => p.files);
+export function analyzeMarkdown(snapshot: Snapshot, findings: Finding[]): string {
+  const name = (id: string) => projectName(snapshot, id);
+  const code = snapshot.projects.filter((project) => project.files);
 
   const out = [
-    `# Architecture — ${s.label}`,
+    `# Architecture — ${snapshot.label}`,
     '',
-    `${plural(code.length, 'module')} avec du code, ${plural(s.types.length, 'type')}, ${plural(s.interfaces.length, 'point')} d’interface, ${plural(s.patterns.filter(isSure).length, 'pattern')}, ${plural(findings.length, 'constat')}.`,
+    `${plural(code.length, 'module')} avec du code, ${plural(snapshot.types.length, 'type')}, ${plural(snapshot.interfaces.length, 'point')} d’interface, ${plural(snapshot.patterns.filter(isSure).length, 'pattern')}, ${plural(findings.length, 'constat')}.`,
     '',
     '## Carte des modules',
     '',
-    ...fence(modulesMap(s, { external: true })),
+    ...fence(modulesMap(snapshot, { external: true })),
     '## Organisation',
     '',
-    ...moduleTree(s, s.types.length <= MAX_TYPES_IN_TREE),
+    ...moduleTree(snapshot, snapshot.types.length <= MAX_TYPES_IN_TREE),
     '',
   ];
 
-  pushReferences(s, out, name);
-  if (findings.length) out.push('## Constats', '', ...findingsMd(findings));
-  pushInterfaces(s, out, name);
-  pushPatterns(s, out);
-  if (s.warnings.length) out.push('## Limites de l’analyse', '', ...s.warnings.map((w) => `- ${w}`), '');
+  pushReferences(snapshot, out, name);
+  if (findings.length) out.push('## Constats', '', ...findingsMarkdown(findings));
+  pushInterfaces(snapshot, out, name);
+  pushPatterns(snapshot, out);
+  if (snapshot.warnings.length)
+    out.push('## Limites de l’analyse', '', ...snapshot.warnings.map((warning) => `- ${warning}`), '');
 
   return out.join('\n');
 }
 
-function pushPatterns(s: Snapshot, out: string[]): void {
-  const [sure, hints] = [s.patterns.filter(isSure), s.patterns.filter((p) => !isSure(p))];
+function pushPatterns(snapshot: Snapshot, out: string[]): void {
+  const [sure, hints] = [
+    snapshot.patterns.filter(isSure),
+    snapshot.patterns.filter((pattern) => !isSure(pattern)),
+  ];
 
-  if (sure.length) out.push('## Patterns', '', ...sure.flatMap((p) => patternMd(s, p)));
+  if (sure.length)
+    out.push('## Patterns', '', ...sure.flatMap((pattern) => patternMarkdown(snapshot, pattern)));
   if (hints.length)
     out.push(
       '## Pistes',
@@ -161,47 +178,49 @@ function pushPatterns(s: Snapshot, out: string[]): void {
       'Ces patterns ressemblent à ce que fait le code, mais il manque un indice.',
       '',
       ...hints.map(
-        (p) =>
-          `- **${p.pattern}** : \`${p.subject}\` (${loc(p.roles[0].loc)}). Il manque : ${p.missing!.join(' ')}`,
+        (pattern) =>
+          `- **${pattern.pattern}** : \`${pattern.subject}\` (${location(pattern.roles[0].loc)}). Il manque : ${pattern.missing!.join(' ')}`,
       ),
       '',
     );
 }
 
-function pushReferences(s: Snapshot, out: string[], name: (id: string) => string): void {
-  const refs = s.refs.filter((r) => r.status !== 'structurelle');
+function pushReferences(snapshot: Snapshot, out: string[], name: (id: string) => string): void {
+  const references = snapshot.refs.filter((reference) => reference.status !== 'structurelle');
 
-  if (refs.length)
+  if (references.length)
     out.push(
       '## Références entre modules',
       '',
       ...table(
         ['De', 'Vers', 'Déclarée via', 'Usages', 'État'],
-        refs.map((r) => [
-          name(r.from),
-          name(r.to),
-          [...new Set(r.declared.map((d) => `${d.via} (${d.scope})`))].join(', ') || '—',
-          String(r.uses),
-          r.status,
+        references.map((reference) => [
+          name(reference.from),
+          name(reference.to),
+          [
+            ...new Set(reference.declared.map((declaration) => `${declaration.via} (${declaration.scope})`)),
+          ].join(', ') || '—',
+          String(reference.uses),
+          reference.status,
         ]),
       ),
     );
 }
 
-function pushInterfaces(s: Snapshot, out: string[], name: (id: string) => string): void {
-  if (s.interfaces.length)
+function pushInterfaces(snapshot: Snapshot, out: string[], name: (id: string) => string): void {
+  if (snapshot.interfaces.length)
     out.push(
       '## Interfaces',
       '',
       ...table(
         ['Module', 'Rôle', 'Interface', 'Techno', 'Relié à', 'Code'],
-        s.interfaces.map((i) => [
-          name(i.project),
-          ROLE[i.role],
-          i.label + (i.resolved ? '' : ' (non résolu)'),
-          i.tech,
-          linked(s, i).join(', ') || '—',
-          loc(i.loc),
+        snapshot.interfaces.map((point) => [
+          name(point.project),
+          ROLE[point.role],
+          point.label + (point.resolved ? '' : ' (non résolu)'),
+          point.tech,
+          linked(snapshot, point).join(', ') || '—',
+          location(point.loc),
         ]),
       ),
     );
@@ -209,140 +228,150 @@ function pushInterfaces(s: Snapshot, out: string[], name: (id: string) => string
 
 export const ROLE = { server: 'expose', client: 'appelle', publish: 'émet', subscribe: 'écoute' } as const;
 
-const linked = (s: Snapshot, i: Snapshot['interfaces'][number]) => [
+const linked = (snapshot: Snapshot, point: Snapshot['interfaces'][number]) => [
   ...new Set(
-    s.links
+    snapshot.links
       .filter(
-        (l) =>
-          l.kind === i.kind &&
-          (l.from === i.project || l.to === i.project) &&
-          l.evidence.some((e) => e.file === i.loc.file && e.line === i.loc.line),
+        (link) =>
+          link.kind === point.kind &&
+          (link.from === point.project || link.to === point.project) &&
+          link.evidence.some(
+            (location) => location.file === point.loc.file && location.line === point.loc.line,
+          ),
       )
-      .map((l) => projectName(s, l.from === i.project ? l.to : l.from)),
+      .map((link) => projectName(snapshot, link.from === point.project ? link.to : link.from)),
   ),
 ];
 
-export function reviewMd(r: Review): string {
-  const s = r.head;
+export function reviewMarkdown(review: Review): string {
+  const snapshot = review.head;
 
   const name = (id: string) =>
-    s.projects.some((p) => p.id === id) ? projectName(s, id) : projectName(r.base, id);
+    snapshot.projects.some((project) => project.id === id)
+      ? projectName(snapshot, id)
+      : projectName(review.base, id);
 
-  const read = r.files.filter((f) => f.impact === 'structure' || (f.impact === 'build' && f.reasons.length));
-  const skim = r.files.filter((f) => !read.includes(f));
+  const read = review.files.filter(
+    (change) => change.impact === 'structure' || (change.impact === 'build' && change.reasons.length),
+  );
+  const skim = review.files.filter((change) => !read.includes(change));
 
   const out = [
-    `# Revue d’architecture : ${r.head.label} → ${r.base.label}`,
+    `# Revue d’architecture : ${review.head.label} → ${review.base.label}`,
     '',
-    `**Verdict : ${r.verdict.level}.** ${r.verdict.text}`,
+    `**Verdict : ${review.verdict.level}.** ${review.verdict.text}`,
     '',
-    `${plural(r.files.length, 'fichier')} modifié${r.files.length > 1 ? 's' : ''}, dont **${read.length} à lire** pour l’architecture. ${skim.length ? `Sans effet structurel détecté : ${skim.length}.` : ''}`,
+    `${plural(review.files.length, 'fichier')} modifié${review.files.length > 1 ? 's' : ''}, dont **${read.length} à lire** pour l’architecture. ${skim.length ? `Sans effet structurel détecté : ${skim.length}.` : ''}`,
     '',
   ];
 
-  const facts = listFacts(r, name);
+  const facts = listFacts(review, name);
 
   out.push('## Ce qui change', '', ...(facts.length ? facts : ['Aucun changement de structure.']), '');
   if (facts.length)
     out.push(
-      ...fence(modulesMap(s, { review: r })),
+      ...fence(modulesMap(snapshot, { review: review })),
       '<sub>Vert : ajouté. Rouge pointillé : retiré.</sub>',
       '',
     );
-  if (r.findings.length) out.push('## Points à examiner', '', ...findingsMd(r.findings));
-  pushDecisions(r, out);
+  if (review.findings.length) out.push('## Points à examiner', '', ...findingsMarkdown(review.findings));
+  pushDecisions(review, out);
   pushReading(read, out, skim);
-  pushTypes(r, out, s);
-  if (r.resolved.length)
-    out.push('## Réglé par ce changement', '', ...r.resolved.map((f) => `- ${f.title}`), '');
-  if (r.preexisting)
+  pushTypes(review, out, snapshot);
+  if (review.resolved.length)
+    out.push('## Réglé par ce changement', '', ...review.resolved.map((finding) => `- ${finding.title}`), '');
+  if (review.preexisting)
     out.push(
-      `<sub>${plural(r.preexisting, 'constat')} déjà présent${r.preexisting > 1 ? 's' : ''} avant ce changement, non repris ici : \`archlens analyze\`.</sub>`,
+      `<sub>${plural(review.preexisting, 'constat')} déjà présent${review.preexisting > 1 ? 's' : ''} avant ce changement, non repris ici : \`archlens analyze\`.</sub>`,
       '',
     );
-  if (s.warnings.length) out.push('## Limites de l’analyse', '', ...s.warnings.map((w) => `- ${w}`), '');
+  if (snapshot.warnings.length)
+    out.push('## Limites de l’analyse', '', ...snapshot.warnings.map((warning) => `- ${warning}`), '');
 
   return out.join('\n');
 }
 
-function listFacts(r: Review, name: (id: string) => string): string[] {
+function listFacts(review: Review, name: (id: string) => string): string[] {
   const facts: string[] = [];
 
-  const list = (label: string, xs: string[]) =>
-    xs.length &&
+  const list = (label: string, items: string[]) =>
+    items.length &&
     facts.push(
-      `- ${label} : ${xs.slice(0, MAX_NAMES).join(', ')}${xs.length > MAX_NAMES ? ` (+${xs.length - MAX_NAMES})` : ''}`,
+      `- ${label} : ${items.slice(0, MAX_NAMES).join(', ')}${items.length > MAX_NAMES ? ` (+${items.length - MAX_NAMES})` : ''}`,
     );
 
-  listModules(list, r, name);
+  listModules(list, review, name);
 
-  for (const st of ['ajoutée', 'supprimée', 'contrat modifié'] as const)
+  for (const status of ['ajoutée', 'supprimée', 'contrat modifié'] as const)
     list(
-      `Interfaces ${st === 'contrat modifié' ? 'au contrat modifié' : st + 's'}`,
-      r.interfaces.filter((i) => i.status === st).map((i) => `${ROLE[i.point.role]} ${i.point.label}`),
+      `Interfaces ${status === 'contrat modifié' ? 'au contrat modifié' : status + 's'}`,
+      review.interfaces
+        .filter((change) => change.status === status)
+        .map((change) => `${ROLE[change.point.role]} ${change.point.label}`),
     );
-  for (const st of ['ajouté', 'supprimé', 'déplacé', 'modifié'] as const)
+  for (const status of ['ajouté', 'supprimé', 'déplacé', 'modifié'] as const)
     list(
-      `Types ${st}s`,
-      r.types
-        .filter((t) => t.status === st)
-        .map((t) => `${t.type.name}${t.from ? ` (depuis ${t.from})` : ''}`),
+      `Types ${status}s`,
+      review.types
+        .filter((change) => change.status === status)
+        .map((change) => `${change.type.name}${change.from ? ` (depuis ${change.from})` : ''}`),
     );
 
-  listPatterns(list, r);
+  listPatterns(list, review);
 
   return facts;
 }
 
 function listModules(
-  list: (label: string, xs: string[]) => number,
-  r: Review,
+  list: (label: string, items: string[]) => number,
+  review: Review,
   name: (id: string) => string,
 ): void {
   list(
     'Modules ajoutés',
-    r.modules.added.map((p) => p.name),
+    review.modules.added.map((project) => project.name),
   );
 
   list(
     'Modules supprimés',
-    r.modules.removed.map((p) => p.name),
+    review.modules.removed.map((project) => project.name),
   );
 
   list(
     'Modules rattachés ailleurs',
-    r.modules.reparented.map(
-      (p) =>
-        `${p.project.name} (${p.from ? name(p.from) : '—'} → ${p.project.parent ? name(p.project.parent) : '—'})`,
+    review.modules.reparented.map(
+      (move) =>
+        `${move.project.name} (${move.from ? name(move.from) : '—'} → ${move.project.parent ? name(move.project.parent) : '—'})`,
     ),
   );
 
   list(
     'Références ajoutées',
-    r.refs.added.map((x) => `${name(x.from)} → ${name(x.to)}`),
+    review.refs.added.map((reference) => `${name(reference.from)} → ${name(reference.to)}`),
   );
 
   list(
     'Références retirées',
-    r.refs.removed.map((x) => `${name(x.from)} → ${name(x.to)}`),
+    review.refs.removed.map((reference) => `${name(reference.from)} → ${name(reference.to)}`),
   );
 }
 
-function listPatterns(list: (label: string, xs: string[]) => number, r: Review): void {
+function listPatterns(list: (label: string, items: string[]) => number, review: Review): void {
   list(
     'Patterns apparus',
-    r.patterns.added.map((p) => `${p.pattern} (${p.subject})`),
+    review.patterns.added.map((pattern) => `${pattern.pattern} (${pattern.subject})`),
   );
 
   list(
     'Patterns disparus',
-    r.patterns.removed.map((p) => `${p.pattern} (${p.subject})`),
+    review.patterns.removed.map((pattern) => `${pattern.pattern} (${pattern.subject})`),
   );
 
   list(
     'Patterns modifiés',
-    r.patterns.changed.map(
-      (p) => `${p.after.pattern} ${p.after.subject} [${p.details.slice(0, MAX_DETAILS).join(', ')}]`,
+    review.patterns.changed.map(
+      (change) =>
+        `${change.after.pattern} ${change.after.subject} [${change.details.slice(0, MAX_DETAILS).join(', ')}]`,
     ),
   );
 }
@@ -356,11 +385,11 @@ function pushReading(read: FileChange[], out: string[], skim: FileChange[]): voi
         ['#', 'Fichier', '±', 'Pourquoi'],
         read
           .slice(0, MAX_FILES)
-          .map((f, i) => [
-            String(i + 1),
-            `\`${f.path}\``,
-            `+${f.added} −${f.removed}`,
-            f.reasons.slice(0, MAX_DETAILS).join(' ; ') || f.status,
+          .map((change, index) => [
+            String(index + 1),
+            `\`${change.path}\``,
+            `+${change.added} −${change.removed}`,
+            change.reasons.slice(0, MAX_DETAILS).join(' ; ') || change.status,
           ]),
       ),
       ...(read.length > MAX_FILES ? [`… et ${read.length - MAX_FILES} autres.`, ''] : []),
@@ -369,32 +398,33 @@ function pushReading(read: FileChange[], out: string[], skim: FileChange[]): voi
     out.push(
       '<details><summary>Fichiers sans effet structurel (' + skim.length + ')</summary>',
       '',
-      ...skim.map((f) => `- \`${f.path}\` (${f.impact})`),
+      ...skim.map((change) => `- \`${change.path}\` (${change.impact})`),
       '',
       '</details>',
       '',
     );
 }
 
-function pushDecisions(r: Review, out: string[]): void {
-  const dec = r.findings.filter((f) => f.decision);
+function pushDecisions(review: Review, out: string[]): void {
+  const decided = review.findings.filter((finding) => finding.decision);
 
-  if (dec.length)
+  if (decided.length)
     out.push(
       '## Décisions à prendre',
       '',
-      ...dec.flatMap((f, i) => [
-        `${i + 1}. **${f.decision!.question}**`,
-        ...f.decision!.options.map(
-          (o) => `   - ${o.name} — pour : ${o.pros.join(', ')} ; contre : ${o.cons.join(', ')}`,
+      ...decided.flatMap((finding, index) => [
+        `${index + 1}. **${finding.decision!.question}**`,
+        ...finding.decision!.options.map(
+          (option) =>
+            `   - ${option.name} — pour : ${option.pros.join(', ')} ; contre : ${option.cons.join(', ')}`,
         ),
       ]),
       '',
     );
 }
 
-function pushTypes(r: Review, out: string[], s: Snapshot): void {
-  const changed = r.types.filter((t) => t.status !== 'supprimé');
+function pushTypes(review: Review, out: string[], snapshot: Snapshot): void {
+  const changed = review.types.filter((change) => change.status !== 'supprimé');
 
   if (changed.length)
     out.push(
@@ -402,22 +432,26 @@ function pushTypes(r: Review, out: string[], s: Snapshot): void {
       '',
       ...fence(
         classDiagram(
-          s,
-          changed.map((t) => t.type),
-          { max: 20, marks: new Map(changed.map((t) => [t.type.id, t.status])) },
+          snapshot,
+          changed.map((change) => change.type),
+          { max: 20, marks: new Map(changed.map((change) => [change.type.id, change.status])) },
         ),
       ),
     );
 }
 
 /** Fiche d'un type : rôle, construction, dépendants, patterns. */
-export function explainMd(s: Snapshot, id: string): string {
-  const t = s.types.find((x) => x.id === id)!;
-  const by = new Map(s.types.map((x) => [x.id, x]));
-  const inn = s.typeEdges.filter((e) => e.to === id).map((e) => ({ type: by.get(e.from)!, kind: e.kind }));
-  const outg = s.typeEdges.filter((e) => e.from === id).map((e) => ({ type: by.get(e.to)!, kind: e.kind }));
+export function explainMarkdown(snapshot: Snapshot, id: string): string {
+  const type = snapshot.types.find((type) => type.id === id)!;
+  const by = new Map(snapshot.types.map((type) => [type.id, type]));
+  const incoming = snapshot.typeEdges
+    .filter((edge) => edge.to === id)
+    .map((edge) => ({ type: by.get(edge.from)!, kind: edge.kind }));
+  const outgoing = snapshot.typeEdges
+    .filter((edge) => edge.from === id)
+    .map((edge) => ({ type: by.get(edge.to)!, kind: edge.kind }));
 
-  const K = {
+  const Key = {
     extends: 'étend',
     implements: 'implémente',
     creates: 'crée',
@@ -425,93 +459,119 @@ export function explainMd(s: Snapshot, id: string): string {
     uses: 'utilise',
   };
 
-  const sig = (m: Snapshot['types'][number]['methods'][number]) =>
-    `${m.name}(${m.parameters.map((p) => (p.type ? `${p.name}: ${p.type}` : p.name)).join(', ')})${m.returnType ? `: ${m.returnType}` : ''}`;
+  const signature = (callable: Snapshot['types'][number]['methods'][number]) =>
+    `${callable.name}(${callable.parameters.map((parameter) => (parameter.type ? `${parameter.name}: ${parameter.type}` : parameter.name)).join(', ')})${callable.returnType ? `: ${callable.returnType}` : ''}`;
 
   const out = [
-    `# ${t.name}`,
+    `# ${type.name}`,
     '',
-    `${t.isAbstract ? 'Abstraction' : 'Type concret'} (${t.kind}, ${t.lang}) du module **${projectName(s, t.project)}**, package \`${t.module}\`, ${loc(t)}.`,
+    `${type.isAbstract ? 'Abstraction' : 'Type concret'} (${type.kind}, ${type.lang}) du module **${projectName(snapshot, type.project)}**, package \`${type.module}\`, ${location(type)}.`,
     '',
   ];
 
-  const ctor = t.methods.filter(
-    (m) => m.kind === 'constructor' && m.name !== '<init>' && m.visibility !== 'private',
+  const constructors = type.methods.filter(
+    (callable) =>
+      callable.kind === 'constructor' && callable.name !== '<init>' && callable.visibility !== 'private',
   );
 
-  const fab = t.methods.filter((m) => m.isStatic && (m.returnType ?? '').includes(t.name));
-  const impl = inn.filter((x) => x.kind === 'extends' || x.kind === 'implements');
+  const factories = type.methods.filter(
+    (callable) => callable.isStatic && (callable.returnType ?? '').includes(type.name),
+  );
+  const implementations = incoming.filter(
+    (neighbour) => neighbour.kind === 'extends' || neighbour.kind === 'implements',
+  );
 
-  pushUsage({ out, type: t, implementations: impl, constructors: ctor, factories: fab, signatureOf: sig });
-  pushRoles(s, id, out);
-  pushInterfacesOf(s, t, out);
+  pushUsage({
+    out,
+    type: type,
+    implementations: implementations,
+    constructors: constructors,
+    factories: factories,
+    signatureOf: signature,
+  });
+  pushRoles(snapshot, id, out);
+  pushInterfacesOf(snapshot, type, out);
 
-  pushNeighbours({ out, incoming: inn, verbs: K, outgoing: outg, snapshot: s, type: t });
+  pushNeighbours({ out, incoming: incoming, verbs: Key, outgoing: outgoing, snapshot: snapshot, type: type });
 
   return out.join('\n');
 }
 
 interface PushUsageInput {
   out: string[];
-  type: TypeDecl;
-  implementations: { type: TypeDecl; kind: EdgeKind }[];
-  constructors: Fn[];
-  factories: Fn[];
-  signatureOf: (m: Snapshot['types'][number]['methods'][number]) => string;
+  type: TypeDeclaration;
+  implementations: { type: TypeDeclaration; kind: EdgeKind }[];
+  constructors: Callable[];
+  factories: Callable[];
+  signatureOf: (callable: Snapshot['types'][number]['methods'][number]) => string;
 }
 
 function pushUsage({
   out,
-  type: t,
-  implementations: impl,
-  constructors: ctor,
-  factories: fab,
-  signatureOf: sig,
+  type: type,
+  implementations: implementations,
+  constructors: constructors,
+  factories: factories,
+  signatureOf: signature,
 }: PushUsageInput): void {
   out.push('## Comment l’utiliser', '');
-  if (t.isAbstract)
+  if (type.isAbstract)
     out.push(
-      impl.length
-        ? `- Implémentations : ${impl.map((x) => `\`${x.type.name}\` (${loc(x.type)})`).join(', ')}`
+      implementations.length
+        ? `- Implémentations : ${implementations.map((neighbour) => `\`${neighbour.type.name}\` (${location(neighbour.type)})`).join(', ')}`
         : '- Aucune implémentation interne trouvée.',
     );
-  else if (ctor.length + fab.length)
+  else if (constructors.length + factories.length)
     out.push(
-      ...ctor.map((m) => `- Construire : \`new ${sig(m)}\``),
-      ...fab.map((m) => `- Construire : \`${t.name}${t.lang === 'rust' ? '::' : '.'}${sig(m)}\``),
+      ...constructors.map((callable) => `- Construire : \`new ${signature(callable)}\``),
+      ...factories.map(
+        (callable) =>
+          `- Construire : \`${type.name}${type.lang === 'rust' ? '::' : '.'}${signature(callable)}\``,
+      ),
     );
-  if (!t.markup && t.annotations.some((a) => ROLE_ANNOTATION.test(a.name)))
+  if (!type.markup && type.annotations.some((annotation) => ROLE_ANNOTATION.test(annotation.name)))
     out.push('- Instance gérée par le conteneur d’injection : à recevoir par constructeur.');
-  const pub = t.methods.filter((m) => m.kind === 'method' && m.visibility === 'public' && !fab.includes(m));
+  const isPublic = type.methods.filter(
+    (callable) =>
+      callable.kind === 'method' && callable.visibility === 'public' && !factories.includes(callable),
+  );
 
-  out.push(...pub.slice(0, MAX_METHODS).map((m) => `- \`${sig(m)}\``), '');
+  out.push(...isPublic.slice(0, MAX_METHODS).map((callable) => `- \`${signature(callable)}\``), '');
 }
 
 interface PushNeighboursInput {
   out: string[];
-  incoming: { type: TypeDecl; kind: EdgeKind }[];
+  incoming: { type: TypeDeclaration; kind: EdgeKind }[];
   verbs: { extends: string; implements: string; creates: string; holds: string; uses: string };
-  outgoing: { type: TypeDecl; kind: EdgeKind }[];
+  outgoing: { type: TypeDeclaration; kind: EdgeKind }[];
   snapshot: Snapshot;
-  type: TypeDecl;
+  type: TypeDeclaration;
 }
 
 function pushNeighbours({
   out,
-  incoming: inn,
-  verbs: K,
-  outgoing: outg,
-  snapshot: s,
-  type: t,
+  incoming: incoming,
+  verbs: Key,
+  outgoing: outgoing,
+  snapshot: snapshot,
+  type: type,
 }: PushNeighboursInput): void {
   out.push(
-    `## Utilisé par (${inn.length})`,
+    `## Utilisé par (${incoming.length})`,
     '',
-    ...inn.slice(0, MAX_NEIGHBOURS).map((x) => `- \`${x.type.name}\` ${K[x.kind]} — ${loc(x.type)}`),
+    ...incoming
+      .slice(0, MAX_NEIGHBOURS)
+      .map(
+        (neighbour) => `- \`${neighbour.type.name}\` ${Key[neighbour.kind]} — ${location(neighbour.type)}`,
+      ),
     '',
-    `## Dépend de (${outg.length})`,
+    `## Dépend de (${outgoing.length})`,
     '',
-    ...outg.slice(0, MAX_NEIGHBOURS).map((x) => `- ${K[x.kind]} \`${x.type.name}\` — ${loc(x.type)}`),
+    ...outgoing
+      .slice(0, MAX_NEIGHBOURS)
+      .map(
+        (neighbour) => `- ${Key[neighbour.kind]} \`${neighbour.type.name}\` — ${location(neighbour.type)}`,
+      ),
     '',
   );
 
@@ -519,38 +579,49 @@ function pushNeighbours({
     '## Voisinage',
     '',
     ...fence(
-      classDiagram(s, [t, ...new Set([...inn, ...outg].map((x) => x.type))].slice(0, MAX_DIAGRAM_CLASSES), {
-        members: DIAGRAM_MEMBERS,
-      }),
+      classDiagram(
+        snapshot,
+        [type, ...new Set([...incoming, ...outgoing].map((neighbour) => neighbour.type))].slice(
+          0,
+          MAX_DIAGRAM_CLASSES,
+        ),
+        {
+          members: DIAGRAM_MEMBERS,
+        },
+      ),
     ),
   );
 }
 
-function pushRoles(s: Snapshot, id: string, out: string[]): void {
-  const ps = s.patterns.filter((p) => isSure(p) && p.roles.some((r) => r.typeId === id));
+function pushRoles(snapshot: Snapshot, id: string, out: string[]): void {
+  const patterns = snapshot.patterns.filter(
+    (pattern) => isSure(pattern) && pattern.roles.some((role) => role.typeId === id),
+  );
 
-  if (ps.length)
+  if (patterns.length)
     out.push(
       '## Rôle dans les patterns',
       '',
-      ...ps.flatMap((p) => [
-        `Ici : **${[...new Set(p.roles.filter((r) => r.typeId === id).map((r) => r.role))].join(', ')}**.`,
+      ...patterns.flatMap((pattern) => [
+        `Ici : **${[...new Set(pattern.roles.filter((role) => role.typeId === id).map((role) => role.role))].join(', ')}**.`,
         '',
-        ...patternMd(s, p),
+        ...patternMarkdown(snapshot, pattern),
       ]),
     );
 }
 
-function pushInterfacesOf(s: Snapshot, t: TypeDecl, out: string[]): void {
-  const io = s.interfaces.filter((i) => i.handler.split('.')[0] === t.name && i.loc.file === t.file);
+function pushInterfacesOf(snapshot: Snapshot, type: TypeDeclaration, out: string[]): void {
+  const points = snapshot.interfaces.filter(
+    (point) => point.handler.split('.')[0] === type.name && point.loc.file === type.file,
+  );
 
-  if (io.length)
+  if (points.length)
     out.push(
       '## Interfaces',
       '',
-      ...io.map(
-        (i) =>
-          `- ${ROLE[i.role]} ${i.label} (${i.tech})${linked(s, i).length ? `, relié à ${linked(s, i).join(', ')}` : ''}`,
+      ...points.map(
+        (point) =>
+          `- ${ROLE[point.role]} ${point.label} (${point.tech})${linked(snapshot, point).length ? `, relié à ${linked(snapshot, point).join(', ')}` : ''}`,
       ),
       '',
     );

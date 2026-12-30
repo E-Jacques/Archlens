@@ -30,7 +30,7 @@ const DIR = [
 
 const SIDES = DIR.length;
 const [RIGHT, DOWN, LEFT, UP] = [0, 1, 2, 3];
-const opposite = (d: number): number => (d + 2) % SIDES;
+const opposite = (direction: number): number => (direction + 2) % SIDES;
 
 /** Ce que vaut une case : libre, au bord d'un bloc, ou dans un bloc. */
 const BESIDE = 1;
@@ -56,7 +56,7 @@ const EPSILON = 1e-6;
 /** En dessous, un chemin n'a pas de tronçon du milieu : ses deux bouts se touchent. */
 const SHORT_PATH = 3;
 
-const doorKey = (id: string, p: Door): string => `${id}|${p.direction}|${p.x}|${p.y}`;
+const doorKey = (id: string, door: Door): string => `${id}|${door.direction}|${door.x}|${door.y}`;
 
 /** File de priorité : le plus petit coût sort d'abord. */
 class Heap {
@@ -66,16 +66,16 @@ class Heap {
     return this.items.length;
   }
 
-  push(cost: number, k: number): void {
-    this.items.push([cost, k]);
-    let i = this.items.length - 1;
+  push(cost: number, node: number): void {
+    this.items.push([cost, node]);
+    let index = this.items.length - 1;
 
-    while (i) {
-      const parent = (i - 1) >> 1;
+    while (index) {
+      const parent = (index - 1) >> 1;
 
-      if (this.items[parent][0] <= this.items[i][0]) break;
-      this.swap(parent, i);
-      i = parent;
+      if (this.items[parent][0] <= this.items[index][0]) break;
+      this.swap(parent, index);
+      index = parent;
     }
   }
 
@@ -93,21 +93,21 @@ class Heap {
 
   private sink(): void {
     const { items } = this;
-    let i = 0;
+    let index = 0;
 
     for (;;) {
-      let child = 2 * i + 1;
+      let child = 2 * index + 1;
 
       if (child >= items.length) break;
       if (child + 1 < items.length && items[child + 1][0] < items[child][0]) child++;
-      if (items[i][0] <= items[child][0]) break;
-      this.swap(child, i);
-      i = child;
+      if (items[index][0] <= items[child][0]) break;
+      this.swap(child, index);
+      index = child;
     }
   }
 
-  private swap(a: number, b: number): void {
-    [this.items[a], this.items[b]] = [this.items[b], this.items[a]];
+  private swap(first: number, second: number): void {
+    [this.items[first], this.items[second]] = [this.items[second], this.items[first]];
   }
 }
 
@@ -128,25 +128,25 @@ class Steps {
     this.turn++;
   }
 
-  costOf(k: number): number {
-    return this.turnOf[k] === this.turn ? this.cost[k] : Infinity;
+  costOf(node: number): number {
+    return this.turnOf[node] === this.turn ? this.cost[node] : Infinity;
   }
 
-  reach(k: number, cost: number): void {
-    if (this.turnOf[k] !== this.turn) {
-      this.turnOf[k] = this.turn;
-      this.from[k] = -1;
+  reach(node: number, cost: number): void {
+    if (this.turnOf[node] !== this.turn) {
+      this.turnOf[node] = this.turn;
+      this.from[node] = -1;
     }
 
-    this.cost[k] = cost;
+    this.cost[node] = cost;
   }
 
-  comeFrom(k: number, previous: number): void {
-    this.from[k] = previous;
+  comeFrom(node: number, previous: number): void {
+    this.from[node] = previous;
   }
 
-  before(k: number): number | undefined {
-    return this.turnOf[k] === this.turn && this.from[k] >= 0 ? this.from[k] : undefined;
+  before(node: number): number | undefined {
+    return this.turnOf[node] === this.turn && this.from[node] >= 0 ? this.from[node] : undefined;
   }
 }
 
@@ -173,7 +173,7 @@ class Router {
     this.wall = new Uint8Array(this.columns * this.rows);
     this.used = new Float32Array(this.columns * this.rows);
     this.steps = new Steps(this.columns * this.rows * SIDES);
-    for (const r of rects.values()) this.build(r);
+    for (const rectangle of rects.values()) this.build(rectangle);
   }
 
   readonly route = (from: string, to: string): Point[] | undefined => {
@@ -190,13 +190,17 @@ class Router {
     return joined(this.corners(cells), start, goal.end);
   };
 
-  private build(r: Rect): void {
-    const [a, b, c, d] = this.cellsOf(r);
+  private build(rectangle: Rect): void {
+    const [first, second, cost, direction] = this.cellsOf(rectangle);
 
-    for (let j = Math.max(0, b - 1); j <= Math.min(this.rows - 1, d + 1); j++)
-      for (let i = Math.max(0, a - 1); i <= Math.min(this.columns - 1, c + 1); i++) {
-        const inside = i >= a && i <= c && j >= b && j <= d;
-        const at = j * this.columns + i;
+    for (
+      let otherIndex = Math.max(0, second - 1);
+      otherIndex <= Math.min(this.rows - 1, direction + 1);
+      otherIndex++
+    )
+      for (let index = Math.max(0, first - 1); index <= Math.min(this.columns - 1, cost + 1); index++) {
+        const inside = index >= first && index <= cost && otherIndex >= second && otherIndex <= direction;
+        const at = otherIndex * this.columns + index;
 
         this.wall[at] = inside ? INSIDE : Math.max(BESIDE, this.wall[at]);
       }
@@ -206,45 +210,63 @@ class Router {
     return [Math.round((x - this.bounds.x) / this.step), Math.round((y - this.bounds.y) / this.step)];
   }
 
-  private cellsOf(r: Rect): Target {
-    return [...this.cell(r.x, r.y), ...this.cell(r.x + r.width, r.y + r.height)];
+  private cellsOf(rectangle: Rect): Target {
+    return [
+      ...this.cell(rectangle.x, rectangle.y),
+      ...this.cell(rectangle.x + rectangle.width, rectangle.y + rectangle.height),
+    ];
   }
 
   /** Points d'accroche sur les quatre côtés, juste hors du bloc. */
-  private doors(r: Rect): Door[] {
+  private doors(rectangle: Rect): Door[] {
     const out: Door[] = [];
 
-    const side = (d: number, x: number, y: number, off: number) => {
-      const [i, j] = this.cell(x, y);
+    const side = (direction: number, x: number, y: number, off: number) => {
+      const [index, otherIndex] = this.cell(x, y);
 
       out.push({
-        direction: d,
-        column: i + DIR[d][0] * CLEARANCE,
-        row: j + DIR[d][1] * CLEARANCE,
+        direction: direction,
+        column: index + DIR[direction][0] * CLEARANCE,
+        row: otherIndex + DIR[direction][1] * CLEARANCE,
         x,
         y,
         off,
       });
     };
 
-    for (const o of [0, -1, 1]) {
-      const [ox, oy] = [o * r.width * DOOR_SPREAD, o * r.height * DOOR_SPREAD];
+    for (const offset of [0, -1, 1]) {
+      const [offsetX, offsetY] = [
+        offset * rectangle.width * DOOR_SPREAD,
+        offset * rectangle.height * DOOR_SPREAD,
+      ];
 
-      side(RIGHT, r.x + r.width, r.y + r.height / 2 + oy, Math.abs(o));
-      side(LEFT, r.x, r.y + r.height / 2 + oy, Math.abs(o));
-      side(DOWN, r.x + r.width / 2 + ox, r.y + r.height, Math.abs(o));
-      side(UP, r.x + r.width / 2 + ox, r.y, Math.abs(o));
+      side(
+        RIGHT,
+        rectangle.x + rectangle.width,
+        rectangle.y + rectangle.height / 2 + offsetY,
+        Math.abs(offset),
+      );
+      side(LEFT, rectangle.x, rectangle.y + rectangle.height / 2 + offsetY, Math.abs(offset));
+      side(
+        DOWN,
+        rectangle.x + rectangle.width / 2 + offsetX,
+        rectangle.y + rectangle.height,
+        Math.abs(offset),
+      );
+      side(UP, rectangle.x + rectangle.width / 2 + offsetX, rectangle.y, Math.abs(offset));
     }
 
-    return out.filter((p) => p.column >= 0 && p.row >= 0 && p.column < this.columns && p.row < this.rows);
+    return out.filter(
+      (door) => door.column >= 0 && door.row >= 0 && door.column < this.columns && door.row < this.rows,
+    );
   }
 
-  private fee(id: string, p: Door): number {
-    return p.off * OFF_CENTER_COST + (this.busy.get(doorKey(id, p)) ?? 0) * BUSY_DOOR_COST;
+  private fee(id: string, door: Door): number {
+    return door.off * OFF_CENTER_COST + (this.busy.get(doorKey(id, door)) ?? 0) * BUSY_DOOR_COST;
   }
 
-  private occupy(id: string, p: Door): void {
-    const key = doorKey(id, p);
+  private occupy(id: string, door: Door): void {
+    const key = doorKey(id, door);
 
     this.busy.set(key, 1 + (this.busy.get(key) ?? 0));
   }
@@ -257,33 +279,33 @@ class Router {
     this.leave(from, target);
 
     const ends = new Map(
-      this.doors(this.rects.get(to)!).map((p) => [
-        (p.row * this.columns + p.column) * SIDES + opposite(p.direction),
-        p,
+      this.doors(this.rects.get(to)!).map((door) => [
+        (door.row * this.columns + door.column) * SIDES + opposite(door.direction),
+        door,
       ]),
     );
 
     let goal: Goal | undefined;
 
     while (this.heap.length) {
-      const [sum, k] = this.heap.pull();
+      const [sum, node] = this.heap.pull();
 
-      if (k === FOUND) break;
-      const c = this.steps.costOf(k);
+      if (node === FOUND) break;
+      const cost = this.steps.costOf(node);
 
-      if (sum > c + this.left(k, target) + EPSILON) continue;
-      const end = ends.get(k);
+      if (sum > cost + this.left(node, target) + EPSILON) continue;
+      const end = ends.get(node);
 
       if (end) {
-        const t = c + this.fee(to, end);
+        const total = cost + this.fee(to, end);
 
-        if (t < (goal?.cost ?? Infinity)) {
-          goal = { cost: t, cell: k, end };
-          this.heap.push(t, FOUND);
+        if (total < (goal?.cost ?? Infinity)) {
+          goal = { cost: total, cell: node, end };
+          this.heap.push(total, FOUND);
         }
       }
 
-      this.advance(k, c, target);
+      this.advance(node, cost, target);
     }
 
     return goal;
@@ -293,50 +315,56 @@ class Router {
   private leave(from: string, target: Target): void {
     this.starts = new Map();
 
-    for (const p of this.doors(this.rects.get(from)!)) {
-      const k = (p.row * this.columns + p.column) * SIDES + p.direction;
-      const c = this.fee(from, p);
+    for (const door of this.doors(this.rects.get(from)!)) {
+      const node = (door.row * this.columns + door.column) * SIDES + door.direction;
+      const cost = this.fee(from, door);
 
-      if (c < this.steps.costOf(k)) {
-        this.steps.reach(k, c);
-        this.starts.set(k, p);
-        this.heap.push(c + this.left(k, target), k);
+      if (cost < this.steps.costOf(node)) {
+        this.steps.reach(node, cost);
+        this.starts.set(node, door);
+        this.heap.push(cost + this.left(node, target), node);
       }
     }
   }
 
   /** Ce qu'il reste au moins à parcourir : on cherche d'abord du côté de l'arrivée. */
-  private left(k: number, [a, b, c, d]: Target): number {
-    const n = Math.floor(k / SIDES);
-    const i = n % this.columns;
-    const j = (n - i) / this.columns;
+  private left(node: number, [first, second, cost, direction]: Target): number {
+    const count = Math.floor(node / SIDES);
+    const index = count % this.columns;
+    const otherIndex = (count - index) / this.columns;
 
     return (
-      Math.max(0, a - CLEARANCE - i, i - c - CLEARANCE) + Math.max(0, b - CLEARANCE - j, j - d - CLEARANCE)
+      Math.max(0, first - CLEARANCE - index, index - cost - CLEARANCE) +
+      Math.max(0, second - CLEARANCE - otherIndex, otherIndex - direction - CLEARANCE)
     );
   }
 
   /** Un pas dans chaque direction, sauf en arrière. */
-  private advance(k: number, c: number, target: Target): void {
-    const d = k % SIDES;
-    const n = (k - d) / SIDES;
-    const i = n % this.columns;
-    const j = (n - i) / this.columns;
+  private advance(node: number, otherCost: number, target: Target): void {
+    const direction = node % SIDES;
+    const count = (node - direction) / SIDES;
+    const index = count % this.columns;
+    const otherIndex = (count - index) / this.columns;
 
-    for (let e = 0; e < SIDES; e++) {
-      if (opposite(e) === d) continue;
-      const [x, y] = [i + DIR[e][0], j + DIR[e][1]];
+    for (let entered = 0; entered < SIDES; entered++) {
+      if (opposite(entered) === direction) continue;
+      const [x, y] = [index + DIR[entered][0], otherIndex + DIR[entered][1]];
 
       if (x < 0 || y < 0 || x >= this.columns || y >= this.rows) continue;
-      const m = y * this.columns + x;
+      const cell = y * this.columns + x;
 
-      if (this.wall[m] === INSIDE) continue;
-      const cost = c + 1 + (e === d ? 0 : TURN_COST) + (this.wall[m] ? BESIDE_COST : 0) + this.used[m];
-      const next = m * SIDES + e;
+      if (this.wall[cell] === INSIDE) continue;
+      const cost =
+        otherCost +
+        1 +
+        (entered === direction ? 0 : TURN_COST) +
+        (this.wall[cell] ? BESIDE_COST : 0) +
+        this.used[cell];
+      const next = cell * SIDES + entered;
 
       if (cost < this.steps.costOf(next)) {
         this.steps.reach(next, cost);
-        this.steps.comeFrom(next, k);
+        this.steps.comeFrom(next, node);
         this.heap.push(cost + this.left(next, target), next);
       }
     }
@@ -344,73 +372,76 @@ class Router {
 
   private wayTo(goal: number): number[] {
     const cells: number[] = [];
-    let k: number | undefined = goal;
+    let node: number | undefined = goal;
 
-    for (; k !== undefined; k = this.steps.before(k)) {
-      cells.unshift(k);
-      if (this.starts.has(k) && this.steps.before(k) === undefined) break;
+    for (; node !== undefined; node = this.steps.before(node)) {
+      cells.unshift(node);
+      if (this.starts.has(node) && this.steps.before(node) === undefined) break;
     }
 
     return cells;
   }
 
   private wear(cells: number[]): void {
-    for (const c of cells) {
-      const n = Math.floor(c / SIDES);
+    for (const cost of cells) {
+      const count = Math.floor(cost / SIDES);
 
-      this.used[n] += USED_COST;
-      for (const o of [1, -1, this.columns, -this.columns])
-        if (n + o >= 0 && n + o < this.used.length) this.used[n + o] += NEAR_USED_COST;
+      this.used[count] += USED_COST;
+      for (const offset of [1, -1, this.columns, -this.columns])
+        if (count + offset >= 0 && count + offset < this.used.length)
+          this.used[count + offset] += NEAR_USED_COST;
     }
   }
 
   /** Les bouts du chemin et ses tournants, sans les points du milieu d'une ligne droite. */
   private corners(cells: number[]): Point[] {
-    const raw = cells.map((c): Point => {
-      const n = Math.floor(c / SIDES);
+    const raw = cells.map((cost): Point => {
+      const count = Math.floor(cost / SIDES);
 
       return [
-        this.bounds.x + (n % this.columns) * this.step,
-        this.bounds.y + Math.floor(n / this.columns) * this.step,
+        this.bounds.x + (count % this.columns) * this.step,
+        this.bounds.y + Math.floor(count / this.columns) * this.step,
       ];
     });
 
     return raw.filter(
-      (p, i) =>
-        !i ||
-        i === raw.length - 1 ||
-        (raw[i - 1][0] === p[0]) !== (raw[i + 1][0] === p[0]) ||
-        (raw[i - 1][1] === p[1]) !== (raw[i + 1][1] === p[1]),
+      (point, index) =>
+        !index ||
+        index === raw.length - 1 ||
+        (raw[index - 1][0] === point[0]) !== (raw[index + 1][0] === point[0]) ||
+        (raw[index - 1][1] === point[1]) !== (raw[index + 1][1] === point[1]),
     );
   }
 }
 
 /** Aligne le tronçon qui part de `i` sur sa porte, au pixel près. */
-function snap(pts: Point[], i: number, o: number, door: Door): void {
-  const ax = door.direction % 2 ? 0 : 1;
-  const v = ax ? door.y : door.x;
-  const was = pts[i][ax];
+function snapshot(points: Point[], index: number, offset: number, door: Door): void {
+  const axis = door.direction % 2 ? 0 : 1;
+  const along = axis ? door.y : door.x;
+  const was = points[index][axis];
 
-  for (let q = i; pts[q] && pts[q][ax] === was; q += o) pts[q][ax] = v;
+  for (let target = index; points[target] && points[target][axis] === was; target += offset)
+    points[target][axis] = along;
 }
 
 /** Le chemin complet, de porte à porte. */
-function joined(pts: Point[], start: Door, goal: Door): Point[] {
+function joined(points: Point[], start: Door, goal: Door): Point[] {
   let end = goal;
 
-  if (pts.length <= SHORT_PATH && start.direction % 2 === goal.direction % 2) {
-    const ax = start.direction % 2 ? 0 : 1;
-    const v = ax ? start.y : start.x;
+  if (points.length <= SHORT_PATH && start.direction % 2 === goal.direction % 2) {
+    const axis = start.direction % 2 ? 0 : 1;
+    const along = axis ? start.y : start.x;
 
-    pts.forEach((p) => (p[ax] = v));
-    end = { ...goal, [ax ? 'y' : 'x']: v };
+    points.forEach((point) => (point[axis] = along));
+    end = { ...goal, [axis ? 'y' : 'x']: along };
   } else {
-    snap(pts, 0, 1, start);
-    snap(pts, pts.length - 1, -1, goal);
+    snapshot(points, 0, 1, start);
+    snapshot(points, points.length - 1, -1, goal);
   }
 
-  return ([[start.x, start.y], ...pts, [end.x, end.y]] as Point[]).filter(
-    (p, i, a) => !i || p[0] !== a[i - 1][0] || p[1] !== a[i - 1][1],
+  return ([[start.x, start.y], ...points, [end.x, end.y]] as Point[]).filter(
+    (point, index, points) =>
+      !index || point[0] !== points[index - 1][0] || point[1] !== points[index - 1][1],
   );
 }
 

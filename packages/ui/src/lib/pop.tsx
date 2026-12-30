@@ -29,25 +29,25 @@ function popover(anchor: Element, title: string, text: string): void {
     pop,
   );
 
-  const a = anchor.getBoundingClientRect();
+  const rectangle = anchor.getBoundingClientRect();
 
-  pop.style.left = `${Math.max(GAP, Math.min(innerWidth - pop.offsetWidth - GAP, a.left + a.width / 2 - pop.offsetWidth / 2))}px`;
-  pop.style.top = `${a.bottom + pop.offsetHeight + EDGE > innerHeight ? a.top - pop.offsetHeight - GAP : a.bottom + GAP}px`;
+  pop.style.left = `${Math.max(GAP, Math.min(innerWidth - pop.offsetWidth - GAP, rectangle.left + rectangle.width / 2 - pop.offsetWidth / 2))}px`;
+  pop.style.top = `${rectangle.bottom + pop.offsetHeight + EDGE > innerHeight ? rectangle.top - pop.offsetHeight - GAP : rectangle.bottom + GAP}px`;
 }
 
 /** Mot souligné : sa définition apparaît au survol, au focus ou au toucher. */
 export function Term({ of, children = of }: { of: string; children?: string }) {
-  const [title, def] = GLOSSARY[of];
-  const show = (e: { currentTarget: Element }) => popover(e.currentTarget, title, def);
+  const [title, definition] = GLOSSARY[of];
+  const show = (event: { currentTarget: Element }) => popover(event.currentTarget, title, definition);
 
   return (
     <button
       class="term"
       onMouseEnter={show}
       onFocus={show}
-      onClick={(e) => {
-        e.stopPropagation();
-        show(e);
+      onClick={(event) => {
+        event.stopPropagation();
+        show(event);
       }}
       onMouseLeave={closePop}
       onBlur={closePop}

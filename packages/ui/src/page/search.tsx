@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { copy } from '../lib/actions.ts';
-import { Ico } from '../lib/icons.tsx';
+import { Icon } from '../lib/icons.tsx';
 import { capital, plain } from '../lib/text.ts';
 import { KIND } from './classes.ts';
-import { points, R, V } from './data.ts';
+import { points, REVIEW, VIEW } from './data.ts';
 import { exchanges, KINDS } from './exchanges-model.ts';
-import { code, pname, systemOf, systems } from './map.ts';
+import { code, projectName, systemOf, systems } from './map.ts';
 import { Modal } from './parts.tsx';
 import { showProject, showSystem, showType } from './sheets.tsx';
 import { go, openVisit, repaint, reviewComment, toggleTheme, ui } from './state.ts';
@@ -32,7 +32,7 @@ const kinds = KIND;
 
 /** Les vues et les actions. */
 const viewEntries = (): Entry[] => [
-  ...TABS.map((t) => ({ kind: 'Vue', label: t.label, run: () => go(t.id) })),
+  ...TABS.map((tab) => ({ kind: 'Vue', label: tab.label, run: () => go(tab.id) })),
   ...(points.length ? [{ kind: 'Vue', label: 'Revue guidée', run: openVisit }] : []),
   { kind: 'Action', label: 'Changer de thème', run: toggleTheme },
   {
@@ -43,7 +43,7 @@ const viewEntries = (): Entry[] => [
       repaint();
     },
   },
-  ...(R
+  ...(REVIEW
     ? [
         {
           kind: 'Action',
@@ -56,89 +56,93 @@ const viewEntries = (): Entry[] => [
 
 /** Les systèmes, les modules et leurs groupes. */
 const moduleEntries = (): Entry[] => [
-  ...V.systems.map((s) => ({ kind: 'Système', label: s.name, run: () => showSystem(s.id) })),
-  ...code.map((p) => ({
-    kind: 'Module',
-    label: p.name,
-    subtitle: systems.get(systemOf.get(p.id)!)?.name,
-    run: () => showProject(p.id),
+  ...VIEW.systems.map((system) => ({
+    kind: 'Système',
+    label: system.name,
+    run: () => showSystem(system.id),
   })),
-  ...V.projects
-    .filter((p) => !p.files && !systems.has(p.id) && p.id !== '.')
-    .map((p) => ({ kind: 'Groupe', label: p.name, run: () => showSystem(p.id) })),
+  ...code.map((project) => ({
+    kind: 'Module',
+    label: project.name,
+    subtitle: systems.get(systemOf.get(project.id)!)?.name,
+    run: () => showProject(project.id),
+  })),
+  ...VIEW.projects
+    .filter((project) => !project.files && !systems.has(project.id) && project.id !== '.')
+    .map((project) => ({ kind: 'Groupe', label: project.name, run: () => showSystem(project.id) })),
 ];
 
 /** Les points, les patterns et les échanges. */
 const findingEntries = (): Entry[] => [
-  ...points.map(({ f }, i) => ({
+  ...points.map(({ f: finding }, index) => ({
     kind: 'Point à examiner',
-    label: f.title,
-    run: () => go('revue', String(i + 1)),
+    label: finding.title,
+    run: () => go('revue', String(index + 1)),
   })),
-  ...V.patterns.map((p) => ({
+  ...VIEW.patterns.map((pattern) => ({
     kind: 'Pattern',
-    label: p.pattern,
-    subtitle: p.subject,
-    run: () => go('patterns', p.key),
+    label: pattern.pattern,
+    subtitle: pattern.subject,
+    run: () => go('patterns', pattern.key),
   })),
-  ...exchanges().map((x) => ({
-    kind: KINDS[x.kind]?.[1] ?? x.kind,
-    label: x.name,
-    run: () => go('echanges', x.key),
+  ...exchanges().map((exchange) => ({
+    kind: KINDS[exchange.kind]?.[1] ?? exchange.kind,
+    label: exchange.name,
+    run: () => go('echanges', exchange.key),
   })),
 ];
 
 /** Les écrans, leurs actions et les séquences. */
 const caseEntries = (): Entry[] => [
-  ...V.screens.flatMap((s) => [
+  ...VIEW.screens.flatMap((screen) => [
     {
       kind: 'Écran',
-      label: s.title,
-      subtitle: `${s.path}, ${pname(s.app)}`,
-      run: () => go('sequences', `scr:${s.key}`),
+      label: screen.title,
+      subtitle: `${screen.path}, ${projectName(screen.app)}`,
+      run: () => go('sequences', `scr:${screen.key}`),
     },
-    ...s.uses
-      .map((u) => s.nodes.find((n) => n.id === u.node)!)
-      .filter((n) => n.side === 'agit' && n.note !== 'ouverture')
-      .map((n) => ({
+    ...screen.uses
+      .map((use) => screen.nodes.find((node) => node.id === use.node)!)
+      .filter((node) => node.side === 'agit' && node.note !== 'ouverture')
+      .map((node) => ({
         kind: 'Action',
-        label: n.name,
-        subtitle: s.title,
-        run: () => go('sequences', `scr:${s.key}::${n.id}`),
+        label: node.name,
+        subtitle: screen.title,
+        run: () => go('sequences', `scr:${screen.key}::${node.id}`),
       })),
   ]),
-  ...V.sequences.map((q) => ({
+  ...VIEW.sequences.map((sequence) => ({
     kind: 'Séquence',
-    label: q.label,
-    subtitle: pname(q.project),
-    run: () => go('sequences', q.key),
+    label: sequence.label,
+    subtitle: projectName(sequence.project),
+    run: () => go('sequences', sequence.key),
   })),
 ];
 
 /** Les packages et les classes. */
 const classEntries = (): Entry[] => [
-  ...V.packages
-    .filter((m) => m.types)
-    .map((m) => ({
+  ...VIEW.packages
+    .filter((packageView) => packageView.types)
+    .map((packageView) => ({
       kind: 'Package',
-      label: m.name,
-      subtitle: pname(m.project),
-      run: () => go('modules', `p:${m.id}`),
+      label: packageView.name,
+      subtitle: projectName(packageView.project),
+      run: () => go('modules', `p:${packageView.id}`),
     })),
-  ...V.types.map((t) => ({
-    kind: t.role ?? capital(kinds[t.kind] ?? t.kind),
-    label: t.name,
-    subtitle: pname(t.project),
-    run: () => showType(t.id),
+  ...VIEW.types.map((node) => ({
+    kind: node.role ?? capital(kinds[node.kind] ?? node.kind),
+    label: node.name,
+    subtitle: projectName(node.project),
+    run: () => showType(node.id),
   })),
 ];
 
-const toHit = (x: Entry): Hit => ({
-  ...x,
-  right: x.subtitle ? `${x.kind}, ${x.subtitle}` : x.kind,
-  haystack: plain(`${x.label} ${x.subtitle ?? ''} ${x.kind}`),
-  name: plain(x.label),
-  caps: x.label.replace(NON_CAPITALS, '').toLowerCase(),
+const toHit = (entry: Entry): Hit => ({
+  ...entry,
+  right: entry.subtitle ? `${entry.kind}, ${entry.subtitle}` : entry.kind,
+  haystack: plain(`${entry.label} ${entry.subtitle ?? ''} ${entry.kind}`),
+  name: plain(entry.label),
+  caps: entry.label.replace(NON_CAPITALS, '').toLowerCase(),
 });
 
 const index = (): Hit[] =>
@@ -147,28 +151,32 @@ const index = (): Hit[] =>
     .map(toHit));
 
 function find(text: string): Hit[] {
-  const s = plain(text.trim());
+  const needle = plain(text.trim());
 
-  if (!s) return index().slice(0, points.length ? SCREENS_SHOWN.withFindings : SCREENS_SHOWN.plain);
-  const words = s.split(BLANKS);
+  if (!needle) return index().slice(0, points.length ? SCREENS_SHOWN.withFindings : SCREENS_SHOWN.plain);
+  const words = needle.split(BLANKS);
 
-  const rank = (x: Hit) =>
-    x.name === s
+  const rank = (hit: Hit) =>
+    hit.name === needle
       ? 0
-      : x.name.startsWith(s)
+      : hit.name.startsWith(needle)
         ? 1
-        : s.length > 1 && x.caps.startsWith(s)
+        : needle.length > 1 && hit.caps.startsWith(needle)
           ? 2
-          : x.name.includes(s)
+          : hit.name.includes(needle)
             ? RANK.inside
             : RANK.elsewhere;
 
   return index()
-    .filter((x) => words.every((w) => x.haystack.includes(w)) || (s.length > 1 && x.caps.startsWith(s)))
-    .map((x, index) => ({ rank: rank(x), i: index, x }))
-    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .filter(
+      (hit) =>
+        words.every((word) => hit.haystack.includes(word)) ||
+        (needle.length > 1 && hit.caps.startsWith(needle)),
+    )
+    .map((hit, index) => ({ rank: rank(hit), i: index, x: hit }))
+    .sort((first, second) => first.rank - second.rank || first.i - second.i)
     .slice(0, MOST_RESULTS)
-    .map((h) => h.x);
+    .map((hit) => hit.x);
 }
 
 function NoHit({ text }: { text: string }) {
@@ -191,22 +199,22 @@ export function Palette() {
   const list = useRef<HTMLUListElement>(null);
   const hits = find(text);
 
-  const run = (x?: Hit) => {
-    if (!x) return;
+  const run = (hit?: Hit) => {
+    if (!hit) return;
     close();
-    x.run();
+    hit.run();
   };
 
   useLayoutEffect(() => {
     list.current?.children[at]?.scrollIntoView({ block: 'nearest' });
   }, [at]);
 
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      setAt((at + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % (hits.length || 1));
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      setAt((at + (event.key === 'ArrowDown' ? 1 : -1) + hits.length) % (hits.length || 1));
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
       run(hits[at]);
     }
   };
@@ -216,8 +224,8 @@ export function Palette() {
       <SearchField hits={hits} at={at} text={text} setText={setText} setAt={setAt} onKeyDown={onKeyDown} />
       {text.trim() ? null : <p class="soft debut">Aller à une vue</p>}
       <ul role="listbox" id="hits" ref={list}>
-        {hits.map((x, i) => (
-          <HitRow key={i} index={i} at={at} run={run} x={x} setAt={setAt} />
+        {hits.map((hit, index) => (
+          <HitRow key={index} index={index} at={at} run={run} x={hit} setAt={setAt} />
         ))}
       </ul>
       {hits.length ? null : <NoHit text={text} />}
@@ -232,7 +240,7 @@ interface SearchFieldProps {
   text: string;
   setText: (value: string) => void;
   setAt: (value: number) => void;
-  onKeyDown: (e: KeyboardEvent) => void;
+  onKeyDown: (event: KeyboardEvent) => void;
 }
 
 function SearchField({ hits, at, text, setText, setAt, onKeyDown }: SearchFieldProps) {
@@ -248,14 +256,14 @@ function SearchField({ hits, at, text, setText, setAt, onKeyDown }: SearchFieldP
         aria-controls="hits"
         aria-activedescendant={hits.length ? `hit${at}` : ''}
         value={text}
-        onInput={(e) => {
-          setText(e.currentTarget.value);
+        onInput={(event) => {
+          setText(event.currentTarget.value);
           setAt(0);
         }}
         onKeyDown={onKeyDown}
       />
       <button class="fant" aria-label="Fermer" onClick={close}>
-        <Ico name="close" />
+        <Icon name="close" />
       </button>
     </div>
   );
@@ -264,25 +272,25 @@ function SearchField({ hits, at, text, setText, setAt, onKeyDown }: SearchFieldP
 interface HitRowProps {
   index: number;
   at: number;
-  run: (x?: Hit) => void;
+  run: (hit?: Hit) => void;
   x: Hit;
   setAt: (value: number) => void;
 }
 
-function HitRow({ index: i, at, run, x, setAt }: HitRowProps) {
+function HitRow({ index: index, at, run, x: hit, setAt }: HitRowProps) {
   return (
     <li
-      class={`res${i === at ? ' ici' : ''}`}
+      class={`res${index === at ? ' ici' : ''}`}
       role="option"
-      id={`hit${i}`}
-      aria-selected={i === at}
-      onClick={() => run(x)}
+      id={`hit${index}`}
+      aria-selected={index === at}
+      onClick={() => run(hit)}
       onMouseMove={() => {
-        if (at !== i) setAt(i);
+        if (at !== index) setAt(index);
       }}
     >
-      <span class="grow">{x.label}</span>
-      <span class="soft">{x.right}</span>
+      <span class="grow">{hit.label}</span>
+      <span class="soft">{hit.right}</span>
     </li>
   );
 }

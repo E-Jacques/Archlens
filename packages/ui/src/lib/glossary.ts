@@ -81,9 +81,9 @@ export const AUTO: Record<string, string> = {
   frontière: 'frontière',
   frontières: 'frontière',
 };
-export const AUTO_RE = new RegExp(
+export const AUTO_PATTERN = new RegExp(
   `(?<![\\p{L}-])(${Object.keys(AUTO)
-    .sort((a, b) => b.length - a.length)
+    .sort((first, second) => second.length - first.length)
     .join('|')})(?![\\p{L}-])`,
   'iu',
 );

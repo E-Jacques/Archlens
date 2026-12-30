@@ -12,20 +12,20 @@ const relay = gitHub(
   () => native.hasToken(),
 );
 
-const keyOf = (q: Request) => {
-  if (q.kind !== 'distant') throw new Trouble('Ce téléphone ne lit que GitHub.');
+const keyOf = (request: Request) => {
+  if (request.kind !== 'distant') throw new Trouble('Ce téléphone ne lit que GitHub.');
 
-  return q.number ? `${q.repo}#${q.number}` : q.repo;
+  return request.number ? `${request.repo}#${request.number}` : request.repo;
 };
 
 const pageOf = (key: string) => `revue.html?${encodeURIComponent(key)}`;
 
 const compute = (job: Loaded, signal: AbortSignal, on: (detail: string) => void) =>
   new Promise<string>((ok, no) => {
-    const w = new Worker('engine.js');
+    const worker = new Worker('engine.js');
 
     const stop = () => {
-      w.terminate();
+      worker.terminate();
       no(new Error('annulé'));
     };
 
@@ -33,15 +33,15 @@ const compute = (job: Loaded, signal: AbortSignal, on: (detail: string) => void)
 
     const end = () => {
       signal.removeEventListener('abort', stop);
-      w.terminate();
+      worker.terminate();
     };
 
-    w.onerror = (e) => {
+    worker.onerror = (error) => {
       end();
-      no(new Trouble(`L’analyse a échoué : ${e.message || 'moteur introuvable'}`));
+      no(new Trouble(`L’analyse a échoué : ${error.message || 'moteur introuvable'}`));
     };
 
-    w.onmessage = ({ data }: MessageEvent<{ view?: string; error?: string; step?: string }>) => {
+    worker.onmessage = ({ data }: MessageEvent<{ view?: string; error?: string; step?: string }>) => {
       if (data.view) {
         end();
         ok(data.view);
@@ -51,7 +51,7 @@ const compute = (job: Loaded, signal: AbortSignal, on: (detail: string) => void)
       } else on(data.step!);
     };
 
-    w.postMessage(job);
+    worker.postMessage(job);
   });
 
 syncTheme();
@@ -62,7 +62,7 @@ startHome({
   here: 'ce téléphone',
   connected: () => native.hasToken(),
   canDisconnect: () => native.hasToken(),
-  connect: async (t) => native.setToken(t),
+  connect: async (text) => native.setToken(text),
   disconnect: async () => {
     native.clearToken();
     localStorage.removeItem('archlens:seen');
@@ -70,27 +70,27 @@ startHome({
   },
   tokenNote: 'Le jeton est chiffré sur ce téléphone et n’est envoyé qu’à GitHub.',
   recents: () => shelf.list(),
-  kept: async (q) => {
-    const key = keyOf(q);
-    const m = await shelf.meta(key);
+  kept: async (request) => {
+    const key = keyOf(request);
+    const meta = await shelf.meta(key);
 
-    return m && { at: m.at, url: pageOf(key) };
+    return meta && { at: meta.at, url: pageOf(key) };
   },
   onTheme: syncTheme,
-  async open(q, on, signal) {
-    const key = keyOf(q);
-    const { repo, number } = q as Extract<Request, { kind: 'distant' }>;
+  async open(request, on, signal) {
+    const key = keyOf(request);
+    const { repo, number } = request as Extract<Request, { kind: 'distant' }>;
 
     native.busy(true);
 
     try {
       on({ step: 0 });
-      const t = await relay.target(repo, number, native.version(), signal);
+      const target = await relay.target(repo, number, native.version(), signal);
 
-      if ((await shelf.meta(key).catch(() => undefined))?.id === t.id) return pageOf(key);
-      on({ step: 1, title: t.title });
+      if ((await shelf.meta(key).catch(() => undefined))?.id === target.id) return pageOf(key);
+      on({ step: 1, title: target.title });
 
-      const job = await relay.load(t, {
+      const job = await relay.load(target, {
         signal,
         max: MAX_ARCHIVE,
         onBytes: (bytes) => on({ step: 1, bytes }),
@@ -99,7 +99,7 @@ startHome({
       on({ step: 2 });
       const view = await compute(job, signal, (detail) => on({ step: 2, detail }));
 
-      await shelf.put({ key, repo, number, id: t.id, title: t.title, at: Date.now() }, view);
+      await shelf.put({ key, repo, number, id: target.id, title: target.title, at: Date.now() }, view);
 
       return pageOf(key);
     } finally {

@@ -4,8 +4,8 @@ import type { View } from '@archlens/core/report/view.ts';
 const DECISIVE_SEVERITIES = 3;
 
 /** L'analyse, posée dans la page par l'hôte. Une page montre une seule analyse, du début à la fin. */
-export const V = JSON.parse(document.getElementById('data')!.textContent!) as View;
-export const R = V.review;
+export const VIEW = JSON.parse(document.getElementById('data')!.textContent!) as View;
+export const REVIEW = VIEW.review;
 export type Project = View['projects'][number];
 export type TypeRow = View['types'][number];
 export type FindingRow = View['findings'][number];
@@ -22,25 +22,25 @@ export type Status = Touch['status'];
 export type TypeEdge = View['typeEdges'][number];
 export type SequenceRow = View['sequences'][number];
 export type ScreenRow = View['screens'][number];
-export type Loc = { file: string; line: number };
+export type SourceLocation = { file: string; line: number };
 
-export const SEV = ['critique', 'haute', 'moyenne', 'faible', 'info'];
+export const SEVERITIES = ['critique', 'haute', 'moyenne', 'faible', 'info'];
 /** Constats assez graves pour demander un avis, avec leur rang dans `V.findings`. */
-export const points = V.findings
+export const points = VIEW.findings
   .map((finding, index) => ({ f: finding, i: index }))
-  .filter(({ f }) => SEV.indexOf(f.severity) < DECISIVE_SEVERITIES);
+  .filter(({ f: finding }) => SEVERITIES.indexOf(finding.severity) < DECISIVE_SEVERITIES);
 export const ROLE: Record<string, string> = {
   server: 'expose',
   client: 'appelle',
   publish: 'émet',
   subscribe: 'écoute',
 };
-export const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-export const byId = <T extends { id: string }>(xs: readonly T[]): Map<string, T> =>
-  new Map(xs.map((x) => [x.id, x]));
-export const projects = byId(V.projects);
-export const packages = byId(V.packages);
-export const types = byId(V.types);
+export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+export const byId = <T extends { id: string }>(items: readonly T[]): Map<string, T> =>
+  new Map(items.map((item) => [item.id, item]));
+export const projects = byId(VIEW.projects);
+export const packages = byId(VIEW.packages);
+export const types = byId(VIEW.types);
 
 const LANG: Record<string, string> = {
   typescript: 'TypeScript',
@@ -52,6 +52,6 @@ const LANG: Record<string, string> = {
   nx: 'Nx',
 };
 
-export const nice = (s: string): string => LANG[s] ?? s;
+export const nice = (text: string): string => LANG[text] ?? text;
 /** Ce que la branche change, élément par élément. */
-export const D = R?.delta;
+export const DELTA = REVIEW?.delta;

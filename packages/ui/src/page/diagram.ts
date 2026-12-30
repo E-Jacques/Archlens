@@ -1,7 +1,7 @@
 // Diagrammes Mermaid explorables.
 import type { Mermaid } from 'mermaid';
 import { copy, isDark, save } from '../lib/actions.ts';
-import { h } from '../lib/dom.ts';
+import { html } from '../lib/dom.ts';
 import { camera, type Camera } from '../lib/nav.ts';
 
 const HEIGHT = { least: 170, most: 560, margins: 32 };
@@ -25,9 +25,14 @@ export const css = (name: string): string =>
 
 /** Les couleurs de la page, sous les noms que Mermaid attend. */
 function themeVariables() {
-  const [ink, soft, slab, panel, bg, box] = ['--ink', '--soft', '--slab', '--panel', '--bg', '--box'].map(
-    css,
-  );
+  const [ink, soft, slab, panel, background, box] = [
+    '--ink',
+    '--soft',
+    '--slab',
+    '--panel',
+    '--bg',
+    '--box',
+  ].map(css);
 
   return {
     darkMode: isDark(),
@@ -56,12 +61,12 @@ function themeVariables() {
     signalTextColor: ink,
     noteBkgColor: slab,
     noteTextColor: ink,
-    noteBorderColor: bg,
+    noteBorderColor: background,
     strokeWidth: '1.6px',
   };
 }
 
-export function initMermaid(): void {
+export function startMermaid(): void {
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'strict',
@@ -76,24 +81,25 @@ export function initMermaid(): void {
 }
 
 /** Les couleurs écrites dans l'export Mermaid visent un fond clair : on les adapte à l'écran seulement. */
-export function skin(src: string): string {
-  const pal: Record<string, [string, string]> = {
+export function skin(source: string): string {
+  const palette: Record<string, [string, string]> = {
     ajoute: ['--slab', '--ink'],
     retire: ['--box', '--mal'],
     canal: ['--box', '--msg'],
     externe: ['--slab', '--soft'],
   };
 
-  return src
+  return source
     .replace(
       STATUS_CLASS,
-      (_, k: string) => `classDef ${k} fill:${css(pal[k][0])},stroke:${css(pal[k][1])},color:${css('--ink')}`,
+      (_, key: string) =>
+        `classDef ${key} fill:${css(palette[key][0])},stroke:${css(palette[key][1])},color:${css('--ink')}`,
     )
     .replace(ADDED_STROKE, `stroke:${css('--ink')}`)
     .replace(REMOVED_STROKE, `stroke:${css('--mal')}`);
 }
 
-let seq = 0;
+let sequence = 0;
 let queue: Promise<void> = Promise.resolve();
 
 export interface DiagramResult {
@@ -111,8 +117,8 @@ export interface DiagramOptions {
   zoomLit?: boolean;
   max?: number;
   legend?: Node;
-  decorate?: (el: Element, a: string, b?: string) => void;
-  onresult?: (r: DiagramResult) => void;
+  decorate?: (element: Element, first: string, second?: string) => void;
+  onresult?: (result: DiagramResult) => void;
 }
 /** Un lien dessiné : ses deux bouts et les éléments SVG qui le montrent. */
 interface DrawnEdge {
@@ -130,8 +136,8 @@ export type DiagramBox = HTMLDivElement & {
  * Diagramme explorable. `targets` : identifiant Mermaid → module, package ou type ; ces nœuds deviennent cliquables.
  * `lit` : clés à mettre en avant (le reste s'estompe) ; avec `around`, leurs voisines aussi. `decorate` : reçoit chaque nœud et chaque lien dessiné.
  */
-export function diagram(src: string, o: DiagramOptions = {}): DiagramBox {
-  return new DiagramView(src, o).run();
+export function diagram(source: string, options: DiagramOptions = {}): DiagramBox {
+  return new DiagramView(source, options).run();
 }
 
 class DiagramView {
@@ -144,24 +150,24 @@ class DiagramView {
   private readonly max: number;
   private readonly legend: Node | undefined;
   private readonly zoomLit: boolean | undefined;
-  private readonly decorate: ((el: Element, a: string, b?: string) => void) | undefined;
-  private readonly onresult: ((r: DiagramResult) => void) | undefined;
-  private readonly box = h('div.diagram') as DiagramBox;
-  private readonly view = h('div.view', { tabindex: '0' }, h('div.skeleton', 'Dessin du diagramme…'));
+  private readonly decorate: ((element: Element, first: string, second?: string) => void) | undefined;
+  private readonly onresult: ((result: DiagramResult) => void) | undefined;
+  private readonly box = html('div.diagram') as DiagramBox;
+  private readonly view = html('div.view', { tabindex: '0' }, html('div.skeleton', 'Dessin du diagramme…'));
   private svg: SVGSVGElement | undefined;
   private held!: string[] | undefined;
   private nodes: { element: SVGElement; id: string }[] = [];
   private edges: DrawnEdge[] = [];
   // Un clic dans le dessin lui donne la molette, jusqu'à ce que la souris en sorte.
   private held2 = false;
-  private readonly hint = h('span.consigne', 'Cliquez dans le schéma pour zoomer à la molette');
+  private readonly hint = html('span.consigne', 'Cliquez dans le schéma pour zoomer à la molette');
   private camera!: Camera;
   private full!: HTMLButtonElement;
   private more!: HTMLDetailsElement;
 
-  constructor(src: string, o: DiagramOptions = {}) {
-    this.source = src;
-    this.options = o;
+  constructor(source: string, options: DiagramOptions = {}) {
+    this.source = source;
+    this.options = options;
     this.name = this.options.name ?? 'diagramme';
     this.targets = this.options.targets;
     this.onpick = this.options.onpick;
@@ -181,32 +187,34 @@ class DiagramView {
     this.catchWheel();
 
     this.camera = camera(this.view, {
-      draw: ({ x, y, scale: k }) => {
-        if (this.svg) this.svg.style.transform = `translate(${x}px,${y}px) scale(${k})`;
+      draw: ({ x, y, scale: scale }) => {
+        if (this.svg) this.svg.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
       },
       world: () => {
-        const b = this.svg?.viewBox.baseVal;
+        const rectangle = this.svg?.viewBox.baseVal;
 
-        return b && [0, 0, b.width, b.height];
+        return rectangle && [0, 0, rectangle.width, rectangle.height];
       },
       min: 0.05,
       max: 6,
       free: () => this.whole() || this.held2,
-      onempty: (p) => {
-        const r = this.view.getBoundingClientRect();
+      onempty: (point) => {
+        const rectangle = this.view.getBoundingClientRect();
 
-        return !document.elementFromPoint(p[0] + r.left, p[1] + r.top)?.closest('.pick');
+        return !document
+          .elementFromPoint(point[0] + rectangle.left, point[1] + rectangle.top)
+          ?.closest('.pick');
       },
     });
 
-    this.full = h('button.btn', { onclick: () => this.spread(!this.whole()) }, 'Plein écran');
+    this.full = html('button.btn', { onclick: () => this.spread(!this.whole()) }, 'Plein écran');
 
     this.box.shrink = () => this.spread(false);
 
-    this.more = h(
+    this.more = html(
       'details.menu',
-      h('summary.btn', 'Exporter'),
-      h(
+      html('summary.btn', 'Exporter'),
+      html(
         'div.menu-list',
         this.item('Copier la source Mermaid', () => copy(this.source, 'Source Mermaid copiée')),
         this.item('Télécharger en .mmd', () => save(`${this.name}.mmd`, this.source)),
@@ -233,37 +241,49 @@ class DiagramView {
 
     if (!ids || ids.size === this.nodes.length) return this.begin();
     this.fit();
-    const o = this.svg!.getBoundingClientRect();
+    const rectangle = this.svg!.getBoundingClientRect();
 
-    const rs = this.nodes
-      .filter((m) => (this.around ? m.element.classList.contains('lit') : ids.has(m.id)))
-      .map((m) => m.element.getBoundingClientRect());
+    const rectangles = this.nodes
+      .filter((node) => (this.around ? node.element.classList.contains('lit') : ids.has(node.id)))
+      .map((node) => node.element.getBoundingClientRect());
 
-    const [l, t] = [Math.min(...rs.map((r) => r.left)), Math.min(...rs.map((r) => r.top))];
-    const [w, q] = [Math.max(...rs.map((r) => r.right)) - l, Math.max(...rs.map((r) => r.bottom)) - t];
-    const f = this.camera.eye.scale;
-    const m = 70;
+    const [left, top] = [
+      Math.min(...rectangles.map((rectangle) => rectangle.left)),
+      Math.min(...rectangles.map((rectangle) => rectangle.top)),
+    ];
+    const [width, bottom] = [
+      Math.max(...rectangles.map((rectangle) => rectangle.right)) - left,
+      Math.max(...rectangles.map((rectangle) => rectangle.bottom)) - top,
+    ];
+    const factor = this.camera.eye.scale;
+    const node = 70;
 
-    this.place((l - o.left) / f - m, (t - o.top) / f - m, w / f + 2 * m, q / f + 2 * m, ZOOM.most);
+    this.place(
+      (left - rectangle.left) / factor - node,
+      (top - rectangle.top) / factor - node,
+      width / factor + 2 * node,
+      bottom / factor + 2 * node,
+      ZOOM.most,
+    );
   };
 
   private readonly fit = (): void => {
     if (!this.svg) return;
-    const b = this.svg.viewBox.baseVal;
+    const rectangle = this.svg.viewBox.baseVal;
 
-    this.place(0, 0, b.width, b.height, ZOOM.most);
+    this.place(0, 0, rectangle.width, rectangle.height, ZOOM.most);
   };
 
   private catchWheel(): void {
-    this.view.addEventListener('pointerdown', (e) => {
-      if (e.pointerType === 'mouse') this.hold(true);
+    this.view.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'mouse') this.hold(true);
     });
 
     this.view.addEventListener('pointerleave', () => this.hold(false));
 
-    this.view.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.held2) {
-        e.stopPropagation();
+    this.view.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && this.held2) {
+        event.stopPropagation();
         this.hold(false);
       }
     });
@@ -272,14 +292,14 @@ class DiagramView {
   private addBar(): void {
     this.box.append(
       this.view,
-      h(
+      html(
         'div.bar',
         this.legend,
         this.hint,
-        h('span.grow'),
-        h('button.btn', { onclick: () => this.camera.zoom(1 / ZOOM.step), ariaLabel: 'Réduire' }, '−'),
-        h('button.btn', { onclick: () => this.camera.zoom(ZOOM.step), ariaLabel: 'Agrandir' }, '+'),
-        h('button.btn', { onclick: () => this.fit() }, 'Ajuster'),
+        html('span.grow'),
+        html('button.btn', { onclick: () => this.camera.zoom(1 / ZOOM.step), ariaLabel: 'Réduire' }, '−'),
+        html('button.btn', { onclick: () => this.camera.zoom(ZOOM.step), ariaLabel: 'Agrandir' }, '+'),
+        html('button.btn', { onclick: () => this.fit() }, 'Ajuster'),
         this.full,
         this.more,
       ),
@@ -287,9 +307,9 @@ class DiagramView {
   }
 
   private observe(): void {
-    new IntersectionObserver((es, o) => {
-      if (es.some((e) => e.isIntersecting)) {
-        o.disconnect();
+    new IntersectionObserver((observers, observer) => {
+      if (observers.some((observer) => observer.isIntersecting)) {
+        observer.disconnect();
         this.draw();
       }
     }).observe(this.box);
@@ -315,8 +335,8 @@ class DiagramView {
       : 'Cliquez dans le schéma pour zoomer à la molette';
   }
 
-  private place(bx: number, by: number, bw: number, bh: number, top: number): void {
-    this.camera.set(this.camera.view([bx, by, bw, bh], top));
+  private place(x: number, by: number, width: number, height: number, top: number): void {
+    this.camera.set(this.camera.view([x, by, width, height], top));
   }
 
   /** Sur un petit écran, tout montrer rendrait le texte illisible : on ouvre à une taille lisible, à parcourir du doigt. */
@@ -328,12 +348,12 @@ class DiagramView {
     this.fit();
 
     if (this.svg && this.camera.eye.scale < this.small()) {
-      const k = this.small();
+      const scale = this.small();
 
       this.camera.set({
-        scale: k,
+        scale: scale,
         x: 8,
-        y: Math.max(LEAST_TOP, (this.view.clientHeight - this.svg.viewBox.baseVal.height * k) / 2),
+        y: Math.max(LEAST_TOP, (this.view.clientHeight - this.svg.viewBox.baseVal.height * scale) / 2),
       });
     }
   }
@@ -344,34 +364,37 @@ class DiagramView {
     this.svg.classList.toggle('focus', !!ids);
 
     if (!ids) {
-      this.svg.querySelectorAll('.lit').forEach((e) => e.classList.remove('lit'));
+      this.svg.querySelectorAll('.lit').forEach((element) => element.classList.remove('lit'));
 
       return;
     }
 
     const near = new Set(ids);
 
-    for (const e of this.edges) {
-      const on = only && ids.size > 1 ? ids.has(e.from) && ids.has(e.to) : ids.has(e.from) || ids.has(e.to);
+    for (const edge of this.edges) {
+      const on =
+        only && ids.size > 1
+          ? ids.has(edge.from) && ids.has(edge.to)
+          : ids.has(edge.from) || ids.has(edge.to);
 
-      e.elements.forEach((x) => x.classList.toggle('lit', on));
-      if (on && !only) near.add(e.from).add(e.to);
+      edge.elements.forEach((element) => element.classList.toggle('lit', on));
+      if (on && !only) near.add(edge.from).add(edge.to);
     }
 
-    for (const m of this.nodes) {
-      m.element.classList.toggle('lit', near.has(m.id));
-      m.element.classList.toggle('main', ids.has(m.id));
+    for (const node of this.nodes) {
+      node.element.classList.toggle('lit', near.has(node.id));
+      node.element.classList.toggle('main', ids.has(node.id));
     }
   }
 
   private idsOf(keys: string[]): Set<string> | undefined {
-    const s = new Set(
+    const nodes = new Set(
       this.nodes
-        .filter((m) => keys.includes(this.targets?.[m.id]?.replace(PROJECT_PREFIX, '')!))
-        .map((m) => m.id),
+        .filter((node) => keys.includes(this.targets?.[node.id]?.replace(PROJECT_PREFIX, '')!))
+        .map((node) => node.id),
     );
 
-    return s.size ? s : undefined;
+    return nodes.size ? nodes : undefined;
   }
 
   private real(id: string): string | undefined {
@@ -384,61 +407,65 @@ class DiagramView {
       id: element.dataset.id ?? '',
     }));
 
-    const known = new Set(this.nodes.map((m) => m.id));
+    const known = new Set(this.nodes.map((node) => node.id));
     const at = new Map<string, SVGElement[]>();
 
-    this.svg!.querySelectorAll<SVGElement>('.edge[data-id], .edgeLabel[data-id]').forEach((el) => {
-      const id = el.dataset.id!;
+    this.svg!.querySelectorAll<SVGElement>('.edge[data-id], .edgeLabel[data-id]').forEach((element) => {
+      const id = element.dataset.id!;
 
-      (at.get(id) ?? at.set(id, []).get(id)!).push(el);
+      (at.get(id) ?? at.set(id, []).get(id)!).push(element);
     });
 
     this.edges = [...at]
       .map(([id, elements]) => {
-        const mid = id.replace(EDGE_ID_PREFIX, '').replace(EDGE_ID_SUFFIX, '');
-        const from = [...known].find((c) => mid.startsWith(c + '_') && known.has(mid.slice(c.length + 1)));
+        const middle = id.replace(EDGE_ID_PREFIX, '').replace(EDGE_ID_SUFFIX, '');
+        const from = [...known].find(
+          (character) => middle.startsWith(character + '_') && known.has(middle.slice(character.length + 1)),
+        );
 
-        return from && { from, to: mid.slice(from.length + 1), elements };
+        return from && { from, to: middle.slice(from.length + 1), elements };
       })
       .filter(Boolean) as DrawnEdge[];
 
     if (this.decorate) {
-      this.nodes.forEach((m) => this.real(m.id) && this.decorate!(m.element, this.real(m.id)!));
+      this.nodes.forEach((node) => this.real(node.id) && this.decorate!(node.element, this.real(node.id)!));
 
-      this.edges.forEach((e) =>
-        e.elements.forEach((el) => this.decorate!(el, this.real(e.from)!, this.real(e.to))),
+      this.edges.forEach((edge) =>
+        edge.elements.forEach((element) =>
+          this.decorate!(element, this.real(edge.from)!, this.real(edge.to)),
+        ),
       );
     }
 
-    for (const m of this.nodes) {
-      this.wireNode(m);
+    for (const node of this.nodes) {
+      this.wireNode(node);
     }
   }
 
-  private wireNode(m: { element: SVGElement; id: string }): void {
-    const key = this.targets?.[m.id];
+  private wireNode(node: { element: SVGElement; id: string }): void {
+    const key = this.targets?.[node.id];
 
-    m.element.addEventListener('mouseenter', () => this.focus(new Set([m.id])));
-    m.element.addEventListener('mouseleave', this.rest);
+    node.element.addEventListener('mouseenter', () => this.focus(new Set([node.id])));
+    node.element.addEventListener('mouseleave', this.rest);
     if (!key || !this.onpick || key.startsWith('c:') || key.startsWith('x:')) return;
-    m.element.classList.add('pick');
-    m.element.dataset.cible = key.startsWith('p:') ? key : `t:${key}`;
-    m.element.setAttribute('tabindex', '0');
-    m.element.setAttribute('role', 'button');
+    node.element.classList.add('pick');
+    node.element.dataset.cible = key.startsWith('p:') ? key : `t:${key}`;
+    node.element.setAttribute('tabindex', '0');
+    node.element.setAttribute('role', 'button');
 
-    m.element.addEventListener('click', () => {
+    node.element.addEventListener('click', () => {
       this.onpick!(key.replace(PROJECT_PREFIX, ''));
     });
 
-    m.element.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
+    node.element.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
         this.onpick!(key.replace(PROJECT_PREFIX, ''));
       }
     });
 
-    m.element.addEventListener('focus', () => this.focus(new Set([m.id])));
-    m.element.addEventListener('blur', this.rest);
+    node.element.addEventListener('focus', () => this.focus(new Set([node.id])));
+    node.element.addEventListener('blur', this.rest);
   }
 
   private spread(on: boolean): void {
@@ -450,19 +477,19 @@ class DiagramView {
 
   private saveSvg(): void {
     if (!this.svg) return;
-    const c = this.svg.cloneNode(true) as SVGSVGElement;
+    const element = this.svg.cloneNode(true) as SVGSVGElement;
 
-    c.style.transform = '';
-    save(`${this.name}.svg`, new XMLSerializer().serializeToString(c), 'image/svg+xml');
+    element.style.transform = '';
+    save(`${this.name}.svg`, new XMLSerializer().serializeToString(element), 'image/svg+xml');
   }
 
-  private item(label: string, act: () => void): HTMLButtonElement {
-    return h(
+  private item(label: string, action: () => void): HTMLButtonElement {
+    return html(
       'button',
       {
         onclick: () => {
           this.more.open = false;
-          act();
+          action();
         },
       },
       label,
@@ -470,24 +497,26 @@ class DiagramView {
   }
 
   /** Sans personne pour recevoir l'erreur, elle s'affiche à la place du dessin. */
-  private showError(e: Error): void {
+  private showError(error: Error): void {
     if (this.onresult) return this.view.replaceChildren();
     this.view.style.height = 'auto';
-    this.view.replaceChildren(h('div.err', h('strong', 'Ce diagramme ne se lit pas.'), h('pre', e.message)));
+    this.view.replaceChildren(
+      html('div.err', html('strong', 'Ce diagramme ne se lit pas.'), html('pre', error.message)),
+    );
   }
 
   // Mermaid ne supporte pas les rendus concurrents : on les met en file, et seulement une fois visibles.
   private draw(): void {
     queue = queue.then(async () => {
       if (!this.box.isConnected) return;
-      const id = `m${++seq}`;
+      const id = `m${++sequence}`;
 
       try {
         await this.render(id);
-      } catch (e) {
-        this.onresult?.({ error: e as Error });
+      } catch (error) {
+        this.onresult?.({ error: error as Error });
         document.getElementById('d' + id)?.remove();
-        this.showError(e as Error);
+        this.showError(error as Error);
       }
     });
   }
@@ -497,12 +526,12 @@ class DiagramView {
 
     this.view.innerHTML = out.svg;
     this.svg = this.view.querySelector('svg')!;
-    const b = this.svg.viewBox.baseVal;
+    const rectangle = this.svg.viewBox.baseVal;
 
     // Certains diagrammes ont une origine négative : on ramène le cadre à (0,0) côté affichage.
-    this.svg.setAttribute('width', String(b.width));
-    this.svg.setAttribute('height', String(b.height));
-    this.view.style.height = `${Math.min(this.max, Math.max(HEIGHT.least, b.height * Math.max(this.small(), Math.min(ZOOM.most, this.view.clientWidth / b.width)) + HEIGHT.margins))}px`;
+    this.svg.setAttribute('width', String(rectangle.width));
+    this.svg.setAttribute('height', String(rectangle.height));
+    this.view.style.height = `${Math.min(this.max, Math.max(HEIGHT.least, rectangle.height * Math.max(this.small(), Math.min(ZOOM.most, this.view.clientWidth / rectangle.width)) + HEIGHT.margins))}px`;
     this.wire();
     this.rest();
     this.fitLit();

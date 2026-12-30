@@ -8,37 +8,39 @@ const SPACE_AFTER_QUOTE = /« /g;
 const DIACRITICS = /[\u0300-\u036f]/g;
 
 /** Espaces insécables du français : jamais de « ? » ou de « » » seul en début de ligne. */
-export const typo = (s: string): string =>
-  s.replace(SPACE_BEFORE_PUNCTUATION, '\u00a0').replace(SPACE_AFTER_QUOTE, '«\u00a0');
+export const typo = (text: string): string =>
+  text.replace(SPACE_BEFORE_PUNCTUATION, '\u00a0').replace(SPACE_AFTER_QUOTE, '«\u00a0');
 export const VERBATIM = /^(code|pre|textarea|option)$/;
-export const n = (c: number, s: string, p = s + 's'): string => `${c} ${c > 1 ? p : s}`;
-export const uniq = <T>(xs: Iterable<T>): T[] => [...new Set(xs)];
-export const plain = (s: string): string => s.normalize('NFD').replace(DIACRITICS, '').toLowerCase();
-export const capital = (s: string): string => s[0].toUpperCase() + s.slice(1);
-export const lastOf = (p: string): string => p.slice(p.lastIndexOf('/') + 1);
+export const counted = (count: number, text: string, path = text + 's'): string =>
+  `${count} ${count > 1 ? path : text}`;
+export const unique = <T>(items: Iterable<T>): T[] => [...new Set(items)];
+export const plain = (text: string): string => text.normalize('NFD').replace(DIACRITICS, '').toLowerCase();
+export const capital = (text: string): string => text[0].toUpperCase() + text.slice(1);
+export const lastOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
-export function ago(d: string | number): string {
-  const m = Math.max(1, (Date.now() - new Date(d).getTime()) / MS_PER_MINUTE);
+export function ago(date: string | number): string {
+  const minutes = Math.max(1, (Date.now() - new Date(date).getTime()) / MS_PER_MINUTE);
 
-  return m < MINUTES.hour
-    ? `il y a ${Math.floor(m)} min`
-    : m < MINUTES.day
-      ? `il y a ${Math.floor(m / MINUTES.hour)} h`
-      : m < MINUTES.month
-        ? `il y a ${Math.floor(m / MINUTES.day)} j`
-        : new Date(d).toLocaleDateString('fr', { day: 'numeric', month: 'short', year: 'numeric' });
+  return minutes < MINUTES.hour
+    ? `il y a ${Math.floor(minutes)} min`
+    : minutes < MINUTES.day
+      ? `il y a ${Math.floor(minutes / MINUTES.hour)} h`
+      : minutes < MINUTES.month
+        ? `il y a ${Math.floor(minutes / MINUTES.day)} j`
+        : new Date(date).toLocaleDateString('fr', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 /** Applique la typographie à tous les textes rendus par Preact, sauf au code. */
 export function installTypo(): void {
   const before = options.vnode;
-  const fix = (x: unknown): unknown => (typeof x === 'string' ? typo(x) : Array.isArray(x) ? x.map(fix) : x);
+  const fix = (error: unknown): unknown =>
+    typeof error === 'string' ? typo(error) : Array.isArray(error) ? error.map(fix) : error;
 
-  options.vnode = (v: VNode) => {
-    const props = v.props as { children?: unknown } | null;
+  options.vnode = (node: VNode) => {
+    const props = node.props as { children?: unknown } | null;
 
-    if (typeof v.type === 'string' && !VERBATIM.test(v.type) && props && props.children !== undefined)
+    if (typeof node.type === 'string' && !VERBATIM.test(node.type) && props && props.children !== undefined)
       props.children = fix(props.children);
-    before?.(v);
+    before?.(node);
   };
 }

@@ -2,36 +2,39 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULTS } from '@archlens/core/config.ts';
 import { audit } from '@archlens/core/review/audit.ts';
-import { snap, type Files } from './helpers.ts';
+import { snapshot, type Files } from './helpers.ts';
 
 const style = async (files: Files, name: string) => {
-  const snapshot = await snap({ 'package.json': '{"name":"app"}', ...files });
-  const pattern = snapshot.patterns.find((x) => x.pattern === name);
+  const analysis = await snapshot({ 'package.json': '{"name":"app"}', ...files });
+  const pattern = analysis.patterns.find((pattern) => pattern.pattern === name);
 
-  assert.ok(pattern, `trouvé : ${snapshot.patterns.map((x) => x.pattern).join(', ') || 'rien'}`);
+  assert.ok(pattern, `trouvé : ${analysis.patterns.map((pattern) => pattern.pattern).join(', ') || 'rien'}`);
 
-  return { s: snapshot, p: pattern };
+  return { s: analysis, p: pattern };
 };
 
 test('atomic design : niveaux reconnus, atome qui utilise un organisme signalé', async () => {
-  const c = (n: string, imp = '') => `${imp}\nexport const ${n} = () => null;`;
+  const component = (name: string, imported = '') => `${imported}\nexport const ${name} = () => null;`;
 
-  const { s, p } = await style(
+  const { s: analysis, p: pattern } = await style(
     {
-      'src/components/atoms/Button.tsx': c('Button'),
-      'src/components/atoms/Input.tsx': c('Input', `import { Header } from '../organisms/Header';`),
-      'src/components/molecules/Search.tsx': c(
+      'src/components/atoms/Button.tsx': component('Button'),
+      'src/components/atoms/Input.tsx': component('Input', `import { Header } from '../organisms/Header';`),
+      'src/components/molecules/Search.tsx': component(
         'Search',
         `import { Button } from '../atoms/Button';\nimport { Input } from '../atoms/Input';`,
       ),
-      'src/components/organisms/Header.tsx': c('Header', `import { Search } from '../molecules/Search';`),
+      'src/components/organisms/Header.tsx': component(
+        'Header',
+        `import { Search } from '../molecules/Search';`,
+      ),
     },
     'Atomic Design',
   );
 
-  assert.equal(p.violations?.length, 1);
-  assert.match(p.violations![0].from, /Input|atoms/);
-  assert.ok(audit(s, DEFAULTS).some((f) => f.rule === 'COUCHE-INVERSEE'));
+  assert.equal(pattern.violations?.length, 1);
+  assert.match(pattern.violations![0].from, /Input|atoms/);
+  assert.ok(audit(analysis, DEFAULTS).some((finding) => finding.rule === 'COUCHE-INVERSEE'));
 });
 
 test('hexagonale : saine sans écart, domaine qui importe un adaptateur signalé', async () => {

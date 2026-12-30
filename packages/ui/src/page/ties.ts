@@ -1,7 +1,7 @@
 // Liens d'un module, dits en mots.
-import { n } from '../lib/text.ts';
+import { counted } from '../lib/text.ts';
 import { typesOf } from './classes.ts';
-import { projects, R, V, type Project } from './data.ts';
+import { projects, REVIEW, VIEW, type Project } from './data.ts';
 import { code, flows, marks, systems } from './map.ts';
 
 const MOST_EXAMPLES = 3;
@@ -18,19 +18,27 @@ export interface Tie {
 /** Les références de code entre modules. */
 function referenceTies(): Tie[] {
   const out: Tie[] = [];
-  const bad = new Map(marks.filter((m) => m.kind === 'ref').map((m) => [`${m.from}>${m.to}`, m.finding]));
+  const bad = new Map(
+    marks.filter((mark) => mark.kind === 'ref').map((mark) => [`${mark.from}>${mark.to}`, mark.finding]),
+  );
 
-  for (const r of V.refs)
-    if (r.status !== 'structurelle' && r.from !== r.to) {
-      const f = bad.get(`${r.from}>${r.to}`);
+  for (const reference of VIEW.refs)
+    if (reference.status !== 'structurelle' && reference.from !== reference.to) {
+      const count = bad.get(`${reference.from}>${reference.to}`);
 
       out.push({
-        from: r.from,
-        to: r.to,
-        text: r.uses ? `utilise son code (${n(r.uses, 'fichier')})` : 'déclaré, sans usage trouvé',
+        from: reference.from,
+        to: reference.to,
+        text: reference.uses
+          ? `utilise son code (${counted(reference.uses, 'fichier')})`
+          : 'déclaré, sans usage trouvé',
         alert:
-          f !== undefined ? V.findings[f].label : r.status === 'non déclarée' ? 'Non déclarée' : undefined,
-        isNew: r.isNew,
+          count !== undefined
+            ? VIEW.findings[count].label
+            : reference.status === 'non déclarée'
+              ? 'Non déclarée'
+              : undefined,
+        isNew: reference.isNew,
       });
     }
 
@@ -41,12 +49,12 @@ function referenceTies(): Tie[] {
 function flowTies(): Tie[] {
   const out: Tie[] = [];
 
-  for (const x of flows)
-    for (const to of x.to)
+  for (const flow of flows)
+    for (const to of flow.to)
       out.push(
-        x.kind === 'message'
-          ? { from: to, to: x.from, text: `écoute ${x.text}` }
-          : { from: x.from, to, text: `appelle ${x.text}` },
+        flow.kind === 'message'
+          ? { from: to, to: flow.from, text: `écoute ${flow.text}` }
+          : { from: flow.from, to, text: `appelle ${flow.text}` },
       );
 
   return out;
@@ -56,20 +64,23 @@ function flowTies(): Tie[] {
 function brokenTies(): Tie[] {
   const out: Tie[] = [];
 
-  for (const m of marks)
-    if (m.kind === 'broken') {
-      const gone = R!.interfaces.filter(
-        (i) => i.status === 'supprimée' && i.breaking && [m.from, m.to].includes(i.projectId),
+  for (const mark of marks)
+    if (mark.kind === 'broken') {
+      const gone = REVIEW!.interfaces.filter(
+        (interfaceChange) =>
+          interfaceChange.status === 'supprimée' &&
+          interfaceChange.breaking &&
+          [mark.from, mark.to].includes(interfaceChange.projectId),
       );
 
-      const msg = gone[0]?.kind === 'message';
+      const message = gone[0]?.kind === 'message';
 
       out.push({
-        from: msg ? m.to : m.from,
-        to: msg ? m.from : m.to,
-        text: `${msg ? 'écoute' : 'appelle'} encore ${gone
+        from: message ? mark.to : mark.from,
+        to: message ? mark.from : mark.to,
+        text: `${message ? 'écoute' : 'appelle'} encore ${gone
           .slice(0, 2)
-          .map((i) => i.channel ?? i.label)
+          .map((interfaceChange) => interfaceChange.channel ?? interfaceChange.label)
           .join(', ')}`,
         alert: 'Rupture',
       });
@@ -82,20 +93,20 @@ function brokenTies(): Tie[] {
 export const ties: Tie[] = [...referenceTies(), ...flowTies(), ...brokenTies()];
 
 const top = (id: string) => {
-  const ts = [...typesOf(id)]
-    .filter((t) => t.fanIn)
-    .sort((a, b) => b.fanIn - a.fanIn)
+  const names = [...typesOf(id)]
+    .filter((node) => node.fanIn)
+    .sort((first, second) => second.fanIn - first.fanIn)
     .slice(0, MOST_EXAMPLES)
-    .map((t) => t.name);
+    .map((node) => node.name);
 
-  return ts.length ? `Les plus utilisées : ${ts.join(', ')}.` : '';
+  return names.length ? `Les plus utilisées : ${names.join(', ')}.` : '';
 };
 
-export const describe = (p: Project): string =>
-  p.description ??
-  (p.types
-    ? `${n(p.types, 'classe')} dans ${n(p.files, 'fichier')}. ${top(p.id)}`
-    : `${n(p.files, 'fichier')}, sans classe.`);
+export const describe = (project: Project): string =>
+  project.description ??
+  (project.types
+    ? `${counted(project.types, 'classe')} dans ${counted(project.files, 'fichier')}. ${top(project.id)}`
+    : `${counted(project.files, 'fichier')}, sans classe.`);
 
 export interface System {
   id: string;
@@ -106,28 +117,37 @@ export interface System {
 
 /** Un système de la carte, ou n'importe quel module qui en contient d'autres. */
 export function system(id: string): System | undefined {
-  const s = systems.get(id);
-  const p = projects.get(id);
+  const system = systems.get(id);
+  const project = projects.get(id);
 
-  if (s) return { ...s, description: p?.description };
-  if (!p) return undefined;
+  if (system) return { ...system, description: project?.description };
+  if (!project) return undefined;
 
-  const inside = (q: Project) => {
-    for (let x: Project | undefined = q, i = 0; x && i < MOST_ANCESTORS; x = projects.get(x.parent!), i++)
-      if (x.id === id) return true;
+  const inside = (project: Project) => {
+    for (
+      let otherProject: Project | undefined = project, interfaceChange = 0;
+      otherProject && interfaceChange < MOST_ANCESTORS;
+      otherProject = projects.get(otherProject.parent!), interfaceChange++
+    )
+      if (otherProject.id === id) return true;
 
     return false;
   };
 
-  return { id, name: p.name, description: p.description, modules: code.filter(inside).map((q) => q.id) };
+  return {
+    id,
+    name: project.name,
+    description: project.description,
+    modules: code.filter(inside).map((project) => project.id),
+  };
 }
 
 /** Ce qui traverse la limite d'un système. */
-export function outer(s: System): { by: Tie[]; on: Tie[] } {
-  const inn = new Set(s.modules);
+export function outer(system: System): { by: Tie[]; on: Tie[] } {
+  const incoming = new Set(system.modules);
 
   return {
-    by: ties.filter((t) => !inn.has(t.from) && inn.has(t.to)),
-    on: ties.filter((t) => inn.has(t.from) && !inn.has(t.to)),
+    by: ties.filter((tie) => !incoming.has(tie.from) && incoming.has(tie.to)),
+    on: ties.filter((tie) => incoming.has(tie.from) && !incoming.has(tie.to)),
   };
 }

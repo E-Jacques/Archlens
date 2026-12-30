@@ -3,7 +3,7 @@ import { parseClassDiagram } from './class-diagram.ts';
 import type { Diagram } from './diagram.ts';
 import { parseFlowchart } from './flowchart.ts';
 
-export type { DEdge, Diagram, DNode } from './diagram.ts';
+export type { LayoutEdge, Diagram, LayoutNode } from './diagram.ts';
 
 const MERMAID_FENCE = /^[ \t]*(```|~~~)\s*mermaid[^\n]*\n([\s\S]*?)^[ \t]*\1/gm;
 const FRONT_MATTER = /^\s*---\n[\s\S]*?\n---[ \t]*\n/;

@@ -3,14 +3,14 @@ import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { copy, isDark } from '../lib/actions.ts';
 import { HOST } from '../lib/host.ts';
-import { Ico, type IconName } from '../lib/icons.tsx';
+import { Icon, type IconName } from '../lib/icons.tsx';
 import { drawer, PHONE, type Drawer, type Pad, type Stage } from '../lib/nav.ts';
 import { Term } from '../lib/pop.tsx';
 import { capital } from '../lib/text.ts';
-import { projects, SEV, type Loc, type TypeRow, types } from './data.ts';
+import { projects, SEVERITIES, type SourceLocation, type TypeRow, types } from './data.ts';
 import { diagram, type DiagramOptions } from './diagram.ts';
-import { AUTO, AUTO_RE } from '../lib/glossary.ts';
-import { pname } from './map.ts';
+import { AUTO, AUTO_PATTERN } from '../lib/glossary.ts';
+import { projectName } from './map.ts';
 import { SIGN, TONE } from './delta.ts';
 import { showProject, showType } from './sheets.tsx';
 import { openSheet, ui, type Surface } from './state.ts';
@@ -27,8 +27,8 @@ export const SIGNS = SIGN;
 export type Kids = ComponentChildren;
 
 export const Severity = ({ of, big }: { of: string; big?: boolean }) => (
-  <p class={`grav ${SEV.indexOf(of) > 2 ? 'soft' : 'mal'}`}>
-    <Ico name={of as IconName} size={big ? ICON.big : ICON.plain} />
+  <p class={`grav ${SEVERITIES.indexOf(of) > 2 ? 'soft' : 'mal'}`}>
+    <Icon name={of as IconName} size={big ? ICON.big : ICON.plain} />
     {capital(of)}
   </p>
 );
@@ -39,11 +39,11 @@ export const Link = ({ onClick, children }: { onClick: () => void; children: Kid
 );
 export const Chip = ({ id }: { id: string }) => (
   <button class="puce" data-cible={`p:${id}`} onClick={() => showProject(id)}>
-    {pname(id)}
+    {projectName(id)}
   </button>
 );
 /** Statut d'un élément dans la branche, à sa couleur. */
-export const Stat = ({ of }: { of: string }) => (
+export const Statistic = ({ of }: { of: string }) => (
   <span class={`etiq ${TONES[of] ?? 'chg'}`}>{`${SIGNS[of] ?? '~'} ${of}`}</span>
 );
 export const Sign = ({ of }: { of: string }) => (
@@ -68,15 +68,15 @@ export const Part = ({ title, children }: { title: string; children: Kids }) => 
   </section>
 );
 
-export function Where({ at }: { at: Loc }) {
+export function Where({ at }: { at: SourceLocation }) {
   const cut = at.file.lastIndexOf('/') + 1;
 
   return (
     <button
       class="loc"
       title={HOST?.open ? 'Ouvrir dans l’éditeur' : 'Copier le chemin'}
-      onClick={(e) => {
-        e.stopPropagation();
+      onClick={(event) => {
+        event.stopPropagation();
         if (HOST?.open) HOST.open({ file: at.file, line: at.line });
         else void copy(`${at.file}:${at.line}`, 'Chemin copié');
       }}
@@ -87,10 +87,10 @@ export function Where({ at }: { at: Loc }) {
   );
 }
 
-export const Locs = ({ of }: { of: Loc[] }) => (
+export const Locations = ({ of }: { of: SourceLocation[] }) => (
   <div class="locs">
-    {of.map((l, i) => (
-      <Where key={i} at={l} />
+    {of.map((location, index) => (
+      <Where key={index} at={location} />
     ))}
   </div>
 );
@@ -104,18 +104,18 @@ export function Rich({ children }: { children: string }) {
       {children
         .split(INLINE_CODE)
         .filter(Boolean)
-        .map((x) => {
-          if (x.startsWith('`')) return <code>{x.slice(1, -1)}</code>;
-          const m = done ? null : AUTO_RE.exec(x);
+        .map((line) => {
+          if (line.startsWith('`')) return <code>{line.slice(1, -1)}</code>;
+          const match = done ? null : AUTO_PATTERN.exec(line);
 
-          if (!m) return <span>{x}</span>;
+          if (!match) return <span>{line}</span>;
           done = true;
 
           return (
             <span>
-              {x.slice(0, m.index)}
-              <Term of={AUTO[m[0].toLowerCase()]}>{m[0]}</Term>
-              {x.slice(m.index + m[0].length)}
+              {line.slice(0, match.index)}
+              <Term of={AUTO[match[0].toLowerCase()]}>{match[0]}</Term>
+              {line.slice(match.index + match[0].length)}
             </span>
           );
         })}
@@ -124,28 +124,28 @@ export function Rich({ children }: { children: string }) {
 }
 
 /** Un choix parmi quelques-uns. Le bouton choisi reste enfoncé. */
-export function Segmented<K extends string | number>({
+export function Segmented<Key extends string | number>({
   options,
   value,
   onPick,
   label,
 }: {
-  options: (readonly [K, string, number?])[];
-  value: K;
-  onPick: (k: K) => void;
+  options: (readonly [Key, string, number?])[];
+  value: Key;
+  onPick: (option: Key) => void;
   label: string;
 }) {
   return (
     <div class="segs" role="group" aria-label={label}>
-      {options.map(([k, l, c]) => (
+      {options.map(([option, label, count]) => (
         <button
-          key={k}
-          class={`seg${k === value ? ' oui' : ''}`}
-          aria-pressed={k === value}
-          onClick={() => onPick(k)}
+          key={option}
+          class={`seg${option === value ? ' oui' : ''}`}
+          aria-pressed={option === value}
+          onClick={() => onPick(option)}
         >
-          {l}
-          {c === undefined ? null : <span class="nb">{` ${c}`}</span>}
+          {label}
+          {count === undefined ? null : <span class="nb">{` ${count}`}</span>}
         </button>
       ))}
     </div>
@@ -160,7 +160,7 @@ export function Some<T>({
 }: {
   of: T[];
   max: number;
-  children: (x: T, i: number) => Kids;
+  children: (item: T, index: number) => Kids;
 }) {
   const [all, setAll] = useState(false);
 
@@ -177,16 +177,16 @@ export function Some<T>({
 export const TypeChips = ({ of, max = 14 }: { of: TypeRow[]; max?: number }) => (
   <div class="puces">
     <Some of={of} max={max}>
-      {(t) => (
+      {(node) => (
         <button
-          key={t.id}
-          data-cible={`t:${t.id}`}
-          class={`puce${t.status ? ` ${TONES[t.status]}` : ''}`}
-          title={t.status}
-          onClick={() => showType(t.id)}
+          key={node.id}
+          data-cible={`t:${node.id}`}
+          class={`puce${node.status ? ` ${TONES[node.status]}` : ''}`}
+          title={node.status}
+          onClick={() => showType(node.id)}
         >
-          {t.status ? <Sign of={t.status} /> : null}
-          {t.name}
+          {node.status ? <Sign of={node.status} /> : null}
+          {node.name}
         </button>
       )}
     </Some>
@@ -199,12 +199,12 @@ export type { DiagramResult } from './diagram.ts';
 const draw = diagram;
 
 /** Un diagramme Mermaid. Il se redessine quand la source ou le thème change. */
-export function Diagram({ source: src, ...o }: { source: string } & DiagramOptions) {
+export function Diagram({ source: source, ...options }: { source: string } & DiagramOptions) {
   const at = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
-    at.current!.replaceChildren(draw(src, o));
-  }, [src, o.lit?.join(), isDark()]);
+    at.current!.replaceChildren(draw(source, options));
+  }, [source, options.lit?.join(), isDark()]);
 
   return <div style="display:contents" ref={at} />;
 }
@@ -212,21 +212,21 @@ export function Diagram({ source: src, ...o }: { source: string } & DiagramOptio
 /** La poignée d'un panneau est posée par `drawer`, qui la pilote. */
 export function useDrawer(
   at: Stage,
-  into: (d: Drawer | undefined) => void,
-  o: { onchange?: () => void; onclose?: () => void } = {},
+  into: (drawer: Drawer | undefined) => void,
+  options: { onchange?: () => void; onclose?: () => void } = {},
 ) {
   const element = useRef<HTMLElement>(null);
   const knob = useRef<HTMLSpanElement>(null);
 
   useLayoutEffect(() => {
-    const d = drawer(element.current!, { at, ...o });
+    const otherDrawer = drawer(element.current!, { at, ...options });
 
-    knob.current!.append(d.knob);
-    into(d);
+    knob.current!.append(otherDrawer.knob);
+    into(otherDrawer);
 
     return () => {
       into(undefined);
-      d.knob.remove();
+      otherDrawer.knob.remove();
     };
   }, []);
 
@@ -246,14 +246,14 @@ interface MapScreenProps {
 }
 
 /** Ce que les commandes, la fiche et le panneau recouvrent de la carte : haut, droite, bas, gauche. */
-function coveredBy(b: number): ReturnType<Pad> {
+function coveredBy(bottom: number): ReturnType<Pad> {
   const covered = () => Math.max(ui.panel?.cover() ?? 0, ui.sheet?.cover() ?? 0);
 
   const wide = () =>
     ui.trail.length ? (document.querySelector<HTMLElement>('.fiche')?.offsetWidth ?? 0) : 0;
 
   return [
-    PHONE.matches ? Math.max(b + MAP_PAD.topPhone, MAP_PAD.leastTopPhone) : b + MAP_PAD.top,
+    PHONE.matches ? Math.max(bottom + MAP_PAD.topPhone, MAP_PAD.leastTopPhone) : bottom + MAP_PAD.top,
     PHONE.matches ? MAP_PAD.side : MAP_PAD.buttons + wide(),
     covered() + MAP_PAD.side,
     MAP_PAD.side,
@@ -265,10 +265,10 @@ export function MapScreen({ id, draw, top, panel, panelClass = '', label, at = '
   const zone = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
 
-  const { el, knob } = useDrawer(
+  const { el: element, knob } = useDrawer(
     at,
-    (d) => {
-      ui.panel = d;
+    (drawer) => {
+      ui.panel = drawer;
     },
     { onchange: () => ui.map?.shift?.() },
   );
@@ -291,7 +291,7 @@ export function MapScreen({ id, draw, top, panel, panelClass = '', label, at = '
 
   return (
     <div class="ecran">
-      <section class={`volet${panelClass}`} aria-label={label} ref={el}>
+      <section class={`volet${panelClass}`} aria-label={label} ref={element}>
         {knob}
         {panel}
       </section>
@@ -316,7 +316,7 @@ function ZoomButtons() {
         −
       </button>
       <button aria-label="Tout voir" title="Tout voir" onClick={() => ui.map?.fit()}>
-        <Ico name="fit" size={22} />
+        <Icon name="fit" size={22} />
       </button>
     </div>
   );
@@ -332,7 +332,7 @@ export function Chooser({ list, text, name }: { list: () => JSX.Element; text: s
         <span class="soft">{name}</span>
         <b>{text}</b>
       </span>
-      <Ico name="down" size={22} />
+      <Icon name="down" size={22} />
     </button>
   );
 }
@@ -345,24 +345,24 @@ interface ModalProps {
 }
 
 /** Une boîte de dialogue ouverte tant que le composant est là. */
-export function Modal({ class: cls, label, onClose, children }: ModalProps) {
+export function Modal({ class: classId, label, onClose, children }: ModalProps) {
   const at = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    const d = at.current!;
+    const element = at.current!;
 
-    if (!d.open) d.showModal();
-    d.querySelector<HTMLElement>('input,textarea,.cta')?.focus();
+    if (!element.open) element.showModal();
+    element.querySelector<HTMLElement>('input,textarea,.cta')?.focus();
   }, []);
 
   return (
     <dialog
-      class={`dlg ${cls}`}
+      class={`dlg ${classId}`}
       aria-label={label}
       ref={at}
       onClose={onClose}
-      onClick={(e) => {
-        if (e.target === at.current) at.current!.close();
+      onClick={(event) => {
+        if (event.target === at.current) at.current!.close();
       }}
     >
       <div>{children}</div>

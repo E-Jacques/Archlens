@@ -1,6 +1,6 @@
 // État Angular : signaux, ressources, magasins NgRx SignalStore.
 import { escapeAll } from '../../text.ts';
-import type { Call, Field, TypeDecl } from '../../model.ts';
+import type { Call, Field, TypeDeclaration } from '../../model.ts';
 import type { Member, StateAdapter } from '../ports.ts';
 
 const OUTPUT_OR_QUERY =
@@ -21,41 +21,42 @@ const SIGNAL_STORE_WRITE =
 const SIGNAL_STORE_DECORATOR = /^signalStore$/;
 const SERVICE_DECORATOR = /^Injectable$|^Service$/;
 
-const own = (t: TypeDecl, re: RegExp) => t.annotations.some((a) => re.test(a.name));
+const own = (type: TypeDeclaration, pattern: RegExp) =>
+  type.annotations.some((annotation) => pattern.test(annotation.name));
 
 export const angularState: StateAdapter = {
-  member(f: Field): Member {
-    const i = f.initializer ?? '';
-    const is = (re: RegExp) => re.exec(i)?.[1];
-    const note = f.annotations[0]?.name;
+  member(field: Field): Member {
+    const name = field.initializer ?? '';
+    const is = (pattern: RegExp) => pattern.exec(name)?.[1];
+    const note = field.annotations[0]?.name;
 
     if (note === 'état') return { kind: 'état', note: 'état du magasin' };
     if (note === 'Input') return { kind: 'entrée', note: '@Input' };
     if (note === 'Output' || is(OUTPUT_OR_QUERY)) return { kind: 'rien', note: '' };
 
-    const k = is(SIGNAL_FACTORY);
+    const key = is(SIGNAL_FACTORY);
 
-    if (k === 'signal' || k === 'linkedSignal') return { kind: 'état', note: k };
-    if (k === 'model') return { kind: 'état', note: 'model' };
-    if (k === 'computed') return { kind: 'calcul', note: 'computed' };
-    if (k === 'toSignal') return { kind: 'calcul', note: 'toSignal' };
-    if (k === 'input') return { kind: 'entrée', note: 'input' };
-    if (k && RESOURCE_SUFFIX.test(k)) return { kind: 'chargement', note: k };
-    if (k === 'inject' || (!f.initializer && UPPERCASE_START.test(f.type)))
+    if (key === 'signal' || key === 'linkedSignal') return { kind: 'état', note: key };
+    if (key === 'model') return { kind: 'état', note: 'model' };
+    if (key === 'computed') return { kind: 'calcul', note: 'computed' };
+    if (key === 'toSignal') return { kind: 'calcul', note: 'toSignal' };
+    if (key === 'input') return { kind: 'entrée', note: 'input' };
+    if (key && RESOURCE_SUFFIX.test(key)) return { kind: 'chargement', note: key };
+    if (key === 'inject' || (!field.initializer && UPPERCASE_START.test(field.type)))
       return { kind: 'service', note: 'service' };
 
     return { kind: 'valeur', note: 'valeur' };
   },
-  writes(c: Call) {
-    const m = THIS_FIELD.exec(c.receiver ?? '');
+  writes(call: Call) {
+    const match = THIS_FIELD.exec(call.receiver ?? '');
 
-    return m && STATE_WRITE_METHOD.test(c.name) ? m[1] : undefined;
+    return match && STATE_WRITE_METHOD.test(call.name) ? match[1] : undefined;
   },
-  fills: (body, m) =>
+  fills: (body, member) =>
     new RegExp(
-      `this\\.${escapeAll(m, REGEX_SIGILS)}\\.(set|update|next)\\(|patchState\\([^;]*\\b${escapeAll(m, REGEX_SIGILS)}\\b`,
+      `this\\.${escapeAll(member, REGEX_SIGILS)}\\.(set|update|next)\\(|patchState\\([^;]*\\b${escapeAll(member, REGEX_SIGILS)}\\b`,
     ).test(body) || SIGNAL_STORE_WRITE.test(body),
-  shared: (t) =>
-    own(t, SIGNAL_STORE_DECORATOR) ? 'SignalStore' : own(t, SERVICE_DECORATOR) ? 'service' : undefined,
+  shared: (type) =>
+    own(type, SIGNAL_STORE_DECORATOR) ? 'SignalStore' : own(type, SERVICE_DECORATOR) ? 'service' : undefined,
   wakes: /^(onInit|constructor|<init>)$/,
 };

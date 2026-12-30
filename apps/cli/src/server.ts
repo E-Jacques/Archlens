@@ -84,12 +84,12 @@ function account() {
       found = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || undefined;
 
       if (!found) {
-        const r = spawnSync('gh', ['auth', 'token', '--hostname', 'github.com'], {
+        const result = spawnSync('gh', ['auth', 'token', '--hostname', 'github.com'], {
           encoding: 'utf8',
           timeout: 5000,
         });
 
-        if (r.status === 0) found = r.stdout.trim() || undefined;
+        if (result.status === 0) found = result.stdout.trim() || undefined;
       }
     }
 
@@ -98,8 +98,8 @@ function account() {
 
   return {
     get: () => typed ?? outside(),
-    set: (t: string | undefined) => {
-      typed = t;
+    set: (text: string | undefined) => {
+      typed = text;
     },
     get typed() {
       return typed !== undefined;
@@ -119,9 +119,9 @@ export interface App {
  */
 export function serve(
   root: string,
-  o: { port?: number; exclude?: string[]; includeTests?: boolean } = {},
+  options: { port?: number; exclude?: string[]; includeTests?: boolean } = {},
 ): Promise<App> {
-  return new LocalServer(root, o).run();
+  return new LocalServer(root, options).run();
 }
 
 interface Analysis {
@@ -139,23 +139,23 @@ class LocalServer {
   private gitHub!: GitHub;
   private server!: Server;
 
-  constructor(root: string, o: { port?: number; exclude?: string[]; includeTests?: boolean } = {}) {
+  constructor(root: string, options: { port?: number; exclude?: string[]; includeTests?: boolean } = {}) {
     this.root = root;
-    this.options = o;
+    this.options = options;
   }
 
   async run(): Promise<App> {
     this.gitHub = gitHub(this.read, () => !!this.token.get());
 
-    this.server = createServer((q, r) => {
-      this.handle(q, r).catch((e: Error) => {
-        if (r.destroyed || r.writableEnded) return;
-        if (r.headersSent) r.destroy();
+    this.server = createServer((request, response) => {
+      this.handle(request, response).catch((error: Error) => {
+        if (response.destroyed || response.writableEnded) return;
+        if (response.headersSent) response.destroy();
         else
           this.json(
-            r,
-            { error: e.message },
-            e instanceof UserError || e instanceof Trouble || e instanceof SyntaxError
+            response,
+            { error: error.message },
+            error instanceof UserError || error instanceof Trouble || error instanceof SyntaxError
               ? HTTP.badRequest
               : HTTP.serverError,
           );
@@ -163,11 +163,11 @@ class LocalServer {
     });
 
     await new Promise<void>((ok, no) => {
-      this.server.once('error', (e: NodeJS.ErrnoException) =>
+      this.server.once('error', (error: NodeJS.ErrnoException) =>
         no(
-          e.code === 'EADDRINUSE'
+          error.code === 'EADDRINUSE'
             ? new UserError(`Le port ${this.options.port} est déjà pris. Choisissez-en un autre avec --port.`)
-            : e,
+            : error,
         ),
       );
 
@@ -188,26 +188,29 @@ class LocalServer {
     };
   }
 
-  private readonly read = async (p: string, signal?: AbortSignal): Promise<Response> => {
-    const t = this.token.get();
+  private readonly read = async (path: string, signal?: AbortSignal): Promise<Response> => {
+    const text = this.token.get();
 
     // fetch retire le jeton de lui-même quand GitHub redirige une archive vers un autre hôte.
-    return fetch(API + p, {
+    return fetch(API + path, {
       signal,
-      headers: gitHubHeaders(t),
+      headers: gitHubHeaders(text),
     });
   };
 
   private folder(): Folder {
-    const s = situation(this.root);
+    const otherSituation = situation(this.root);
 
     return {
       name: path.basename(this.root),
       root: this.root,
-      why: s.why,
-      branch: s.branch,
+      why: otherSituation.why,
+      branch: otherSituation.branch,
       base: mainBranch(this.root),
-      request: s.mode === 'review' ? { kind: 'branche', base: s.base! } : { kind: 'depot' },
+      request:
+        otherSituation.mode === 'review'
+          ? { kind: 'branche', base: otherSituation.base! }
+          : { kind: 'depot' },
       branches: branches(this.root),
       gitHub: gitHubRepo(this.root),
     };
@@ -220,10 +223,14 @@ class LocalServer {
     for (const old of [...this.views.keys()].slice(0, -KEPT)) this.views.delete(old);
   }
 
-  private async analyse(q: Request, say: (m: Message) => void, signal: AbortSignal): Promise<string> {
-    const id = createHash('sha256').update(JSON.stringify(q)).digest('hex').slice(0, ID_LENGTH);
+  private async analyse(
+    request: Request,
+    say: (message: Message) => void,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const id = createHash('sha256').update(JSON.stringify(request)).digest('hex').slice(0, ID_LENGTH);
 
-    const opts = {
+    const options = {
       exclude: this.options.exclude,
       includeTests: this.options.includeTests,
       lenient: true,
@@ -233,51 +240,51 @@ class LocalServer {
     let stamp: string | undefined;
     let view: View;
 
-    if (q.kind === 'distant') {
+    if (request.kind === 'distant') {
       say({ step: 0 });
-      const t = await this.gitHub.target(q.repo, q.number, '', signal);
+      const target = await this.gitHub.target(request.repo, request.number, '', signal);
 
-      stamp = t.id;
+      stamp = target.id;
       if (this.views.get(id)?.stamp === stamp) return id;
-      say({ step: 1, title: t.title });
+      say({ step: 1, title: target.title });
 
-      const loaded = await this.gitHub.load(t, {
+      const loaded = await this.gitHub.load(target, {
         signal,
         max: MAX_ARCHIVE,
         onBytes: (bytes) => say({ step: 1, bytes }),
       });
 
       say({ step: 2 });
-      view = await run(toJob(loaded), opts.onProgress);
+      view = await run(toJob(loaded), options.onProgress);
     } else {
       say({ step: 2 });
 
       const inspection =
-        q.kind === 'depot'
-          ? await inspectLocal(this.root, { ...opts, ref: q.ref })
+        request.kind === 'depot'
+          ? await inspectLocal(this.root, { ...options, ref: request.ref })
           : await compareLocal(this.root, {
-              ...opts,
-              base: q.base,
-              head: q.head,
-              label: q.head ? undefined : situation(this.root).branch,
+              ...options,
+              base: request.base,
+              head: request.head,
+              label: request.head ? undefined : situation(this.root).branch,
             });
 
       view = inspection.view;
     }
 
-    this.remember(id, { request: q, stamp, view });
+    this.remember(id, { request: request, stamp, view });
 
     return id;
   }
 
   private send(
-    r: ServerResponse,
+    response: ServerResponse,
     code: number,
     type: string,
     body: string | Buffer,
     more: Record<string, string> = {},
   ): void {
-    r.writeHead(code, {
+    response.writeHead(code, {
       'content-type': type,
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
@@ -286,34 +293,39 @@ class LocalServer {
       ...more,
     });
 
-    r.end(body);
+    response.end(body);
   }
 
-  private json(r: ServerResponse, body: unknown, code = 200): void {
-    this.send(r, code, 'application/json', JSON.stringify(body));
+  private json(response: ServerResponse, body: unknown, code = 200): void {
+    this.send(response, code, 'application/json', JSON.stringify(body));
   }
 
-  private same(s: string | undefined): boolean {
-    const [a, b] = [Buffer.from(s ?? ''), Buffer.from(this.key)];
+  private same(text: string | undefined): boolean {
+    const [bytes, otherBytes] = [Buffer.from(text ?? ''), Buffer.from(this.key)];
 
-    return a.length === b.length && timingSafeEqual(a, b);
+    return bytes.length === otherBytes.length && timingSafeEqual(bytes, otherBytes);
   }
 
-  private async handle(q: IncomingMessage, r: ServerResponse): Promise<void> {
+  private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const { port } = this.server.address() as AddressInfo;
     const text = 'text/plain; charset=utf-8';
 
     // Un site malveillant peut faire pointer son nom vers 127.0.0.1 : on n'accepte que les noms attendus.
-    if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(q.headers.host ?? ''))
-      return this.send(r, HTTP.forbidden, text, 'Hôte refusé.');
-    const url = new URL(q.url ?? '/', 'http://localhost');
+    if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(request.headers.host ?? ''))
+      return this.send(response, HTTP.forbidden, text, 'Hôte refusé.');
+    const url = new URL(request.url ?? '/', 'http://localhost');
     const cookie = `archlens_${port}`;
 
     if (url.pathname === '/' && url.searchParams.has('cle')) {
       if (!this.same(url.searchParams.get('cle')!))
-        return this.send(r, HTTP.forbidden, text, 'Clé refusée. Ouvrez l’adresse affichée dans le terminal.');
+        return this.send(
+          response,
+          HTTP.forbidden,
+          text,
+          'Clé refusée. Ouvrez l’adresse affichée dans le terminal.',
+        );
 
-      return this.send(r, HTTP.found, text, '', {
+      return this.send(response, HTTP.found, text, '', {
         location: '/',
         'set-cookie': `${cookie}=${this.key}; Path=/; HttpOnly; SameSite=Strict`,
       });
@@ -321,173 +333,193 @@ class LocalServer {
 
     if (
       !this.same(
-        q.headers.cookie
+        request.headers.cookie
           ?.split(COOKIE_SEPARATOR)
-          .find((c) => c.startsWith(`${cookie}=`))
+          .find((part) => part.startsWith(`${cookie}=`))
           ?.slice(cookie.length + 1),
       )
     )
-      return this.send(r, HTTP.forbidden, text, 'Accès refusé. Ouvrez l’adresse affichée dans le terminal.');
+      return this.send(
+        response,
+        HTTP.forbidden,
+        text,
+        'Accès refusé. Ouvrez l’adresse affichée dans le terminal.',
+      );
 
-    return this.serveRoute(q, url, r, text);
+    return this.serveRoute(request, url, response, text);
   }
 
-  private async keepRemarks(q: IncomingMessage, r: ServerResponse): Promise<void> {
-    const { text } = JSON.parse(await body(q, MAX_BODY)) as { text: string };
+  private async keepRemarks(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const { text } = JSON.parse(await body(request, MAX_BODY)) as { text: string };
 
-    return this.json(r, { path: saveRemarks(this.root, text) });
+    return this.json(response, { path: saveRemarks(this.root, text) });
   }
 
   private async serveRoute(
-    q: IncomingMessage,
+    request: IncomingMessage,
     url: URL,
-    r: ServerResponse,
+    response: ServerResponse,
     text: 'text/plain; charset=utf-8',
   ): Promise<void> {
-    const route = `${q.method} ${url.pathname}`;
+    const route = `${request.method} ${url.pathname}`;
 
-    if (route === 'GET /') return this.send(r, HTTP.ok, 'text/html; charset=utf-8', homeHtml());
+    if (route === 'GET /') return this.send(response, HTTP.ok, 'text/html; charset=utf-8', homeHtml());
 
     if (route === 'GET /favicon.ico') {
-      r.writeHead(HTTP.noContent);
-      r.end();
+      response.writeHead(HTTP.noContent);
+      response.end();
 
       return;
     }
 
     const file = ASSETS[route];
 
-    if (file) return this.send(r, HTTP.ok, file.type, asset(file.name));
-    if (route === 'GET /api/dossier') return this.json(r, this.folder());
+    if (file) return this.send(response, HTTP.ok, file.type, asset(file.name));
+    if (route === 'GET /api/dossier') return this.json(response, this.folder());
     if (route === 'GET /api/compte')
-      return this.json(r, { connected: !!this.token.get(), typed: this.token.typed });
+      return this.json(response, { connected: !!this.token.get(), typed: this.token.typed });
 
-    if (route === 'POST /api/compte') return this.setAccount(q, r);
+    if (route === 'POST /api/compte') return this.setAccount(request, response);
 
-    if (route === 'POST /api/analyse') return this.streamAnalysis(q, r);
+    if (route === 'POST /api/analyse') return this.streamAnalysis(request, response);
 
-    if (route === 'POST /api/remarques') return this.keepRemarks(q, r);
+    if (route === 'POST /api/remarques') return this.keepRemarks(request, response);
 
-    if (route === 'POST /api/publier') return this.publishRemarks(q, r);
+    if (route === 'POST /api/publier') return this.publishRemarks(request, response);
 
-    const v = VIEW_ROUTE.exec(route)?.[1];
+    const value = VIEW_ROUTE.exec(route)?.[1];
 
-    if (v) {
-      const x = this.views.get(v);
+    if (value) {
+      const analysis = this.views.get(value);
 
-      if (!x) return this.send(r, HTTP.found, text, '', { location: '/' });
+      if (!analysis) return this.send(response, HTTP.found, text, '', { location: '/' });
 
       return this.send(
-        r,
+        response,
         HTTP.ok,
         'text/html; charset=utf-8',
-        html(x.view, { local: { request: x.request } }),
+        html(analysis.view, { local: { request: analysis.request } }),
       );
     }
 
-    if (q.method === 'GET' && url.pathname.startsWith(PROXY_PREFIX)) {
-      return this.relay(q, r, text);
+    if (request.method === 'GET' && url.pathname.startsWith(PROXY_PREFIX)) {
+      return this.relay(request, response, text);
     }
 
-    this.send(r, HTTP.notFound, text, 'Introuvable.');
+    this.send(response, HTTP.notFound, text, 'Introuvable.');
   }
 
-  private async publishRemarks(q: IncomingMessage, r: ServerResponse): Promise<void> {
+  private async publishRemarks(otherRequest: IncomingMessage, response: ServerResponse): Promise<void> {
     // La seule écriture sur GitHub : des commentaires, sur une pull request relue ici, à la version relue.
-    const x = JSON.parse(await body(q, MAX_BODY)) as { request: unknown; remarks: Remark[]; sha?: string };
-    const request = parseRequest(x.request);
+    const sent = JSON.parse(await body(otherRequest, MAX_BODY)) as {
+      request: unknown;
+      remarks: Remark[];
+      sha?: string;
+    };
+    const request = parseRequest(sent.request);
 
-    if (request.kind !== 'distant' || !request.number || !Array.isArray(x.remarks) || !x.remarks.length)
+    if (request.kind !== 'distant' || !request.number || !Array.isArray(sent.remarks) || !sent.remarks.length)
       throw new UserError('Demande incomplète.');
     if (!this.token.get()) throw new UserError('Connectez-vous à GitHub depuis l’accueil pour publier.');
 
-    const write = (p: string, b: unknown) =>
-      fetch(API + p, {
+    const write = (path: string, error: unknown) =>
+      fetch(API + path, {
         method: 'POST',
-        body: JSON.stringify(b),
+        body: JSON.stringify(error),
         headers: { ...gitHubHeaders(this.token.get()), 'content-type': 'application/json' },
       });
 
-    return this.json(r, await publish(this.gitHub, write, request.repo, request.number, x.remarks, x.sha));
+    return this.json(
+      response,
+      await publish(this.gitHub, write, request.repo, request.number, sent.remarks, sent.sha),
+    );
   }
 
   private async relay(
-    q: IncomingMessage,
-    r: ServerResponse,
+    request: IncomingMessage,
+    response: ServerResponse,
     text: 'text/plain; charset=utf-8',
   ): Promise<void> {
-    const p = q.url!.slice(PROXY_PREFIX.length);
+    const path = request.url!.slice(PROXY_PREFIX.length);
 
-    if (!allowed(p)) return this.send(r, HTTP.forbidden, text, '');
+    if (!allowed(path)) return this.send(response, HTTP.forbidden, text, '');
     const stop = new AbortController();
 
-    r.on('close', () => stop.abort());
-    let a: Response;
+    response.on('close', () => stop.abort());
+    let otherResponse: Response;
 
     try {
-      a = await this.read(p, stop.signal);
+      otherResponse = await this.read(path, stop.signal);
     } catch {
-      if (!r.destroyed) this.send(r, HTTP.unreachable, text, '');
+      if (!response.destroyed) this.send(response, HTTP.unreachable, text, '');
 
       return;
     }
 
     const kept = Object.fromEntries(
-      ['link', 'x-ratelimit-remaining', 'x-ratelimit-reset', 'content-type'].flatMap((h) =>
-        a.headers.has(h) ? [[h, a.headers.get(h)!]] : [],
+      ['link', 'x-ratelimit-remaining', 'x-ratelimit-reset', 'content-type'].flatMap((host) =>
+        otherResponse.headers.has(host) ? [[host, otherResponse.headers.get(host)!]] : [],
       ),
     );
 
-    r.writeHead(a.status, { ...kept, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-    if (a.body) await pipeline(Readable.fromWeb(a.body as import('node:stream/web').ReadableStream), r);
-    else r.end();
+    response.writeHead(otherResponse.status, {
+      ...kept,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    if (otherResponse.body)
+      await pipeline(
+        Readable.fromWeb(otherResponse.body as import('node:stream/web').ReadableStream),
+        response,
+      );
+    else response.end();
 
     return;
   }
 
-  private async streamAnalysis(q: IncomingMessage, r: ServerResponse): Promise<void> {
-    const request = parseRequest(JSON.parse(await body(q)));
+  private async streamAnalysis(otherRequest: IncomingMessage, response: ServerResponse): Promise<void> {
+    const request = parseRequest(JSON.parse(await body(otherRequest)));
     const stop = new AbortController();
 
-    r.on('close', () => stop.abort());
-    r.writeHead(HTTP.ok, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
+    response.on('close', () => stop.abort());
+    response.writeHead(HTTP.ok, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
 
-    const say = (m: Message) => {
-      if (!r.destroyed) r.write(`${JSON.stringify(m)}\n`);
+    const say = (message: Message) => {
+      if (!response.destroyed) response.write(`${JSON.stringify(message)}\n`);
     };
 
     try {
       say({ id: await this.analyse(request, say, stop.signal) });
-    } catch (e) {
+    } catch (error) {
       if (stop.signal.aborted) return;
-      if (!(e instanceof Trouble || e instanceof UserError)) console.error(e);
-      say({ error: (e as Error).message, kind: e instanceof Trouble ? e.kind : '' });
+      if (!(error instanceof Trouble || error instanceof UserError)) console.error(error);
+      say({ error: (error as Error).message, kind: error instanceof Trouble ? error.kind : '' });
     }
 
-    r.end();
+    response.end();
 
     return;
   }
 
-  private async setAccount(q: IncomingMessage, r: ServerResponse): Promise<void> {
-    const { token: t } = JSON.parse(await body(q)) as { token?: unknown };
+  private async setAccount(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const { token: error } = JSON.parse(await body(request)) as { token?: unknown };
 
-    if (t !== undefined && (typeof t !== 'string' || !TOKEN.test(t)))
-      return this.json(r, { error: 'Jeton invalide.' }, HTTP.badRequest);
-    this.token.set(t);
+    if (error !== undefined && (typeof error !== 'string' || !TOKEN.test(error)))
+      return this.json(response, { error: 'Jeton invalide.' }, HTTP.badRequest);
+    this.token.set(error);
 
-    return this.json(r, { connected: !!this.token.get(), typed: this.token.typed });
+    return this.json(response, { connected: !!this.token.get(), typed: this.token.typed });
   }
 }
 
-async function body(q: IncomingMessage, max = 100_000): Promise<string> {
+async function body(request: IncomingMessage, max = 100_000): Promise<string> {
   const parts: Buffer[] = [];
   let size = 0;
 
-  for await (const c of q) {
-    size += (c as Buffer).length;
+  for await (const chunk of request) {
+    size += (chunk as Buffer).length;
     if (size > max) throw new UserError('Demande trop longue.');
-    parts.push(c as Buffer);
+    parts.push(chunk as Buffer);
   }
 
   return Buffer.concat(parts).toString();
@@ -495,18 +527,18 @@ async function body(q: IncomingMessage, max = 100_000): Promise<string> {
 
 /** Ne garde que les champs attendus : la demande sert aussi de clé de cache. */
 function parseRequest(x: any): Request {
-  const ref = (s: unknown) => {
-    if (typeof s !== 'string' || !s || s.length > MAX_REQUEST_LENGTH)
+  const reference = (error: unknown) => {
+    if (typeof error !== 'string' || !error || error.length > MAX_REQUEST_LENGTH)
       throw new UserError('Demande incomplète.');
 
-    return s;
+    return error;
   };
 
-  if (x?.kind === 'depot') return x.ref ? { kind: 'depot', ref: ref(x.ref) } : { kind: 'depot' };
+  if (x?.kind === 'depot') return x.ref ? { kind: 'depot', ref: reference(x.ref) } : { kind: 'depot' };
   if (x?.kind === 'branche')
     return x.head
-      ? { kind: 'branche', base: ref(x.base), head: ref(x.head) }
-      : { kind: 'branche', base: ref(x.base) };
+      ? { kind: 'branche', base: reference(x.base), head: reference(x.head) }
+      : { kind: 'branche', base: reference(x.base) };
   if (
     x?.kind === 'distant' &&
     REPOSITORY_NAME.test(x.repo) &&

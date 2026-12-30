@@ -1,5 +1,5 @@
 import { UserError } from '../source/tree.ts';
-import { DEFAULT_DIRECTION, emptyDiagram, NodeRegistry, type DNode, type Diagram } from './diagram.ts';
+import { DEFAULT_DIRECTION, emptyDiagram, NodeRegistry, type LayoutNode, type Diagram } from './diagram.ts';
 import { decode, unquote } from './text.ts';
 
 /** « TD » (top-down) est un synonyme de « TB ». */
@@ -127,10 +127,15 @@ class LineReader {
   private text: string;
   private position = 0;
   private readonly diagram: Diagram;
-  private readonly getNode: (id: string) => DNode;
+  private readonly getNode: (id: string) => LayoutNode;
   private readonly fail: (why: string) => never;
 
-  constructor(text: string, diagram: Diagram, getNode: (id: string) => DNode, fail: (why: string) => never) {
+  constructor(
+    text: string,
+    diagram: Diagram,
+    getNode: (id: string) => LayoutNode,
+    fail: (why: string) => never,
+  ) {
     this.text = text;
     this.diagram = diagram;
     this.getNode = getNode;
@@ -165,12 +170,12 @@ class LineReader {
     const add = (from: string, to: string) =>
       this.diagram.edges.push({ from, to, label, kind: 'flux', dotted });
 
-    for (const a of left)
-      for (const b of right) {
-        if (back) add(b, a);
-        else add(a, b);
+    for (const first of left)
+      for (const second of right) {
+        if (back) add(second, first);
+        else add(first, second);
 
-        if (both) add(b, a);
+        if (both) add(second, first);
       }
   }
 
@@ -203,7 +208,7 @@ class LineReader {
   }
 
   /** `A@{ shape: cyl, label: "Base" }` */
-  private readAttributes(node: DNode): void {
+  private readAttributes(node: LayoutNode): void {
     const end = this.text.indexOf(ATTRIBUTES_CLOSE, this.position);
 
     if (end < 0) this.fail('« @{ » non fermé');
@@ -217,7 +222,7 @@ class LineReader {
   }
 
   /** `A[Base]`, `A((Base))`… : la première forme ouverte ici et refermée plus loin. */
-  private readShape(node: DNode): void {
+  private readShape(node: LayoutNode): void {
     for (const [open, close, shape] of SHAPES) {
       if (!this.text.startsWith(open, this.position)) continue;
 
@@ -237,9 +242,9 @@ class LineReader {
   private findOutsideQuotes(searched: string, from: number): number | undefined {
     let quoted = false;
 
-    for (let i = from; i < this.text.length; i++) {
-      if (!quoted && this.text.startsWith(searched, i)) return i;
-      if (this.text[i] === '"') quoted = !quoted;
+    for (let index = from; index < this.text.length; index++) {
+      if (!quoted && this.text.startsWith(searched, index)) return index;
+      if (this.text[index] === '"') quoted = !quoted;
     }
 
     return undefined;

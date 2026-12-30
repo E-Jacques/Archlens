@@ -4,18 +4,18 @@ import type { Confidence, PatternRole, LayerViolation, TypeKind } from '@archlen
 import type { PatternCard } from '@archlens/core/patterns/catalog.ts';
 import type { Part as TouchPart, TouchedLink } from '@archlens/core/review/delta.ts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { Ico, type IconName } from '../lib/icons.tsx';
-import { capital, lastOf, n, uniq } from '../lib/text.ts';
+import { Icon, type IconName } from '../lib/icons.tsx';
+import { capital, lastOf, counted, unique } from '../lib/text.ts';
 import { Term } from '../lib/pop.tsx';
-import { inE, KIND, outE, packagesOf, typesOf, VERB } from './classes.ts';
+import { incomingEdges, KIND, outgoingEdges, packagesOf, typesOf, VERB } from './classes.ts';
 import {
-  D,
+  DELTA,
   packages,
   points,
   projects,
-  R,
+  REVIEW,
   types,
-  V,
+  VIEW,
   type DeltaLink,
   type Relation,
   type Touch,
@@ -26,8 +26,8 @@ import {
 } from './data.ts';
 import { memberKey, typeKey } from './remarks.tsx';
 import { membersOf, type Member } from './members.ts';
-import { kindLabel, linesOf, mname, touchedMods, touches, touchesFor, touchesOf } from './delta.ts';
-import { last, pname, stackOf, statusOf, systemOf, systems } from './map.ts';
+import { kindLabel, linesOf, moduleName, touchedModules, touches, touchesFor, touchesOf } from './delta.ts';
+import { last, projectName, stackOf, statusOf, systemOf, systems } from './map.ts';
 import { pick, pickOnly, TouchRow } from './overview.tsx';
 import {
   Link,
@@ -35,7 +35,7 @@ import {
   Sign,
   SIGNS,
   Some,
-  Stat,
+  Statistic,
   Tag,
   TONES,
   TypeChips,
@@ -70,37 +70,38 @@ const kinds = KIND;
 
 /** Le panneau de droite, ou du bas sur un téléphone. Il reste dans la page, caché quand rien n'est ouvert. */
 export function SheetPane() {
-  const { el, knob } = useDrawer(
+  const { el: element, knob } = useDrawer(
     'moitié',
-    (d) => {
-      ui.sheet = d;
+    (drawer) => {
+      ui.sheet = drawer;
     },
     { onclose: () => closeSheet() },
   );
 
-  const s = ui.trail.at(-1);
+  const sheet = ui.trail.at(-1);
   const was = useRef(0);
 
   useLayoutEffect(() => {
-    document.body.classList.toggle('avec-fiche', !!s);
+    document.body.classList.toggle('avec-fiche', !!sheet);
 
-    if (s) {
-      const e = el.current!;
+    if (sheet) {
+      const otherElement = element.current!;
 
-      e.scrollTop = 0;
-      ui.sheet!.to(s.full ? 'plein' : was.current ? ui.sheet!.stage() : 'moitié');
-      e.focus({ preventScroll: true });
-      if (s.spot) e.querySelector(`.${s.spot}`)?.scrollIntoView({ block: 'start' });
-      if (s.full) requestAnimationFrame(() => e.querySelector('.ici')?.scrollIntoView({ block: 'center' }));
+      otherElement.scrollTop = 0;
+      ui.sheet!.to(sheet.full ? 'plein' : was.current ? ui.sheet!.stage() : 'moitié');
+      otherElement.focus({ preventScroll: true });
+      if (sheet.spot) otherElement.querySelector(`.${sheet.spot}`)?.scrollIntoView({ block: 'start' });
+      if (sheet.full)
+        requestAnimationFrame(() => otherElement.querySelector('.ici')?.scrollIntoView({ block: 'center' }));
     }
 
     was.current = ui.trail.length;
-  }, [s]);
+  }, [sheet]);
 
   return (
-    <aside class="fiche" role="dialog" aria-label="Fiche" hidden={!s} tabIndex={-1} ref={el}>
+    <aside class="fiche" role="dialog" aria-label="Fiche" hidden={!sheet} tabIndex={-1} ref={element}>
       <SheetTop knob={knob} />
-      {s?.body()}
+      {sheet?.body()}
     </aside>
   );
 }
@@ -110,7 +111,7 @@ function SheetTop({ knob }: { knob: VNode }) {
     <div class="fiche-haut">
       {ui.trail.length > 1 ? (
         <button class="fant" onClick={backSheet}>
-          <Ico name="back" size={18} />
+          <Icon name="back" size={18} />
           Retour
         </button>
       ) : (
@@ -118,7 +119,7 @@ function SheetTop({ knob }: { knob: VNode }) {
       )}
       {knob}
       <button class="fant" onClick={() => closeSheet()} aria-label="Fermer">
-        <Ico name="close" />
+        <Icon name="close" />
       </button>
     </div>
   );
@@ -132,17 +133,17 @@ interface TieRowProps {
   via?: 'from' | 'to';
 }
 
-function TieRow({ tie: t, side, act, via }: TieRowProps) {
+function TieRow({ tie: tie, side, act: action, via }: TieRowProps) {
   return (
-    <button class={`lien${t.alert ? ' pb' : ''}`} onClick={() => act(t[side])}>
-      <b>{pname(t[side])}</b>
-      <span class="soft">{via ? `${t.text}, via ${pname(t[via])}` : t.text}</span>
-      {t.alert ? (
+    <button class={`lien${tie.alert ? ' pb' : ''}`} onClick={() => action(tie[side])}>
+      <b>{projectName(tie[side])}</b>
+      <span class="soft">{via ? `${tie.text}, via ${projectName(tie[via])}` : tie.text}</span>
+      {tie.alert ? (
         <span class="mal alerte">
-          <Ico name="haute" size={18} />
-          {t.alert}
+          <Icon name="haute" size={18} />
+          {tie.alert}
         </span>
-      ) : t.isNew ? (
+      ) : tie.isNew ? (
         <Tag>nouveau</Tag>
       ) : null}
     </button>
@@ -153,7 +154,7 @@ export const TieList = ({
   of,
   side,
   none,
-  act,
+  act: action,
   via,
   max = 8,
 }: {
@@ -167,7 +168,7 @@ export const TieList = ({
   <div class="liens">
     {of.length ? (
       <Some of={of} max={max}>
-        {(t, i) => <TieRow key={i} tie={t} side={side} act={act} via={via} />}
+        {(tie, index) => <TieRow key={index} tie={tie} side={side} act={action} via={via} />}
       </Some>
     ) : (
       <p class="soft">{none}</p>
@@ -175,31 +176,32 @@ export const TieList = ({
   </div>
 );
 
-const PointRow = ({ entry: p }: { entry: Point }) => (
-  <button class="lien pb" onClick={() => go('revue', String(points.indexOf(p) + 1))}>
+const PointRow = ({ entry: entry }: { entry: Point }) => (
+  <button class="lien pb" onClick={() => go('revue', String(points.indexOf(entry) + 1))}>
     <span class="mal">
-      <Ico name={p.f.severity as IconName} size={18} />
+      <Icon name={entry.f.severity as IconName} size={18} />
     </span>
-    <span class="grow">{p.f.title}</span>
+    <span class="grow">{entry.f.title}</span>
   </button>
 );
 
 const Alerts = ({ of }: { of: Point[] }) =>
   of.length ? (
     <Part title="À examiner">
-      {of.slice(0, MOST.patterns).map((p) => (
-        <PointRow key={p.i} entry={p} />
+      {of.slice(0, MOST.patterns).map((entry) => (
+        <PointRow key={entry.i} entry={entry} />
       ))}
     </Part>
   ) : null;
 
-const about = (ids: string[]) => points.filter(({ f }) => f.modules.some((m) => ids.includes(m)));
+const about = (ids: string[]) =>
+  points.filter(({ f: finding }) => finding.modules.some((moduleId) => ids.includes(moduleId)));
 
 function Files({ ids }: { ids: string[] }) {
-  const fs = R ? R.files.filter((f) => ids.includes(f.project)) : [];
-  const xs = fs.filter((f) => toRead.includes(f));
+  const files = REVIEW ? REVIEW.files.filter((file) => ids.includes(file.project)) : [];
+  const items = files.filter((file) => toRead.includes(file));
 
-  if (!fs.length) return null;
+  if (!files.length) return null;
 
   const mark = (path: string, on: boolean) => {
     if (on) saved.read[path] = true;
@@ -211,22 +213,22 @@ function Files({ ids }: { ids: string[] }) {
   return (
     <section class="part fichiers">
       <h3>Fichiers modifiés à lire</h3>
-      {xs.map((f) => (
-        <label key={f.path} class="lu-ligne">
+      {items.map((item) => (
+        <label key={item.path} class="lu-ligne">
           <input
             type="checkbox"
-            checked={!!saved.read[f.path]}
-            onChange={(e) => mark(f.path, e.currentTarget.checked)}
+            checked={!!saved.read[item.path]}
+            onChange={(event) => mark(item.path, event.currentTarget.checked)}
           />
           <span class="grow">
-            <b title={f.path}>{lastOf(f.path)}</b>
-            <span class="soft">{`${f.reasons.slice(0, 2).join(' ; ') || 'fichier nouveau'}${f.reasons.length > 2 ? ` ; +${f.reasons.length - 2}` : ''}`}</span>
+            <b title={item.path}>{lastOf(item.path)}</b>
+            <span class="soft">{`${item.reasons.slice(0, 2).join(' ; ') || 'fichier nouveau'}${item.reasons.length > 2 ? ` ; +${item.reasons.length - 2}` : ''}`}</span>
           </span>
-          <span class="soft">{`+${f.added} −${f.removed}`}</span>
+          <span class="soft">{`+${item.added} −${item.removed}`}</span>
         </label>
       ))}
-      {fs.length > xs.length ? (
-        <p class="soft">{`${n(fs.length - xs.length, 'autre fichier change', 'autres fichiers changent')} sans effet sur la structure.`}</p>
+      {files.length > items.length ? (
+        <p class="soft">{`${counted(files.length - items.length, 'autre fichier change', 'autres fichiers changent')} sans effet sur la structure.`}</p>
       ) : null}
     </section>
   );
@@ -236,7 +238,7 @@ const ClassesLink = ({ at, count, what }: { at: string; count: number; what: str
   <button class="cta" onClick={() => go('modules', at, count ? 'classes' : undefined)}>
     {count ? (
       <>
-        <Ico name="classes" />
+        <Icon name="classes" />
         {`Voir l’architecture ${count > 1 ? `des ${count} classes` : 'de sa classe'}`}
       </>
     ) : (
@@ -252,30 +254,30 @@ function OnGitHub({ path }: { path: string }) {
   useEffect(() => {
     globalThis.crypto?.subtle
       ?.digest('SHA-256', new TextEncoder().encode(path))
-      .then((d) =>
+      .then((bytes) =>
         setAt(
-          `#diff-${[...new Uint8Array(d)].map((x) => x.toString(HEXADECIMAL).padStart(2, '0')).join('')}`,
+          `#diff-${[...new Uint8Array(bytes)].map((x) => x.toString(HEXADECIMAL).padStart(2, '0')).join('')}`,
         ),
       )
       .catch(() => {});
   }, [path]);
 
-  return V.pr ? (
-    <a class="btn" href={`${V.pr.url}/files${at}`} target="_blank" rel="noopener">
+  return VIEW.pr ? (
+    <a class="btn" href={`${VIEW.pr.url}/files${at}`} target="_blank" rel="noopener">
       Lire le code sur GitHub
-      <Ico name="out" size={18} />
+      <Icon name="out" size={18} />
     </a>
   ) : null;
 }
 
-const LinkRow = ({ link: l, out }: { link: DeltaLink; out?: boolean }) => (
-  <button class={`lien ${TONES[l.status]}`} onClick={() => showLink(l)}>
-    <Sign of={l.status} />
-    <b>{mname(l[out ? 'to' : 'from'])}</b>
-    <span class="soft">{l.labels.slice(0, MOST.labels).join(', ')}</span>
-    {l.broken ? (
+const LinkRow = ({ link: link, out }: { link: DeltaLink; out?: boolean }) => (
+  <button class={`lien ${TONES[link.status]}`} onClick={() => showLink(link)}>
+    <Sign of={link.status} />
+    <b>{moduleName(link[out ? 'to' : 'from'])}</b>
+    <span class="soft">{link.labels.slice(0, MOST.labels).join(', ')}</span>
+    {link.broken ? (
       <span class="mal alerte">
-        <Ico name="haute" size={18} />
+        <Icon name="haute" size={18} />
         Rupture
       </span>
     ) : null}
@@ -289,75 +291,75 @@ export function showTouch(id: string, move = false): void {
   if (touches.has(id)) openSheet({ select: id, body: () => <TouchSheet touch={touches.get(id)!} /> }, move);
 }
 
-function TouchSheet({ touch: t }: { touch: Touch }) {
-  const { id } = t;
-  const es = D!.edges.filter((e) => e.from === id || e.to === id);
-  const near = points.filter(({ f }) => touchesFor(f, true).includes(t));
+function TouchSheet({ touch: touch }: { touch: Touch }) {
+  const { id } = touch;
+  const edges = DELTA!.edges.filter((edge) => edge.from === id || edge.to === id);
+  const near = points.filter(({ f: finding }) => touchesFor(finding, true).includes(touch));
 
-  const users = uniq((inE.get(id) ?? []).map((e) => e[0]))
-    .filter((x) => x !== id)
-    .map((x) => types.get(x))
+  const users = unique((incomingEdges.get(id) ?? []).map((edge) => edge[0]))
+    .filter((item) => item !== id)
+    .map((item) => types.get(item))
     .filter(Boolean) as TypeRow[];
 
-  const lines = linesOf(t);
+  const lines = linesOf(touch);
 
   return (
     <>
-      <TouchHead touch={t} />
-      {t.alert ? <p class="encadre-mal">{t.alert}</p> : null}
+      <TouchHead touch={touch} />
+      {touch.alert ? <p class="encadre-mal">{touch.alert}</p> : null}
       <Alerts of={near} />
-      <TouchParts touch={t} lines={lines} />
-      <TouchLinks edges={es} id={id} />
+      <TouchParts touch={touch} lines={lines} />
+      <TouchLinks edges={edges} id={id} />
       {users.length ? (
         <Part title={`Qui s’en sert (${users.length})`}>
           <TypeChips of={users} max={10} />
         </Part>
-      ) : t.hasType ? (
+      ) : touch.hasType ? (
         <Part title="Qui s’en sert">
           <p class="soft">Aucune autre classe de ce dépôt.</p>
         </Part>
       ) : null}
       <div class="locs">
-        <Where at={t} />
+        <Where at={touch} />
       </div>
-      <TouchActions id={id} touch={t} />
+      <TouchActions id={id} touch={touch} />
     </>
   );
 }
 
-function TouchHead({ touch: t }: { touch: Touch }) {
+function TouchHead({ touch: touch }: { touch: Touch }) {
   return (
     <Header>
-      <Stat of={t.status} />
-      <h2 class="nom">{t.name}</h2>
+      <Statistic of={touch.status} />
+      <h2 class="nom">{touch.name}</h2>
       <p class="soft">
-        {`${capital(kindLabel(t))} de `}
-        <Link onClick={() => showChanges(t.project)}>{mname(t.project)}</Link>
-        {t.package ? `, package ${last(t.package)}` : ''}
+        {`${capital(kindLabel(touch))} de `}
+        <Link onClick={() => showChanges(touch.project)}>{moduleName(touch.project)}</Link>
+        {touch.package ? `, package ${last(touch.package)}` : ''}
       </p>
-      {t.from ? <p class="soft">{`Vient de ${t.from}`}</p> : null}
+      {touch.from ? <p class="soft">{`Vient de ${touch.from}`}</p> : null}
     </Header>
   );
 }
 
-function TouchParts({ touch: t, lines }: { touch: Touch; lines: TouchPart[] }) {
-  return t.parts.length ? (
+function TouchParts({ touch: touch, lines }: { touch: Touch; lines: TouchPart[] }) {
+  return touch.parts.length ? (
     <Part title="Ce qui change">
       <ul class="parts">
-        {t.parts.map((p, i) => (
-          <li key={i} class={p.status ? TONES[p.status] : undefined}>
-            {p.status ? <Sign of={p.status} /> : null}
+        {touch.parts.map((part, index) => (
+          <li key={index} class={part.status ? TONES[part.status] : undefined}>
+            {part.status ? <Sign of={part.status} /> : null}
             <span class="grow">
-              {p.status ? <code>{p.text}</code> : <span>{p.text}</span>}
-              {(p.notes ?? []).map((x) => (
-                <span class="soft">{x}</span>
+              {part.status ? <code>{part.text}</code> : <span>{part.text}</span>}
+              {(part.notes ?? []).map((note) => (
+                <span class="soft">{note}</span>
               ))}
             </span>
           </li>
         ))}
       </ul>
     </Part>
-  ) : t.status === 'ajouté' && lines.length ? (
+  ) : touch.status === 'ajouté' && lines.length ? (
     <Part title="Ce qu’il apporte">
       <p>{lines[0].text}</p>
     </Part>
@@ -365,26 +367,26 @@ function TouchParts({ touch: t, lines }: { touch: Touch; lines: TouchPart[] }) {
 }
 
 function TouchLinks({
-  edges: es,
+  edges: edges,
   id,
 }: {
   edges: { from: string; to: string; kind: string; status: Status }[];
   id: string;
 }) {
-  return es.length ? (
+  return edges.length ? (
     <Part title="Liens qui changent">
       <ul class="parts">
-        {es.map((e, i) => {
-          const out = e.from === id;
-          const o = touches.get(out ? e.to : e.from)!;
+        {edges.map((edge, index) => {
+          const out = edge.from === id;
+          const touch = touches.get(out ? edge.to : edge.from)!;
 
           return (
-            <li key={i} class={TONES[e.status]}>
-              <Sign of={e.status} />
+            <li key={index} class={TONES[edge.status]}>
+              <Sign of={edge.status} />
               <span class="grow">
                 <span>
-                  {`${verb[e.kind][out ? 0 : 1]} `}
-                  <Link onClick={() => pick(o)}>{o.name}</Link>
+                  {`${verb[edge.kind][out ? 0 : 1]} `}
+                  <Link onClick={() => pick(touch)}>{touch.name}</Link>
                 </span>
               </span>
             </li>
@@ -395,53 +397,56 @@ function TouchLinks({
   ) : null;
 }
 
-function TouchActions({ id, touch: t }: { id: string; touch: Touch }) {
+function TouchActions({ id, touch: touch }: { id: string; touch: Touch }) {
   return (
     <div class="puces">
       {classOf.has(id) && !(inClasses() && screen() === 'synthese') ? (
         <button class="btn" onClick={() => toClasses(undefined, id)}>
-          <Ico name="classes" />
+          <Icon name="classes" />
           Voir dans le diagramme
         </button>
       ) : null}
-      {t.hasType ? (
+      {touch.hasType ? (
         <button class="btn" onClick={() => showType(id)}>
           Toute la classe
         </button>
       ) : null}
-      <OnGitHub path={t.file} />
+      <OnGitHub path={touch.file} />
     </div>
   );
 }
 
 export function showChanges(id: string, move = false): void {
-  if (touchedMods.has(id)) openSheet({ select: id, body: () => <ChangesSheet id={id} /> }, move);
+  if (touchedModules.has(id)) openSheet({ select: id, body: () => <ChangesSheet id={id} /> }, move);
   else showProject(id);
 }
 
 function ChangesSheet({ id }: { id: string }) {
-  const m = touchedMods.get(id)!;
-  const xs = touchesOf(id) as Touch[];
-  const [ins, outs] = [D!.links.filter((l) => l.to === id), D!.links.filter((l) => l.from === id)];
+  const module = touchedModules.get(id)!;
+  const touches = touchesOf(id) as Touch[];
+  const [incoming, outgoing] = [
+    DELTA!.links.filter((link) => link.to === id),
+    DELTA!.links.filter((link) => link.from === id),
+  ];
 
   return (
     <>
       <Header>
-        {m.status ? <Stat of={m.status} /> : <Tag>inchangé</Tag>}
-        <h2 class="nom">{m.name}</h2>
+        {module.status ? <Statistic of={module.status} /> : <Tag>inchangé</Tag>}
+        <h2 class="nom">{module.name}</h2>
         <p class="soft">
-          {m.status
-            ? n(xs.length, 'élément touché', 'éléments touchés')
+          {module.status
+            ? counted(touches.length, 'élément touché', 'éléments touchés')
             : 'Ce module ne change pas, mais un de ses liens change.'}
         </p>
       </Header>
       <Alerts of={about([id])} />
-      <ModuleChanges touches={xs} />
-      <LinksOut outs={outs} />
-      <LinksIn incoming={ins} />
+      <ModuleChanges touches={touches} />
+      <LinksOut outs={outgoing} />
+      <LinksIn incoming={incoming} />
       {umlClasses(id).length && !(inClasses() && ui.umlOf === id) ? (
         <button class="btn" onClick={() => toClasses(id)}>
-          <Ico name="classes" />
+          <Icon name="classes" />
           Diagramme de ses classes touchées
         </button>
       ) : null}
@@ -454,36 +459,36 @@ function ChangesSheet({ id }: { id: string }) {
   );
 }
 
-function ModuleChanges({ touches: xs }: { touches: Touch[] }) {
-  return xs.length ? (
+function ModuleChanges({ touches: touches }: { touches: Touch[] }) {
+  return touches.length ? (
     <Part title="Ce qui change">
       <div>
-        {xs.map((t) => (
-          <TouchRow key={t.id} touch={t} />
+        {touches.map((touch) => (
+          <TouchRow key={touch.id} touch={touch} />
         ))}
       </div>
     </Part>
   ) : null;
 }
 
-function LinksOut({ outs }: { outs: TouchedLink[] }) {
-  return outs.length ? (
+function LinksOut({ outs: outgoing }: { outs: TouchedLink[] }) {
+  return outgoing.length ? (
     <Part title="Vers d’autres modules">
       <div class="liens">
-        {outs.map((l, i) => (
-          <LinkRow key={i} link={l} out />
+        {outgoing.map((link, index) => (
+          <LinkRow key={index} link={link} out />
         ))}
       </div>
     </Part>
   ) : null;
 }
 
-function LinksIn({ incoming: ins }: { incoming: TouchedLink[] }) {
-  return ins.length ? (
+function LinksIn({ incoming: incoming }: { incoming: TouchedLink[] }) {
+  return incoming.length ? (
     <Part title="Depuis d’autres modules">
       <div class="liens">
-        {ins.map((l, i) => (
-          <LinkRow key={i} link={l} />
+        {incoming.map((link, index) => (
+          <LinkRow key={index} link={link} />
         ))}
       </div>
     </Part>
@@ -499,19 +504,19 @@ const WERE: Record<string, string> = {
 };
 
 /** Une relation entre deux classes, en toutes lettres. */
-export function showRelation(r: Relation): void {
-  const [a, b] = [classOf.get(r.from)!, classOf.get(r.to)!];
+export function showRelation(relation: Relation): void {
+  const [classNode, after] = [classOf.get(relation.from)!, classOf.get(relation.to)!];
 
-  const One = ({ classNode: c }: { classNode: typeof a }) => (
+  const One = ({ classNode: otherClassNode }: { classNode: typeof classNode }) => (
     <button
       class="puce"
       onClick={() => {
-        pickOnly(c);
-        ui.map?.select?.(c.id);
+        pickOnly(otherClassNode);
+        ui.map?.select?.(otherClassNode.id);
       }}
     >
-      {c.name}
-      {c.status ? <span class="soft">{` ${c.status}`}</span> : null}
+      {otherClassNode.name}
+      {otherClassNode.status ? <span class="soft">{` ${otherClassNode.status}`}</span> : null}
     </button>
   );
 
@@ -519,17 +524,17 @@ export function showRelation(r: Relation): void {
     body: () => (
       <>
         <Header>
-          {r.status ? <Stat of={r.status} /> : <Tag>inchangé</Tag>}
-          <h2 class="nom">{`${a.name} → ${b.name}`}</h2>
+          {relation.status ? <Statistic of={relation.status} /> : <Tag>inchangé</Tag>}
+          <h2 class="nom">{`${classNode.name} → ${after.name}`}</h2>
           <p class="soft">Relation entre deux classes</p>
         </Header>
-        <p>{`${a.name} ${(r.status === 'retiré' ? WERE : verbed)[r.kind]} ${b.name}.${r.was ? ` Avant, ${a.name} ${verbed[r.was]} ${b.name}.` : ''}`}</p>
-        {a.project !== b.project ? (
-          <p class="soft">{`Elle relie deux modules : ${mname(a.project)} et ${mname(b.project)}.`}</p>
+        <p>{`${classNode.name} ${(relation.status === 'retiré' ? WERE : verbed)[relation.kind]} ${after.name}.${relation.was ? ` Avant, ${classNode.name} ${verbed[relation.was]} ${after.name}.` : ''}`}</p>
+        {classNode.project !== after.project ? (
+          <p class="soft">{`Elle relie deux modules : ${moduleName(classNode.project)} et ${moduleName(after.project)}.`}</p>
         ) : null}
         <div class="puces">
-          <One classNode={a} />
-          <One classNode={b} />
+          <One classNode={classNode} />
+          <One classNode={after} />
         </div>
       </>
     ),
@@ -550,33 +555,37 @@ const CODE: Record<string, string> = {
   déclarait: 'le déclarait dans sa configuration',
 };
 
-export function showLink(l: DeltaLink): void {
+export function showLink(link: DeltaLink): void {
   openSheet({
     body: () => (
       <>
         <Header>
-          <Stat of={l.status} />
-          <h2 class="nom">{`${mname(l.from)} → ${mname(l.to)}`}</h2>
-          <p class="soft">{LINKS[l.kind]}</p>
+          <Statistic of={link.status} />
+          <h2 class="nom">{`${moduleName(link.from)} → ${moduleName(link.to)}`}</h2>
+          <p class="soft">{LINKS[link.kind]}</p>
         </Header>
-        {l.broken ? (
-          <p class="encadre-mal">{`Le lien est coupé d’un côté seulement : ${mname(l.kind === 'message' ? l.to : l.from)} s’en sert encore.`}</p>
+        {link.broken ? (
+          <p class="encadre-mal">{`Le lien est coupé d’un côté seulement : ${moduleName(link.kind === 'message' ? link.to : link.from)} s’en sert encore.`}</p>
         ) : null}
-        <Alerts of={points.filter(({ f }) => f.modules.includes(l.from) && f.modules.includes(l.to))} />
-        <Part title={l.kind === 'code' ? 'Nature' : 'Ce qui passe'}>
+        <Alerts
+          of={points.filter(
+            ({ f: finding }) => finding.modules.includes(link.from) && finding.modules.includes(link.to),
+          )}
+        />
+        <Part title={link.kind === 'code' ? 'Nature' : 'Ce qui passe'}>
           <ul class="parts">
-            {l.labels.map((x) => (
-              <li key={x} class={TONES[l.status]}>
-                <b class="signe">{SIGNS[l.status]}</b>
-                <code>{l.kind === 'code' ? (CODE[x] ?? x) : x}</code>
+            {link.labels.map((label) => (
+              <li key={label} class={TONES[link.status]}>
+                <b class="signe">{SIGNS[link.status]}</b>
+                <code>{link.kind === 'code' ? (CODE[label] ?? label) : label}</code>
               </li>
             ))}
           </ul>
         </Part>
         <div class="puces">
-          {[l.from, l.to].map((m) => (
-            <button key={m} class="puce" onClick={() => showChanges(m)}>
-              {mname(m)}
+          {[link.from, link.to].map((moduleId) => (
+            <button key={moduleId} class="puce" onClick={() => showChanges(moduleId)}>
+              {moduleName(moduleId)}
             </button>
           ))}
         </div>
@@ -587,50 +596,52 @@ export function showLink(l: DeltaLink): void {
 
 // ---------------------------------------------------------------- Dépôt
 export function showProject(id: string, spot?: string): void {
-  const p = projects.get(id);
+  const project = projects.get(id);
 
-  if (p) {
-    if (p.files) openSheet({ spot, body: () => <ProjectSheet id={id} /> });
+  if (project) {
+    if (project.files) openSheet({ spot, body: () => <ProjectSheet id={id} /> });
     else showSystem(id);
   }
 }
 
 function ProjectSheet({ id }: { id: string }) {
-  const p = projects.get(id)!;
-  const s = statusOf(id);
+  const project = projects.get(id)!;
+  const text = statusOf(id);
   const home = systemOf.get(id)!;
 
-  const pats = V.patterns.filter(
-    (x) => !x.missing && (x.project === id || x.roles.some((r) => types.get(r.typeId!)?.project === id)),
+  const patterns = VIEW.patterns.filter(
+    (pattern) =>
+      !pattern.missing &&
+      (pattern.project === id || pattern.roles.some((role) => types.get(role.typeId!)?.project === id)),
   );
 
-  const pk = packagesOf(id);
+  const packages = packagesOf(id);
 
   return (
     <>
       <Header>
         <p class="soft">
-          <Link onClick={() => showSystem(home)}>{systems.get(home)?.name ?? V.repo}</Link>
+          <Link onClick={() => showSystem(home)}>{systems.get(home)?.name ?? VIEW.repo}</Link>
           {`, ${stackOf([id])}`}
         </p>
-        <h2 class="nom">{p.name}</h2>
-        {s ? <Stat of={s} /> : null}
-        <p class="gros">{describe(p)}</p>
+        <h2 class="nom">{project.name}</h2>
+        {text ? <Statistic of={text} /> : null}
+        <p class="gros">{describe(project)}</p>
       </Header>
-      <ClassesLink at={`m:${id}`} count={p.types} what="ce module" />
+      <ClassesLink at={`m:${id}`} count={project.types} what="ce module" />
       <Alerts of={about([id])} />
       <ProjectUses id={id} />
       <Part title="Sur qui il s’appuie">
         <TieList
-          of={ties.filter((t) => t.from === id)}
+          of={ties.filter((tie) => tie.from === id)}
           side="to"
           none="Il ne dépend d’aucun autre module."
           act={showProject}
         />
       </Part>
       <Files ids={[id]} />
-      <ProjectClasses packages={pk} id={id} />
-      <ProjectPatterns patterns={pats} />
+      <ProjectClasses packages={packages} id={id} />
+      <ProjectPatterns patterns={patterns} />
     </>
   );
 }
@@ -639,7 +650,7 @@ function ProjectUses({ id }: { id: string }) {
   return (
     <Part title="Qui l’utilise">
       <TieList
-        of={ties.filter((t) => t.to === id)}
+        of={ties.filter((tie) => tie.to === id)}
         side="from"
         none="Personne pour l’instant."
         act={showProject}
@@ -649,7 +660,7 @@ function ProjectUses({ id }: { id: string }) {
 }
 
 function ProjectClasses({
-  packages: pk,
+  packages: packages,
   id,
 }: {
   packages: {
@@ -666,17 +677,17 @@ function ProjectClasses({
   }[];
   id: string;
 }) {
-  return pk.length ? (
+  return packages.length ? (
     <Part title="Ses classes">
-      {pk.map((k) => (
-        <div key={k.id} class="paquet">
-          <span class="soft" title={k.name}>
-            {last(k.name)}
+      {packages.map((packageView) => (
+        <div key={packageView.id} class="paquet">
+          <span class="soft" title={packageView.name}>
+            {last(packageView.name)}
           </span>
           <TypeChips
             of={(typesOf(id) as TypeRow[])
-              .filter((t) => t.package === k.name)
-              .sort((a, b) => b.fanIn - a.fanIn)}
+              .filter((node) => node.package === packageView.name)
+              .sort((first, second) => second.fanIn - first.fanIn)}
             max={8}
           />
         </div>
@@ -685,13 +696,13 @@ function ProjectClasses({
   ) : null;
 }
 
-function ProjectPatterns({ patterns: pats }: { patterns: PatternRow[] }) {
-  return pats.length ? (
+function ProjectPatterns({ patterns: patterns }: { patterns: PatternRow[] }) {
+  return patterns.length ? (
     <Part title="Patterns reconnus">
       <div class="puces">
-        {pats.slice(0, MOST.modulePatterns).map((x) => (
-          <button key={x.key} class="puce" onClick={() => go('patterns', x.key)}>
-            {x.pattern}
+        {patterns.slice(0, MOST.modulePatterns).map((pattern) => (
+          <button key={pattern.key} class="puce" onClick={() => go('patterns', pattern.key)}>
+            {pattern.pattern}
           </button>
         ))}
       </div>
@@ -700,37 +711,42 @@ function ProjectPatterns({ patterns: pats }: { patterns: PatternRow[] }) {
 }
 
 export function showSystem(id: string): void {
-  const s = system(id);
+  const otherSystem = system(id);
 
-  if (s) openSheet({ body: () => <SystemSheet system={s} /> });
+  if (otherSystem) openSheet({ body: () => <SystemSheet system={otherSystem} /> });
 }
 
-function SystemSheet({ system: s }: { system: NonNullable<ReturnType<typeof system>> }) {
-  const { by, on } = outer(s);
-  const count = s.modules.flatMap(typesOf).length;
+function SystemSheet({ system: otherSystem }: { system: NonNullable<ReturnType<typeof system>> }) {
+  const { by, on } = outer(otherSystem);
+  const count = otherSystem.modules.flatMap(typesOf).length;
 
   return (
     <>
       <Header>
         <p class="soft">
           <Term of="système">Système</Term>
-          {`, ${stackOf(s.modules)}`}
+          {`, ${stackOf(otherSystem.modules)}`}
         </p>
-        <h2 class="nom">{s.name}</h2>
-        <p class="gros">{s.description ?? `${n(s.modules.length, 'module')}, ${n(count, 'classe')}.`}</p>
+        <h2 class="nom">{otherSystem.name}</h2>
+        <p class="gros">
+          {otherSystem.description ??
+            `${counted(otherSystem.modules.length, 'module')}, ${counted(count, 'classe')}.`}
+        </p>
       </Header>
-      <ClassesLink at={`s:${s.id}`} count={count} what="ce système" />
-      <Alerts of={about(s.modules)} />
+      <ClassesLink at={`s:${otherSystem.id}`} count={count} what="ce système" />
+      <Alerts of={about(otherSystem.modules)} />
       <Part title="Ses modules">
         <div class="liens">
-          {s.modules.map((m) => {
-            const st = statusOf(m);
+          {otherSystem.modules.map((moduleId) => {
+            const status = statusOf(moduleId);
 
             return (
-              <button key={m} class="lien" onClick={() => showProject(m)}>
-                <b>{pname(m)}</b>
-                <span class="soft">{projects.get(m)!.description ?? n(typesOf(m).length, 'classe')}</span>
-                {st ? <Stat of={st} /> : null}
+              <button key={moduleId} class="lien" onClick={() => showProject(moduleId)}>
+                <b>{projectName(moduleId)}</b>
+                <span class="soft">
+                  {projects.get(moduleId)!.description ?? counted(typesOf(moduleId).length, 'classe')}
+                </span>
+                {status ? <Statistic of={status} /> : null}
               </button>
             );
           })}
@@ -742,29 +758,33 @@ function SystemSheet({ system: s }: { system: NonNullable<ReturnType<typeof syst
       <Part title="Sur qui il s’appuie">
         <TieList of={on} side="to" none="Il ne dépend d’aucun autre système." act={showProject} via="from" />
       </Part>
-      <Files ids={s.modules} />
+      <Files ids={otherSystem.modules} />
     </>
   );
 }
 
 export function showType(id: string, move = false): void {
-  const t = types.get(id);
+  const node = types.get(id);
 
-  if (t) openSheet({ select: move ? id : undefined, body: () => <TypeSheet node={t} /> }, move);
+  if (node) openSheet({ select: move ? id : undefined, body: () => <TypeSheet node={node} /> }, move);
 }
 
 const Members = ({ title, of, id }: { title: string; of: Member[]; id: string }) =>
   of.length ? (
     <Part title={title}>
       <ul class="membres">
-        {of.map((m, i) => (
-          <li key={i} data-cible={memberKey(id, m.text)} class={m.status ? TONES[m.status] : undefined}>
-            {m.status ? <Sign of={m.status} /> : null}
+        {of.map((member, index) => (
+          <li
+            key={index}
+            data-cible={memberKey(id, member.text)}
+            class={member.status ? TONES[member.status] : undefined}
+          >
+            {member.status ? <Sign of={member.status} /> : null}
             <span class="grow">
-              <code>{m.text}</code>
-              {m.notes?.map((x) => (
-                <span key={x} class="soft">
-                  {x}
+              <code>{member.text}</code>
+              {member.notes?.map((note) => (
+                <span key={note} class="soft">
+                  {note}
                 </span>
               ))}
             </span>
@@ -775,14 +795,14 @@ const Members = ({ title, of, id }: { title: string; of: Member[]; id: string })
   ) : null;
 
 /** Les liens d'une classe, rangés par nature. `side` : dans quel sens les lire. */
-const linkRows = (es: TypeEdge[] | undefined, i: number, side: 0 | 1) =>
-  Object.entries(Object.groupBy(es ?? [], (e) => e[2])).map(([k, xs]) => (
-    <div key={`${side}${k}`} class="paquet">
-      <span class="soft">{verb[k][side]}</span>
+const linkRows = (edges: TypeEdge[] | undefined, index: number, side: 0 | 1) =>
+  Object.entries(Object.groupBy(edges ?? [], (edge) => edge[2])).map(([key, edges]) => (
+    <div key={`${side}${key}`} class="paquet">
+      <span class="soft">{verb[key][side]}</span>
       <TypeChips
         of={
-          uniq(xs!.map((e) => e[i]))
-            .map((x) => types.get(x))
+          unique(edges!.map((edge) => edge[index]))
+            .map((item) => types.get(item))
             .filter(Boolean) as TypeRow[]
         }
         max={10}
@@ -790,28 +810,28 @@ const linkRows = (es: TypeEdge[] | undefined, i: number, side: 0 | 1) =>
     </div>
   ));
 
-function TypeSheet({ node: t }: { node: TypeRow }) {
-  const home = `${t.project}::${t.package}`;
-  const own = membersOf(t);
-  const edges = (D?.edges ?? []).filter((e) => e.from === t.id || e.to === t.id);
+function TypeSheet({ node: node }: { node: TypeRow }) {
+  const home = `${node.project}::${node.package}`;
+  const own = membersOf(node);
+  const edges = (DELTA?.edges ?? []).filter((edge) => edge.from === node.id || edge.to === node.id);
 
   return (
     <>
-      <TypeHead node={t} />
+      <TypeHead node={node} />
       <OwnChanges own={own} />
-      <TypeLinks edges={edges} node={t} />
-      <TypePatterns node={t} />
-      {outE.has(t.id) || inE.has(t.id) ? (
+      <TypeLinks edges={edges} node={node} />
+      <TypePatterns node={node} />
+      {outgoingEdges.has(node.id) || incomingEdges.has(node.id) ? (
         <Part title="Ses liens">
-          {linkRows(outE.get(t.id), 1, 0)}
-          {linkRows(inE.get(t.id), 0, 1)}
+          {linkRows(outgoingEdges.get(node.id), 1, 0)}
+          {linkRows(incomingEdges.get(node.id), 0, 1)}
         </Part>
       ) : null}
-      <Members id={t.id} title="Ce qu’elle sait faire" of={own.methods} />
-      <Members id={t.id} title="Ce qu’elle contient" of={own.fields} />
+      <Members id={node.id} title="Ce qu’elle sait faire" of={own.methods} />
+      <Members id={node.id} title="Ce qu’elle contient" of={own.fields} />
       {packages.has(home) ? (
         <button class="btn" onClick={() => go('modules', `p:${home}`, 'classes')}>
-          <Ico name="classes" />
+          <Icon name="classes" />
           La voir parmi ses voisines
         </button>
       ) : null}
@@ -819,20 +839,20 @@ function TypeSheet({ node: t }: { node: TypeRow }) {
   );
 }
 
-function TypeHead({ node: t }: { node: TypeRow }) {
+function TypeHead({ node: node }: { node: TypeRow }) {
   return (
     <Header>
       <p class="soft">
-        {`${t.role ?? capital(kinds[t.kind] ?? t.kind)} de `}
-        <Link onClick={() => showProject(t.project)}>{pname(t.project)}</Link>
-        {`, package ${last(t.package)}`}
+        {`${node.role ?? capital(kinds[node.kind] ?? node.kind)} de `}
+        <Link onClick={() => showProject(node.project)}>{projectName(node.project)}</Link>
+        {`, package ${last(node.package)}`}
       </p>
-      <h2 class="nom" data-cible={typeKey(t.id)}>
-        {t.name}
+      <h2 class="nom" data-cible={typeKey(node.id)}>
+        {node.name}
       </h2>
-      {t.status ? <Stat of={t.status} /> : null}
+      {node.status ? <Statistic of={node.status} /> : null}
       <div class="locs">
-        <Where at={t} />
+        <Where at={node} />
       </div>
     </Header>
   );
@@ -842,14 +862,14 @@ function OwnChanges({ own }: { own: { fields: Member[]; methods: Member[]; rest:
   return own.rest.length ? (
     <Part title="Ce qui change">
       <ul class="parts">
-        {own.rest.map((p, i) => (
-          <li key={i} class={p.status ? TONES[p.status] : undefined}>
-            {p.status ? <Sign of={p.status} /> : null}
+        {own.rest.map((part, index) => (
+          <li key={index} class={part.status ? TONES[part.status] : undefined}>
+            {part.status ? <Sign of={part.status} /> : null}
             <span class="grow">
-              <code>{p.text}</code>
-              {(p.notes ?? []).map((x) => (
-                <span key={x} class="soft">
-                  {x}
+              <code>{part.text}</code>
+              {(part.notes ?? []).map((note) => (
+                <span key={note} class="soft">
+                  {note}
                 </span>
               ))}
             </span>
@@ -862,7 +882,7 @@ function OwnChanges({ own }: { own: { fields: Member[]; methods: Member[]; rest:
 
 function TypeLinks({
   edges,
-  node: t,
+  node: node,
 }: {
   edges: { from: string; to: string; kind: string; status: Status }[];
   node: TypeRow;
@@ -870,17 +890,17 @@ function TypeLinks({
   return edges.length ? (
     <Part title="Liens qui changent">
       <ul class="parts">
-        {edges.map((e, i) => {
-          const out = e.from === t.id;
-          const o = touches.get(out ? e.to : e.from);
-          const x = o ?? types.get(out ? e.to : e.from);
+        {edges.map((edge, index) => {
+          const out = edge.from === node.id;
+          const touch = touches.get(out ? edge.to : edge.from);
+          const foundNode = touch ?? types.get(out ? edge.to : edge.from);
 
-          return x ? (
-            <li key={i} class={TONES[e.status]}>
-              <Sign of={e.status} />
+          return foundNode ? (
+            <li key={index} class={TONES[edge.status]}>
+              <Sign of={edge.status} />
               <span class="grow">
-                {`${verb[e.kind][out ? 0 : 1]} `}
-                <Link onClick={() => pick(x)}>{x.name}</Link>
+                {`${verb[edge.kind][out ? 0 : 1]} `}
+                <Link onClick={() => pick(foundNode)}>{foundNode.name}</Link>
               </span>
             </li>
           ) : null;
@@ -890,16 +910,19 @@ function TypeLinks({
   ) : null;
 }
 
-function TypePatterns({ node: t }: { node: TypeRow }) {
-  return V.patterns
-    .filter((p) => !p.missing && p.roles.some((r) => r.typeId === t.id))
-    .map((p) => (
-      <Part key={p.key} title={`Son rôle : ${p.roles.find((r) => r.typeId === t.id)!.role}`}>
+function TypePatterns({ node: node }: { node: TypeRow }) {
+  return VIEW.patterns
+    .filter((pattern) => !pattern.missing && pattern.roles.some((role) => role.typeId === node.id))
+    .map((pattern) => (
+      <Part
+        key={pattern.key}
+        title={`Son rôle : ${pattern.roles.find((role) => role.typeId === node.id)!.role}`}
+      >
         <p>
-          <b>{p.pattern}</b>
-          {`. ${p.card.intent}`}
+          <b>{pattern.pattern}</b>
+          {`. ${pattern.card.intent}`}
         </p>
-        <Link onClick={() => go('patterns', p.key)}>Voir comment ce pattern fonctionne ici</Link>
+        <Link onClick={() => go('patterns', pattern.key)}>Voir comment ce pattern fonctionne ici</Link>
       </Part>
     ));
 }

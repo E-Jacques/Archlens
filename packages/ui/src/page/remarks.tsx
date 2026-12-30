@@ -5,9 +5,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { remarksFile, scopeOf, type Remark, type Target } from '@archlens/core/remarks.ts';
 import { copy, save as store, toast } from '../lib/actions.ts';
 import { HOST } from '../lib/host.ts';
-import { Ico } from '../lib/icons.tsx';
-import { n } from '../lib/text.ts';
-import { byId, D, projects, types, V, type TypeRow } from './data.ts';
+import { Icon } from '../lib/icons.tsx';
+import { counted } from '../lib/text.ts';
+import { byId, DELTA, projects, types, VIEW, type TypeRow } from './data.ts';
 import { Modal } from './parts.tsx';
 import { persist, repaint, saved, ui } from './state.ts';
 
@@ -24,12 +24,12 @@ const METHOD_SIGNATURE = /^[^:]*\(/;
 const CLOSING_PARENTHESIS = /\)$/;
 const EMPTY_CALL = /\(\)$/;
 
-const touches = byId(D?.touches ?? []);
+const touches = byId(DELTA?.touches ?? []);
 
 export const remarks = (): Remark[] => (saved.remarks ??= []);
 
 // ---------------------------------------------------------------- Ce que désigne une clé
-const nameOf = (s: string) => MEMBER_NAME.exec(s)?.[1].trim() ?? s;
+const nameOf = (text: string) => MEMBER_NAME.exec(text)?.[1].trim() ?? text;
 
 export const typeKey = (id: string): string => `t:${id}`;
 export const memberKey = (id: string, text: string): string =>
@@ -39,9 +39,14 @@ export const placeKey = (at: { file: string; line: number }, name: string): stri
   `e:${at.file}|${at.line}|${name}`;
 
 /** Une méthode ou une propriété de la classe `owner`. */
-function memberTarget(name: string, owner: Target, t: TypeRow | undefined, c: Touch | undefined): Target {
-  const at = t?.lines[name];
-  const own = c?.parts.find((p) => memberKey('', p.text).endsWith(`|${name}`))?.status;
+function memberTarget(
+  name: string,
+  owner: Target,
+  node: TypeRow | undefined,
+  touch: Touch | undefined,
+): Target {
+  const at = node?.lines[name];
+  const own = touch?.parts.find((part) => memberKey('', part.text).endsWith(`|${name}`))?.status;
 
   return {
     nature: CLOSING_PARENTHESIS.test(name) ? 'méthode' : 'propriété',
@@ -59,9 +64,9 @@ function targetOf(key: string): Target | undefined {
   const id = key.slice(2);
 
   if (key[0] === 'p') {
-    const p = projects.get(id);
+    const project = projects.get(id);
 
-    return p && { nature: 'module', nom: p.name, fichier: p.manifest };
+    return project && { nature: 'module', nom: project.name, fichier: project.manifest };
   }
 
   if (key[0] === 'e') {
@@ -71,31 +76,33 @@ function targetOf(key: string): Target | undefined {
   }
 
   const cut = key[0] === 'm' ? id.lastIndexOf('|') : id.length;
-  const t = types.get(id.slice(0, cut));
-  const c = touches.get(id.slice(0, cut));
-  const x = t ?? c;
+  const node = types.get(id.slice(0, cut));
+  const touch = touches.get(id.slice(0, cut));
+  const otherNode = node ?? touch;
 
-  if (!x) return undefined;
-  const module = projects.get(x.project)?.name;
-  const statut = c?.status ?? t?.status;
+  if (!otherNode) return undefined;
+  const module = projects.get(otherNode.project)?.name;
+  const statut = touch?.status ?? node?.status;
 
   const whole: Target = {
     nature:
-      t || c?.hasType
+      node || touch?.hasType
         ? 'classe'
-        : c!.kind === 'fichier' || c!.kind === 'configuration'
+        : touch!.kind === 'fichier' || touch!.kind === 'configuration'
           ? 'fichier'
           : 'fonction',
-    nom: x.name,
+    nom: otherNode.name,
     module,
-    fichier: x.file,
-    ...(statut === 'retiré' || !x.line ? {} : { ligne: x.line, ...(c?.endLine ? { fin: c.endLine } : {}) }),
+    fichier: otherNode.file,
+    ...(statut === 'retiré' || !otherNode.line
+      ? {}
+      : { ligne: otherNode.line, ...(touch?.endLine ? { fin: touch.endLine } : {}) }),
     ...(statut ? { statut } : {}),
   };
 
   const name = id.slice(cut + 1);
 
-  return key[0] === 'm' && name ? memberTarget(name, whole, t, c) : whole;
+  return key[0] === 'm' && name ? memberTarget(name, whole, node, touch) : whole;
 }
 
 // ---------------------------------------------------------------- Ce qui est sous le pointeur
@@ -105,53 +112,72 @@ interface Spot {
   box: Box;
 }
 
-const within = (a: Box, b: Box) =>
-  a[0] >= b[0] - 1 && a[1] >= b[1] - 1 && a[0] + a[2] <= b[0] + b[2] + 1 && a[1] + a[3] <= b[1] + b[3] + 1;
+const within = (first: Box, second: Box) =>
+  first[0] >= second[0] - 1 &&
+  first[1] >= second[1] - 1 &&
+  first[0] + first[2] <= second[0] + second[2] + 1 &&
+  first[1] + first[3] <= second[1] + second[3] + 1;
 
-const meets = (a: Box, b: Box) =>
-  a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+const meets = (first: Box, second: Box) =>
+  first[0] < second[0] + second[2] &&
+  second[0] < first[0] + first[2] &&
+  first[1] < second[1] + second[3] &&
+  second[1] < first[1] + first[3];
 
-const rectOf = (e: Element): Box => {
-  const r = e.getBoundingClientRect();
+const rectangleOf = (element: Element): Box => {
+  const rectangle = element.getBoundingClientRect();
 
-  return [r.left, r.top, r.width, r.height];
+  return [rectangle.left, rectangle.top, rectangle.width, rectangle.height];
 };
 
 /** La zone de la page où l'on se trouve : une fiche ouverte cache ce qu'elle recouvre. */
 const zoneAt = (x: number, y: number): Element =>
   ['.fiche:not([hidden])', '.volet', '.panneau', '.toile-carte', '.diagram']
-    .flatMap((s) => [...document.querySelectorAll(s)])
-    .find((e) => meets([x, y, POINT_SIZE, POINT_SIZE], rectOf(e))) ?? document.getElementById('main')!;
+    .flatMap((text) => [...document.querySelectorAll(text)])
+    .find((element) => meets([x, y, POINT_SIZE, POINT_SIZE], rectangleOf(element))) ??
+  document.getElementById('main')!;
 
 function spotsIn(zone: Element): Spot[] {
-  const edge = rectOf(zone);
+  const edge = rectangleOf(zone);
   const drawn = ui.map && zone.contains(ui.map) ? (ui.map.spots?.() ?? []) : [];
 
   return [
-    ...[...zone.querySelectorAll<HTMLElement>('[data-cible]')].map((e) => ({
-      key: e.dataset.cible!,
-      box: rectOf(e),
+    ...[...zone.querySelectorAll<HTMLElement>('[data-cible]')].map((element) => ({
+      key: element.dataset.cible!,
+      box: rectangleOf(element),
     })),
     ...drawn,
-  ].filter((s) => s.box[2] > 0 && meets(s.box, edge));
+  ].filter((spot) => spot.box[2] > 0 && meets(spot.box, edge));
 }
 
-const area = (s: Spot) => s.box[2] * s.box[3];
+const area = (spot: Spot) => spot.box[2] * spot.box[3];
 
 /** Un clic prend le plus petit élément ; un cadre prend ce qu'il contient en entier, sinon ce qu'il touche. */
 function caught(zone: Element, box: Box, point: boolean): Spot[] {
   const all = spotsIn(zone)
-    .filter((s) => meets(s.box, box))
-    .sort((a, b) => area(a) - area(b));
+    .filter((spot) => meets(spot.box, box))
+    .sort((first, second) => area(first) - area(second));
 
   if (point) return all.slice(0, 1);
-  const full = all.filter((s) => within(s.box, box));
+  const full = all.filter((spot) => within(spot.box, box));
 
   const kept = full.length
-    ? full.filter((s) => !full.some((o) => o !== s && area(o) > area(s) && within(s.box, o.box)))
-    : all.filter((s) => !all.some((o) => o !== s && area(o) < area(s) && within(o.box, s.box)));
+    ? full.filter(
+        (spot) =>
+          !full.some(
+            (otherSpot) =>
+              otherSpot !== spot && area(otherSpot) > area(spot) && within(spot.box, otherSpot.box),
+          ),
+      )
+    : all.filter(
+        (spot) =>
+          !all.some(
+            (otherSpot) =>
+              otherSpot !== spot && area(otherSpot) < area(spot) && within(otherSpot.box, spot.box),
+          ),
+      );
 
-  return [...new Map(kept.map((s) => [s.key, s])).values()];
+  return [...new Map(kept.map((spot) => [spot.key, spot])).values()];
 }
 
 // ---------------------------------------------------------------- État
@@ -179,10 +205,12 @@ export const showRemarks = (): void => {
 const file = () =>
   remarksFile(
     {
-      depot: V.repo,
-      branche: V.head ?? V.label,
-      base: V.base,
-      ...(V.pr ? { pull_request: { numero: V.pr.number, titre: V.pr.title, adresse: V.pr.url } } : {}),
+      depot: VIEW.repo,
+      branche: VIEW.head ?? VIEW.label,
+      base: VIEW.base,
+      ...(VIEW.pr
+        ? { pull_request: { numero: VIEW.pr.number, titre: VIEW.pr.title, adresse: VIEW.pr.url } }
+        : {}),
     },
     remarks(),
   );
@@ -198,8 +226,8 @@ async function keep(): Promise<void> {
   try {
     path = await HOST.remarks(file());
     repaint();
-  } catch (e) {
-    toast((e as Error).message);
+  } catch (error) {
+    toast((error as Error).message);
   }
 }
 
@@ -207,43 +235,43 @@ async function keep(): Promise<void> {
 type Origin = { x: number; y: number; zone: Element };
 
 /** Le cadre tracé depuis `f` jusqu'au pointeur. */
-const boxTo = (f: Origin, e: PointerEvent): Box => [
-  Math.min(f.x, e.clientX),
-  Math.min(f.y, e.clientY),
-  Math.abs(e.clientX - f.x),
-  Math.abs(e.clientY - f.y),
+const boxTo = (origin: Origin, event: PointerEvent): Box => [
+  Math.min(origin.x, event.clientX),
+  Math.min(origin.y, event.clientY),
+  Math.abs(event.clientX - origin.x),
+  Math.abs(event.clientY - origin.y),
 ];
 
 /** Un clic qui a un peu bougé, pas un cadre. */
-const small = (b: Box) => b[2] < LEAST_DRAG && b[3] < LEAST_DRAG;
+const small = (box: Box) => box[2] < LEAST_DRAG && box[3] < LEAST_DRAG;
 
 // La molette continue de déplacer ou d'agrandir ce qui est dessous.
-function wheelBelow(me: HTMLElement, e: WheelEvent): void {
+function wheelBelow(me: HTMLElement, event: WheelEvent): void {
   me.style.pointerEvents = 'none';
-  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const under = document.elementFromPoint(event.clientX, event.clientY);
 
   me.style.pointerEvents = '';
-  e.preventDefault();
+  event.preventDefault();
   if (
     under?.dispatchEvent(
       new WheelEvent('wheel', {
-        deltaX: e.deltaX,
-        deltaY: e.deltaY,
-        deltaMode: e.deltaMode,
-        clientX: e.clientX,
-        clientY: e.clientY,
-        ctrlKey: e.ctrlKey,
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+        deltaMode: event.deltaMode,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        ctrlKey: event.ctrlKey,
         bubbles: true,
         cancelable: true,
       }),
     )
   )
-    zoneAt(e.clientX, e.clientY).scrollBy(0, e.deltaY);
+    zoneAt(event.clientX, event.clientY).scrollBy(0, event.deltaY);
 }
 
 /** Ouvre l'écriture d'une remarque sur ce qui est visé, s'il y a de quoi. */
 function writeAbout(spots: Spot[]): boolean {
-  const targets = spots.map((s) => targetOf(s.key)).filter((t) => t !== undefined);
+  const targets = spots.map((spot) => targetOf(spot.key)).filter((target) => target !== undefined);
 
   if (!targets.length) return false;
   writing = { targets };
@@ -254,16 +282,16 @@ function writeAbout(spots: Spot[]): boolean {
 
 function useWheelBelow(at: RefObject<HTMLDivElement>, moved: () => void): void {
   useEffect(() => {
-    const el = at.current!;
+    const element = at.current!;
 
-    const wheel = (e: WheelEvent) => {
-      wheelBelow(el, e);
+    const wheel = (event: WheelEvent) => {
+      wheelBelow(element, event);
       moved();
     };
 
-    el.addEventListener('wheel', wheel, { passive: false });
+    element.addEventListener('wheel', wheel, { passive: false });
 
-    return () => el.removeEventListener('wheel', wheel);
+    return () => element.removeEventListener('wheel', wheel);
   }, []);
 }
 
@@ -273,40 +301,50 @@ function useAim(at: RefObject<HTMLDivElement>) {
   const [lit, setLit] = useState<Spot[]>([]);
   const [box, setBox] = useState<Box>();
 
-  const move = (e: PointerEvent) => {
+  const move = (event: PointerEvent) => {
     if (!from.current) {
-      setLit(caught(zoneAt(e.clientX, e.clientY), [e.clientX, e.clientY, POINT_SIZE, POINT_SIZE], true));
+      setLit(
+        caught(
+          zoneAt(event.clientX, event.clientY),
+          [event.clientX, event.clientY, POINT_SIZE, POINT_SIZE],
+          true,
+        ),
+      );
 
       return;
     }
 
-    const b = boxTo(from.current, e);
+    const box = boxTo(from.current, event);
 
-    if (small(b)) return;
-    setBox(b);
-    setLit(caught(from.current.zone, b, false));
+    if (small(box)) return;
+    setBox(box);
+    setLit(caught(from.current.zone, box, false));
   };
 
-  const end = (e: PointerEvent) => {
-    const f = from.current;
+  const end = (event: PointerEvent) => {
+    const origin = from.current;
 
-    if (!f) return;
-    const b = boxTo(f, e);
+    if (!origin) return;
+    const box = boxTo(origin, event);
 
     from.current = undefined;
     setBox(undefined);
-    const got = caught(f.zone, small(b) ? [f.x, f.y, POINT_SIZE, POINT_SIZE] : b, small(b));
+    const got = caught(
+      origin.zone,
+      small(box) ? [origin.x, origin.y, POINT_SIZE, POINT_SIZE] : box,
+      small(box),
+    );
 
     if (writeAbout(got)) setLit(got);
-    else if (!small(b)) toast('Rien à commenter dans ce cadre');
+    else if (!small(box)) toast('Rien à commenter dans ce cadre');
   };
 
   useWheelBelow(at, () => setLit([]));
 
-  const start = (e: PointerEvent) => {
-    if (e.button) return;
-    at.current!.setPointerCapture(e.pointerId);
-    from.current = { x: e.clientX, y: e.clientY, zone: zoneAt(e.clientX, e.clientY) };
+  const start = (event: PointerEvent) => {
+    if (event.button) return;
+    at.current!.setPointerCapture(event.pointerId);
+    from.current = { x: event.clientX, y: event.clientY, zone: zoneAt(event.clientX, event.clientY) };
   };
 
   const cancel = () => {
@@ -333,8 +371,8 @@ function Aim() {
       onPointerUp={end}
       onPointerCancel={cancel}
     >
-      {lit.map((s) => (
-        <i key={s.key} class="vise" style={rect(s.box)} />
+      {lit.map((spot) => (
+        <i key={spot.key} class="vise" style={rect(spot.box)} />
       ))}
       {box ? <i class="cadre" style={rect(box)} /> : null}
       <AimHelp />
@@ -346,13 +384,13 @@ function AimHelp() {
   return (
     <div
       class="viseur-aide"
-      onPointerDown={(e) => e.stopPropagation()}
-      onPointerUp={(e) => e.stopPropagation()}
+      onPointerDown={(event) => event.stopPropagation()}
+      onPointerUp={(event) => event.stopPropagation()}
     >
       <span>Cliquez un élément, ou tracez un cadre</span>
       {remarks().length ? (
         <button class="btn" onClick={showRemarks}>
-          {n(remarks().length, 'remarque')}
+          {counted(remarks().length, 'remarque')}
         </button>
       ) : null}
       <button class="btn" onClick={() => comment(false)}>
@@ -364,10 +402,10 @@ function AimHelp() {
 
 const Aimed = ({ of }: { of: Target[] }) => (
   <ul class="visees">
-    {of.map((t, i) => (
-      <li key={i}>
-        <code>{`${t.classe ? `${t.classe}.` : ''}${t.nom}${t.nature === 'méthode' ? '()' : ''}`}</code>
-        <span class="soft">{t.nature}</span>
+    {of.map((target, index) => (
+      <li key={index}>
+        <code>{`${target.classe ? `${target.classe}.` : ''}${target.nom}${target.nature === 'méthode' ? '()' : ''}`}</code>
+        <span class="soft">{target.nature}</span>
       </li>
     ))}
   </ul>
@@ -408,8 +446,8 @@ function WriterActions({ known, save, close }: WriterActionsProps) {
 }
 
 function Writer() {
-  const w = writing!;
-  const old = remarks().find((r) => r.id === w.id);
+  const draft = writing!;
+  const old = remarks().find((remark) => remark.id === draft.id);
   const text = useRef<HTMLTextAreaElement>(null);
 
   useLayoutEffect(() => {
@@ -427,19 +465,19 @@ function Writer() {
 
     if (!texte) return text.current!.focus();
 
-    write(texte, w.targets, old);
+    write(texte, draft.targets, old);
   };
 
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
-    e.preventDefault();
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
     save();
   };
 
   return (
     <Modal class="remarque" label="Écrire une remarque" onClose={close}>
       <h2>Votre remarque</h2>
-      <Aimed of={w.targets} />
+      <Aimed of={draft.targets} />
       <textarea
         ref={text}
         rows={5}
@@ -466,20 +504,20 @@ const SCOPE: Record<ReturnType<typeof scopeOf>, string> = {
 /** Publie ce qui ne l'est pas encore, et retient l'adresse de chaque commentaire. */
 async function publishAll(all: Remark[], left: Remark[]): Promise<void> {
   try {
-    const got = await HOST!.publish!(left, V.pr!.sha);
+    const got = await HOST!.publish!(left, VIEW.pr!.sha);
 
-    for (const g of got) {
-      const r = all.find((x) => x.id === g.id);
+    for (const sent of got) {
+      const remark = all.find((remark) => remark.id === sent.id);
 
-      if (r && g.urls.length) r.envoyee = g.urls;
+      if (remark && sent.urls.length) remark.envoyee = sent.urls;
     }
 
-    const bad = got.find((g) => g.error)?.error;
+    const bad = got.find((sent) => sent.error)?.error;
 
     await keep();
-    toast(bad ?? `${n(got.length, 'remarque publiée', 'remarques publiées')}`);
-  } catch (e) {
-    toast((e as Error).message);
+    toast(bad ?? `${counted(got.length, 'remarque publiée', 'remarques publiées')}`);
+  } catch (error) {
+    toast((error as Error).message);
   }
 }
 
@@ -487,7 +525,7 @@ function List() {
   const all = remarks();
   const [busy, setBusy] = useState(false);
   const [sure, setSure] = useState(false);
-  const left = all.filter((r) => !r.envoyee?.length);
+  const left = all.filter((remark) => !remark.envoyee?.length);
 
   const close = () => {
     shut = performance.now();
@@ -508,8 +546,8 @@ function List() {
       <h2>Mes remarques</h2>
       {all.length ? (
         <ul class="remarques">
-          {all.map((r) => (
-            <RemarkRow key={r.id} remark={r} all={all} />
+          {all.map((remark) => (
+            <RemarkRow key={remark.id} remark={remark} all={all} />
           ))}
         </ul>
       ) : (
@@ -529,31 +567,31 @@ function Published({ urls }: { urls: string[] }) {
   return (
     <p class="soft">
       Publiée{' '}
-      {urls.map((u, i) => (
-        <a key={u} href={u} target="_blank" rel="noopener">
-          {i ? `, ${i + 1}` : 'sur GitHub'}
+      {urls.map((url, index) => (
+        <a key={url} href={url} target="_blank" rel="noopener">
+          {index ? `, ${index + 1}` : 'sur GitHub'}
         </a>
       ))}
     </p>
   );
 }
 
-function RemarkRow({ remark: r, all }: { remark: Remark; all: Remark[] }) {
+function RemarkRow({ remark: remark, all }: { remark: Remark; all: Remark[] }) {
   return (
     <li>
-      <Aimed of={r.elements} />
-      <p>{r.texte}</p>
-      {r.envoyee?.length ? (
-        <Published urls={r.envoyee} />
-      ) : V.pr ? (
-        <p class="soft">{`Ira ${SCOPE[scopeOf(r.elements)]}`}</p>
+      <Aimed of={remark.elements} />
+      <p>{remark.texte}</p>
+      {remark.envoyee?.length ? (
+        <Published urls={remark.envoyee} />
+      ) : VIEW.pr ? (
+        <p class="soft">{`Ira ${SCOPE[scopeOf(remark.elements)]}`}</p>
       ) : null}
       <div class="rangee">
-        {r.envoyee?.length ? null : (
+        {remark.envoyee?.length ? null : (
           <button
             class="btn"
             onClick={() => {
-              writing = { targets: r.elements, id: r.id };
+              writing = { targets: remark.elements, id: remark.id };
               list = false;
               repaint();
             }}
@@ -564,7 +602,7 @@ function RemarkRow({ remark: r, all }: { remark: Remark; all: Remark[] }) {
         <button
           class="btn"
           onClick={() => {
-            saved.remarks = all.filter((x) => x !== r);
+            saved.remarks = all.filter((otherRemark) => otherRemark !== remark);
             void keep();
           }}
         >
@@ -587,18 +625,18 @@ interface RemarkActionsProps {
 function RemarkActions({ all, left, busy, sure, send, setSure }: RemarkActionsProps) {
   return all.length ? (
     <div class="rangee">
-      {V.pr && HOST?.publish && left.length ? (
+      {VIEW.pr && HOST?.publish && left.length ? (
         <button class="cta petit" disabled={busy} onClick={() => (sure ? void send() : setSure(true))}>
           {busy
             ? 'Publication…'
             : sure
-              ? `Confirmer : publier ${n(left.length, 'remarque')} sur la PR #${V.pr.number}`
+              ? `Confirmer : publier ${counted(left.length, 'remarque')} sur la PR #${VIEW.pr.number}`
               : 'Publier sur la pull request'}
         </button>
       ) : null}
       {HOST?.remarks ? (
         <button
-          class={V.pr ? 'btn' : 'cta petit'}
+          class={VIEW.pr ? 'btn' : 'cta petit'}
           onClick={async () => {
             await keep();
             if (path)
@@ -612,7 +650,7 @@ function RemarkActions({ all, left, busy, sure, send, setSure }: RemarkActionsPr
         </button>
       ) : null}
       <button class="btn" onClick={() => store('remarques.json', file(), 'application/json')}>
-        <Ico name="copy" size={18} />
+        <Icon name="copy" size={18} />
         Enregistrer le JSON
       </button>
     </div>

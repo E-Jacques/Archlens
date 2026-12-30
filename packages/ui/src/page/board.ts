@@ -1,5 +1,5 @@
 // Dessin d'un plan : des blocs, des flèches, des cadres. Sert à la carte des écrans et à la carte d'un écran.
-import { g as svg, h } from '../lib/dom.ts';
+import { svg, html } from '../lib/dom.ts';
 import { camera, PHONE, type Box, type Eye, type Pad, type Point, type Camera } from '../lib/nav.ts';
 import { SIGN, TONE } from './delta.ts';
 import { press, textWidth } from './map.ts';
@@ -10,7 +10,7 @@ const ARROW_HALF = 5.5;
 /** Une flèche entre deux blocs d'une même colonne s'arrondit sur le côté. */
 const BOW = 46;
 const TITLE_HEIGHT = 16;
-const ZONE_NAME = { size: 14, left: 16, y: 26, hexY: 30, margins: 30, hexMargins: 150 };
+const ZONE_NAME = { size: 14, left: 16, y: 26, hexagonY: 30, margins: 30, hexagonMargins: 150 };
 const BLOCK = { radius: 8, mostRadius: 26, margins: 22, name: 15, sub: 12.5, nameY: 5, subY: 15 };
 const NOTE_TEXT = { size: 13, y: 9 };
 const MARGIN = { world: 12, lit: 24, left: 16 };
@@ -68,88 +68,94 @@ export interface Lit {
 export const wide = textWidth;
 
 /** Coupe à la largeur donnée. `tail` : garde la fin, plus parlante dans une adresse. */
-export function clip(s: string, size: number, room: number, tail = false): string {
-  if (wide(s, size) <= room) return s;
-  let k = Math.max(LEAST_LETTERS, Math.floor((s.length * room) / wide(s, size)));
-  const cut = () => (tail ? `…${s.slice(-k)}` : `${s.slice(0, k)}…`);
+export function clip(text: string, size: number, room: number, tail = false): string {
+  if (wide(text, size) <= room) return text;
+  let letters = Math.max(LEAST_LETTERS, Math.floor((text.length * room) / wide(text, size)));
+  const cut = () => (tail ? `…${text.slice(-letters)}` : `${text.slice(0, letters)}…`);
 
-  while (k > LEAST_LETTERS && wide(cut(), size) > room) k--;
+  while (letters > LEAST_LETTERS && wide(cut(), size) > room) letters--;
 
   return cut();
 }
 
-const tone = (s?: string) => (s ? `.${TONE[s]}` : '');
+const tone = (text?: string) => (text ? `.${TONE[text]}` : '');
 const TIP = 10;
 const HEXAGON_SLOPE = 60;
 
-function road({ points: pts, flat }: Arrow): { line: string; tip: string } {
-  const z = pts.at(-1)!;
-  const y = pts.at(-2)!;
-  const bow = flat && pts.length === 2 && y[0] === z[0];
-  const an = flat ? (z[0] > y[0] ? 0 : Math.PI) : Math.atan2(z[1] - y[1], z[0] - y[0]);
-  const back: Point = [z[0] - Math.cos(an) * TIP, z[1] - Math.sin(an) * TIP];
+function road({ points: points, flat }: Arrow): { line: string; tip: string } {
+  const point = points.at(-1)!;
+  const beforeLast = points.at(-2)!;
+  const bow = flat && points.length === 2 && beforeLast[0] === point[0];
+  const angle = flat
+    ? point[0] > beforeLast[0]
+      ? 0
+      : Math.PI
+    : Math.atan2(point[1] - beforeLast[1], point[0] - beforeLast[0]);
+  const back: Point = [point[0] - Math.cos(angle) * TIP, point[1] - Math.sin(angle) * TIP];
 
-  const side = (s: number) =>
-    `${back[0] - Math.sin(an) * ARROW_HALF * s} ${back[1] + Math.cos(an) * ARROW_HALF * s}`;
+  const side = (side: number) =>
+    `${back[0] - Math.sin(angle) * ARROW_HALF * side} ${back[1] + Math.cos(angle) * ARROW_HALF * side}`;
 
-  const on = [...pts.slice(0, -1), back];
+  const on = [...points.slice(0, -1), back];
   let line = `M${on[0].join(' ')}`;
 
   // L'un sous l'autre : la flèche passe à côté.
-  if (bow) line += `C${z[0] + BOW} ${y[1]} ${z[0] + BOW} ${z[1]} ${back.join(' ')}`;
+  if (bow) line += `C${point[0] + BOW} ${beforeLast[1]} ${point[0] + BOW} ${point[1]} ${back.join(' ')}`;
   else if (flat)
-    for (let i = 1; i < on.length; i++) {
-      const [a, b] = [on[i - 1], on[i]];
-      const m = (a[0] + b[0]) / 2;
+    for (let index = 1; index < on.length; index++) {
+      const [point, otherPoint] = [on[index - 1], on[index]];
+      const middle = (point[0] + otherPoint[0]) / 2;
 
-      line += `C${m} ${a[1]} ${m} ${b[1]} ${b.join(' ')}`;
+      line += `C${middle} ${point[1]} ${middle} ${otherPoint[1]} ${otherPoint.join(' ')}`;
     }
   else {
-    for (let i = 1; i < on.length - 1; i++) {
-      const m =
-        i === on.length - 2 ? on[i + 1] : [(on[i][0] + on[i + 1][0]) / 2, (on[i][1] + on[i + 1][1]) / 2];
+    for (let index = 1; index < on.length - 1; index++) {
+      const middle =
+        index === on.length - 2
+          ? on[index + 1]
+          : [(on[index][0] + on[index + 1][0]) / 2, (on[index][1] + on[index + 1][1]) / 2];
 
-      line += `Q${on[i].join(' ')} ${m.join(' ')}`;
+      line += `Q${on[index].join(' ')} ${middle.join(' ')}`;
     }
 
     if (on.length === 2) line += `L${back.join(' ')}`;
   }
 
-  return { line, tip: `M${z.join(' ')}L${side(1)}L${side(-1)}z` };
+  return { line, tip: `M${point.join(' ')}L${side(1)}L${side(-1)}z` };
 }
 
 /** Les sommets d'une zone à six côtés. */
-function hexagon({ x, y, width: w, height: h }: Zone): string {
-  const s = HEXAGON_SLOPE;
+function hexagon({ x, y, width: width, height: height }: Zone): string {
+  const sum = HEXAGON_SLOPE;
 
   return [
-    [x, y + h / 2],
-    [x + s, y],
-    [x + w - s, y],
-    [x + w, y + h / 2],
-    [x + w - s, y + h],
-    [x + s, y + h],
+    [x, y + height / 2],
+    [x + sum, y],
+    [x + width - sum, y],
+    [x + width, y + height / 2],
+    [x + width - sum, y + height],
+    [x + sum, y + height],
   ]
-    .map((p) => p.join())
+    .map((values) => values.join())
     .join(' ');
 }
 
 /** Le rectangle qui contient ces points, avec une marge. */
-function box(ps: Point[], m: number): Box {
-  const [xs, ys] = [0, 1].map((i) => ps.map((p) => p[i]));
-  const [x, y] = [Math.min(...xs) - m, Math.min(...ys) - m];
+function box(points: Point[], middle: number): Box {
+  const [values, otherValues] = [0, 1].map((index) => points.map((point) => point[index]));
+  const [x, y] = [Math.min(...values) - middle, Math.min(...otherValues) - middle];
 
-  return [x, y, Math.max(...xs) + m - x, Math.max(...ys) + m - y];
+  return [x, y, Math.max(...values) + middle - x, Math.max(...otherValues) + middle - y];
 }
 
 /** Les points extrêmes de tout ce qui est dessiné. */
 const corners = (plan: Plan): Point[] => [
-  ...[...plan.blocks, ...plan.zones].flatMap((b): Point[] => [
-    [b.x, b.y],
-    [b.x + b.width, b.y + b.height],
+  ...[...plan.blocks, ...plan.zones].flatMap((block): Point[] => [
+    [block.x, block.y],
+    [block.x + block.width, block.y + block.height],
   ]),
-  ...plan.titles.map((t): Point => [t.x, t.y - TITLE_HEIGHT]),
-  ...plan.arrows.flatMap((a) => a.points),
+  ...plan.titles.map((title): Point => [title.x, title.y - TITLE_HEIGHT]),
+  ...plan.arrows.flatMap((arrow) => arrow.points),
 ];
 
 export interface BoardOptions {
@@ -159,96 +165,96 @@ export interface BoardOptions {
   /** Ce qu'une remarque viserait, par bloc. */ target?: (id: string) => string | undefined;
   onempty: () => void;
   at?: Eye;
-  save?: (v: Eye) => void;
+  save?: (eye: Eye) => void;
 }
 
-const sign = (s?: string) => (s ? `${SIGN[s]} ` : '');
+const sign = (text?: string) => (text ? `${SIGN[text]} ` : '');
 
-const zoneShape = (z: Zone) =>
-  z.hex
+const zoneShape = (zone: Zone) =>
+  zone.hex
     ? svg('polygon.hexa', {
-        points: hexagon(z),
+        points: hexagon(zone),
       })
-    : svg('rect.module', { x: z.x, y: z.y, width: z.width, height: z.height, rx: 14 });
+    : svg('rect.module', { x: zone.x, y: zone.y, width: zone.width, height: zone.height, rx: 14 });
 
-const zoneName = (z: Zone) =>
+const zoneName = (zone: Zone) =>
   svg(
     'text.titre-module',
-    z.hex
-      ? { x: z.x + z.width / 2, y: z.y + ZONE_NAME.hexY, 'text-anchor': 'middle' }
-      : { x: z.x + ZONE_NAME.left, y: z.y + ZONE_NAME.y },
-    svg('title', {}, z.name!),
-    clip(z.name!, ZONE_NAME.size, z.width - (z.hex ? ZONE_NAME.hexMargins : ZONE_NAME.margins)),
+    zone.hex
+      ? { x: zone.x + zone.width / 2, y: zone.y + ZONE_NAME.hexagonY, 'text-anchor': 'middle' }
+      : { x: zone.x + ZONE_NAME.left, y: zone.y + ZONE_NAME.y },
+    svg('title', {}, zone.name!),
+    clip(zone.name!, ZONE_NAME.size, zone.width - (zone.hex ? ZONE_NAME.hexagonMargins : ZONE_NAME.margins)),
   );
 
-function arrowShape(a: Arrow) {
-  const r = road(a);
+function arrowShape(arrow: Arrow) {
+  const path = road(arrow);
 
   return svg(
-    `g.fleche${tone(a.status)}`,
+    `g.fleche${tone(arrow.status)}`,
     {},
-    svg(`path.trait${a.dashed ? '.recu' : ''}`, { d: r.line }),
-    svg('path.pointe', { d: r.tip }),
+    svg(`path.trait${arrow.dashed ? '.recu' : ''}`, { d: path.line }),
+    svg('path.pointe', { d: path.tip }),
   );
 }
 
-const background = (b: Block) =>
-  ['fond', 'teinte'].map((c) =>
-    svg(`rect.${c}`, {
-      x: b.x,
-      y: b.y,
-      width: b.width,
-      height: b.height,
-      rx: b.round ? Math.min(b.height / 2, BLOCK.mostRadius) : BLOCK.radius,
+const background = (block: Block) =>
+  ['fond', 'teinte'].map((tone) =>
+    svg(`rect.${tone}`, {
+      x: block.x,
+      y: block.y,
+      width: block.width,
+      height: block.height,
+      rx: block.round ? Math.min(block.height / 2, BLOCK.mostRadius) : BLOCK.radius,
     }),
   );
 
 /** Les précisions sous un bloc. `own` : la hauteur du bloc sans elles. */
-function notes(b: Block, own: number) {
-  const room = b.width - BLOCK.margins;
-  const x = b.x + b.width / 2;
+function notes(block: Block, own: number) {
+  const room = block.width - BLOCK.margins;
+  const x = block.x + block.width / 2;
 
-  return (b.notes ?? []).map((q, i) =>
+  return (block.notes ?? []).map((note, index) =>
     svg(
-      `text.note${tone(q.status)}`,
-      { x, y: b.y + own + i * NOTE + NOTE_TEXT.y },
-      clip(sign(q.status) + q.text, NOTE_TEXT.size, room),
+      `text.note${tone(note.status)}`,
+      { x, y: block.y + own + index * NOTE + NOTE_TEXT.y },
+      clip(sign(note.status) + note.text, NOTE_TEXT.size, room),
     ),
   );
 }
 
-function blockShape(b: Block, o: BoardOptions) {
-  const room = b.width - BLOCK.margins;
-  const x = b.x + b.width / 2;
-  const own = b.height - (b.notes?.length ?? 0) * NOTE;
+function blockShape(block: Block, options: BoardOptions) {
+  const room = block.width - BLOCK.margins;
+  const x = block.x + block.width / 2;
+  const own = block.height - (block.notes?.length ?? 0) * NOTE;
 
   return svg(
-    `g.bloc.pick${b.outside ? '.dehors' : ''}${tone(b.status)}`,
+    `g.bloc.pick${block.outside ? '.dehors' : ''}${tone(block.status)}`,
     {
-      'data-cible': o.target?.(b.id),
-      'aria-label': `${b.name}${b.subtitle ? `, ${b.subtitle}` : ''}${b.status ? `, ${b.status}` : ''}`,
-      ...press(() => o.onpick(b.id)),
+      'data-cible': options.target?.(block.id),
+      'aria-label': `${block.name}${block.subtitle ? `, ${block.subtitle}` : ''}${block.status ? `, ${block.status}` : ''}`,
+      ...press(() => options.onpick(block.id)),
     },
-    svg('title', {}, b.title ?? [b.name, b.subtitle].filter(Boolean).join('\n')),
-    ...background(b),
+    svg('title', {}, block.title ?? [block.name, block.subtitle].filter(Boolean).join('\n')),
+    ...background(block),
     svg(
       'text.nom',
-      { x, y: b.y + (b.subtitle ? own / 2 - 2 : own / 2 + BLOCK.nameY) },
-      clip(sign(b.status) + b.name, BLOCK.name, room),
+      { x, y: block.y + (block.subtitle ? own / 2 - 2 : own / 2 + BLOCK.nameY) },
+      clip(sign(block.status) + block.name, BLOCK.name, room),
     ),
-    b.subtitle
+    block.subtitle
       ? svg(
           'text.sous',
-          { x, y: b.y + own / 2 + BLOCK.subY },
-          clip(b.subtitle, BLOCK.sub, room, b.subtitle[0] === '/'),
+          { x, y: block.y + own / 2 + BLOCK.subY },
+          clip(block.subtitle, BLOCK.sub, room, block.subtitle[0] === '/'),
         )
       : null,
-    ...notes(b, own),
+    ...notes(block, own),
   );
 }
 
-export function board(plan: Plan, o: BoardOptions): Surface {
-  return new PlanBoard(plan, o).run();
+export function board(plan: Plan, options: BoardOptions): Surface {
+  return new PlanBoard(plan, options).run();
 }
 
 class PlanBoard {
@@ -260,10 +266,10 @@ class PlanBoard {
   private readonly items = new Map<string, Element>();
   private lit: Lit | undefined;
 
-  constructor(plan: Plan, o: BoardOptions) {
+  constructor(plan: Plan, options: BoardOptions) {
     this.plan = plan;
-    this.options = o;
-    this.element = h('div.seq.plan', { tabindex: 0, ariaLabel: this.options.label });
+    this.options = options;
+    this.element = html('div.seq.plan', { tabindex: 0, ariaLabel: this.options.label });
   }
 
   run(): Surface {
@@ -281,16 +287,18 @@ class PlanBoard {
 
     world.append(
       ...this.plan.zones.map(zoneShape),
-      ...this.plan.zones.filter((z) => z.name).map(zoneName),
-      ...this.plan.arrows.map((a) => this.hold(`e${a.id}`, arrowShape(a))),
-      ...this.plan.titles.map((t) => svg('text.titre-module.titre-haut', { x: t.x, y: t.y }, t.text)),
-      ...this.plan.blocks.map((b) => this.hold(`n${b.id}`, blockShape(b, this.options))),
+      ...this.plan.zones.filter((zone) => zone.name).map(zoneName),
+      ...this.plan.arrows.map((arrow) => this.hold(`e${arrow.id}`, arrowShape(arrow))),
+      ...this.plan.titles.map((title) =>
+        svg('text.titre-module.titre-haut', { x: title.x, y: title.y }, title.text),
+      ),
+      ...this.plan.blocks.map((block) => this.hold(`n${block.id}`, blockShape(block, this.options))),
     );
 
     const seen = this.watchSize();
 
     return Object.assign(this.element, {
-      zoom: (f: number) => this.camera.zoom(f),
+      zoom: (factor: number) => this.camera.zoom(factor),
       fit: () => this.camera.fly(this.camera.view(this.whole, ZOOM.fit)),
       shift: () => this.camera.apply(),
       keep: () => {
@@ -303,15 +311,17 @@ class PlanBoard {
 
   private aimCamera(world: Element): void {
     this.camera = camera(this.element, {
-      draw: ({ x, y, scale: k }) => world.setAttribute('transform', `translate(${x} ${y}) scale(${k})`),
+      draw: ({ x, y, scale: letters }) =>
+        world.setAttribute('transform', `translate(${x} ${y}) scale(${letters})`),
       world: () => this.whole,
       min: 0.08,
       max: 2.5,
       padding: this.options.padding,
-      onempty: (q) => {
-        const r = this.element.getBoundingClientRect();
+      onempty: (point) => {
+        const rectangle = this.element.getBoundingClientRect();
 
-        if (document.elementFromPoint(q[0] + r.left, q[1] + r.top)?.closest('.pick')) return false;
+        if (document.elementFromPoint(point[0] + rectangle.left, point[1] + rectangle.top)?.closest('.pick'))
+          return false;
         this.options.onempty();
 
         return true;
@@ -324,12 +334,12 @@ class PlanBoard {
     let was = 0;
 
     const seen = new ResizeObserver(() => {
-      const w = this.element.clientWidth;
+      const width = this.element.clientWidth;
 
-      if (!w || w === was) return;
+      if (!width || width === was) return;
       const first = !was;
 
-      was = w;
+      was = width;
 
       if (first && this.options.at?.scale) this.camera.set({ ...this.options.at });
       else {
@@ -347,30 +357,30 @@ class PlanBoard {
     this.lit = to;
     root.classList.toggle('focus', !!to);
 
-    for (const [k, e] of this.items) {
-      const on = !!to && (k[0] === 'n' ? to.nodes : to.edges).has(k.slice(1));
+    for (const [key, element] of this.items) {
+      const on = !!to && (key[0] === 'n' ? to.nodes : to.edges).has(key.slice(1));
 
-      e.classList.toggle('lit', on);
-      e.classList.toggle('choisi', !!to?.chosen && k === `n${to.chosen}`);
+      element.classList.toggle('lit', on);
+      element.classList.toggle('choisi', !!to?.chosen && key === `n${to.chosen}`);
     }
 
     this.reveal();
   }
 
-  private hold(k: string, e: Element): Element {
-    this.items.set(k, e);
+  private hold(key: string, element: Element): Element {
+    this.items.set(key, element);
 
-    return e;
+    return element;
   }
 
   private spot(): Box {
-    const bs = this.plan.blocks.filter((b) => this.lit!.nodes.has(b.id));
+    const blocks = this.plan.blocks.filter((block) => this.lit!.nodes.has(block.id));
 
-    return bs.length
+    return blocks.length
       ? box(
-          bs.flatMap((b): Point[] => [
-            [b.x, b.y],
-            [b.x + b.width, b.y + b.height],
+          blocks.flatMap((block): Point[] => [
+            [block.x, block.y],
+            [block.x + block.width, block.y + block.height],
           ]),
           MARGIN.lit,
         )
@@ -378,58 +388,58 @@ class PlanBoard {
   }
 
   private home(): Eye {
-    const v = this.camera.view(this.whole, ZOOM.fit);
+    const eye = this.camera.view(this.whole, ZOOM.fit);
     const least = 0.5;
 
-    if (v.scale >= least) return v;
+    if (eye.scale >= least) return eye;
     // Trop grand pour être lu d'un coup : on part du haut, à gauche.
-    const [t, r, , l] = this.options.padding();
-    const room = this.element.clientWidth - l - r;
-    const high = this.whole[1] + (this.element.clientHeight - t - this.options.padding()[2]) / least;
-    const left = Math.min(...this.plan.blocks.filter((b) => b.y < high).map((b) => b.x));
+    const [top, right, , otherLeft] = this.options.padding();
+    const room = this.element.clientWidth - otherLeft - right;
+    const high = this.whole[1] + (this.element.clientHeight - top - this.options.padding()[2]) / least;
+    const left = Math.min(...this.plan.blocks.filter((block) => block.y < high).map((block) => block.x));
     const fits = this.whole[2] * least <= room;
 
     return {
       scale: least,
       x: fits
-        ? l + (room - this.whole[2] * least) / 2 - this.whole[0] * least
-        : l + MARGIN.left - left * least,
-      y: t - this.whole[1] * least,
+        ? otherLeft + (room - this.whole[2] * least) / 2 - this.whole[0] * least
+        : otherLeft + MARGIN.left - left * least,
+      y: top - this.whole[1] * least,
     };
   }
 
   /** Rend visible ce qui est allumé, sans bouger s'il l'est déjà. */
   private reveal(): void {
     if (!this.lit || !this.element.clientWidth) return;
-    const b = this.spot();
-    const [t, r, bo, l] = this.options.padding();
-    const { x, y, scale: k } = this.camera.eye;
+    const box = this.spot();
+    const [top, right, bottom, otherLeft] = this.options.padding();
+    const { x, y, scale: letters } = this.camera.eye;
 
     if (
-      b[0] * k + x >= l &&
-      b[1] * k + y >= t &&
-      (b[0] + b[2]) * k + x <= this.element.clientWidth - r &&
-      (b[1] + b[3]) * k + y <= this.element.clientHeight - bo
+      box[0] * letters + x >= otherLeft &&
+      box[1] * letters + y >= top &&
+      (box[0] + box[2]) * letters + x <= this.element.clientWidth - right &&
+      (box[1] + box[3]) * letters + y <= this.element.clientHeight - bottom
     )
       return;
-    const v = this.camera.view(b, Math.max(k, ZOOM.near));
+    const eye = this.camera.view(box, Math.max(letters, ZOOM.near));
     const least = PHONE.matches ? ZOOM.litPhone : ZOOM.lit;
-    const c = this.plan.blocks.find((q) => q.id === this.lit!.chosen);
+    const block = this.plan.blocks.find((block) => block.id === this.lit!.chosen);
 
     // Un chemin trop large pour être lu d'un coup : on reste lisible, sur le bloc choisi.
-    if (v.scale < least && c) {
-      const left = c.x < this.whole[0] + this.whole[2] / BLOCKS_ON_LEFT;
+    if (eye.scale < least && block) {
+      const left = block.x < this.whole[0] + this.whole[2] / BLOCKS_ON_LEFT;
 
       this.camera.fly(
         {
           scale: least,
           x: left
-            ? l + MARGIN.left - c.x * least
-            : (this.element.clientWidth - r + l) / 2 - (c.x + c.width / 2) * least,
-          y: (this.element.clientHeight - bo + t) / 2 - (c.y + c.height / 2) * least,
+            ? otherLeft + MARGIN.left - block.x * least
+            : (this.element.clientWidth - right + otherLeft) / 2 - (block.x + block.width / 2) * least,
+          y: (this.element.clientHeight - bottom + top) / 2 - (block.y + block.height / 2) * least,
         },
         FLY_MS,
       );
-    } else this.camera.fly(v, FLY_MS);
+    } else this.camera.fly(eye, FLY_MS);
   }
 }

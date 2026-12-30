@@ -10,31 +10,36 @@ import type { Snapshot } from '@archlens/core/model.ts';
 export type Files = Record<string, string>;
 const made: string[] = [];
 
-process.on('exit', () => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
+process.on('exit', () => made.forEach((folder) => rmSync(folder, { recursive: true, force: true })));
 
-export function dir(files: Files = {}): string {
+export function folder(files: Files = {}): string {
   const root = mkdtempSync(path.join(tmpdir(), 'archlens-test-'));
 
   made.push(root);
 
-  for (const [f, src] of Object.entries(files)) {
-    mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
-    writeFileSync(path.join(root, f), src);
+  for (const [file, source] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    writeFileSync(path.join(root, file), source);
   }
 
   return root;
 }
 
-export const snap = (files: Files): Promise<Snapshot> => analyze(new DiskTree(dir(files)));
+export const snapshot = (files: Files): Promise<Snapshot> => analyze(new DiskTree(folder(files)));
 /** « Pattern:Sujet » de tout ce qui est reconnu. */
-export const found = (s: Snapshot): string[] => s.patterns.map((p) => `${p.pattern}:${p.subject}`);
+export const found = (analysis: Snapshot): string[] =>
+  analysis.patterns.map((pattern) => `${pattern.pattern}:${pattern.subject}`);
 
-export const cli = (args: string[], cwd = dir()) => {
-  const r = spawnSync(process.execPath, [path.join(import.meta.dirname, '../apps/cli/src/cli.ts'), ...args], {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, CI: '1', NO_COLOR: '1' },
-  });
+export const cli = (argumentList: string[], workingFolder = folder()) => {
+  const result = spawnSync(
+    process.execPath,
+    [path.join(import.meta.dirname, '../apps/cli/src/cli.ts'), ...argumentList],
+    {
+      cwd: workingFolder,
+      encoding: 'utf8',
+      env: { ...process.env, CI: '1', NO_COLOR: '1' },
+    },
+  );
 
-  return { code: r.status, out: r.stdout, err: r.stderr };
+  return { code: result.status, out: result.stdout, err: result.stderr };
 };

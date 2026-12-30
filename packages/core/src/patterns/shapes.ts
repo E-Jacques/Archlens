@@ -1,5 +1,5 @@
 // Ce que les patterns doivent voir au-delà des classes : variantes écrites en objets, fonctions qui s'en servent, familles, façades.
-import type { Arg, Call, FileFacts, Fn, Loc, TypeDecl } from '../model.ts';
+import type { Argument, Call, FileFacts, Callable, SourceLocation, TypeDeclaration } from '../model.ts';
 import type { Index } from '../analysis/index.ts';
 import { Resolver, type Target } from '../analysis/resolver.ts';
 
@@ -19,144 +19,166 @@ const TRAILING_UNDERSCORE = /_$/;
 export interface Variant {
   name: string;
   typeId?: string;
-  loc: Loc;
+  loc: SourceLocation;
   range?: [file: string, start: number, end: number];
 }
 /** Du code qui appelle un contrat sans savoir quelle variante répond. */
 export interface User {
   name: string;
-  type?: TypeDecl;
-  loc: Loc;
+  type?: TypeDeclaration;
+  loc: SourceLocation;
   method: string;
 }
 export interface Family {
   name: string;
-  parts: { contract: TypeDecl; variant: Variant }[];
-  loc: Loc;
+  parts: { contract: TypeDeclaration; variant: Variant }[];
+  loc: SourceLocation;
   table: string;
   file: string;
 }
 export interface Kit {
-  subject: { id?: string; name: string; project: string; loc: Loc };
+  subject: { id?: string; name: string; project: string; loc: SourceLocation };
   families: Family[];
-  chooser?: { name: string; loc: Loc };
+  chooser?: { name: string; loc: SourceLocation };
 }
 export interface Front {
-  subject: { id?: string; name: string; project: string; loc: Loc };
-  folders: { name: string; calls: string[]; loc: Loc }[];
-  callers: { name: string; loc: Loc }[];
+  subject: { id?: string; name: string; project: string; loc: SourceLocation };
+  folders: { name: string; calls: string[]; loc: SourceLocation }[];
+  callers: { name: string; loc: SourceLocation }[];
   /** Dossiers que ses appelants utilisent aussi sans passer par elle. */ around: string[];
 }
 
 interface Unit {
   file: FileFacts;
-  callable: Fn;
-  type?: TypeDecl;
+  callable: Callable;
+  type?: TypeDeclaration;
 }
-const dirOf = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf('/')));
+const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 const CHOICE = /\b(if|switch|case|match|find|filter)\b|\?/;
-const promised = (t: TypeDecl) => t.methods.filter((m) => m.isAbstract && m.kind === 'method');
+const promised = (type: TypeDeclaration) =>
+  type.methods.filter((callable) => callable.isAbstract && callable.kind === 'method');
 
-const label = (u: Unit) =>
-  u.type
-    ? `${u.type.name}.${u.callable.name}`
-    : u.callable.kind === 'module'
-      ? u.file.path.split('/').pop()!
-      : u.callable.name;
+const label = (unit: Unit) =>
+  unit.type
+    ? `${unit.type.name}.${unit.callable.name}`
+    : unit.callable.kind === 'module'
+      ? unit.file.path.split('/').pop()!
+      : unit.callable.name;
 
-const at = (u: Unit): Loc => ({ file: u.file.path, line: u.callable.line });
+const at = (unit: Unit): SourceLocation => ({ file: unit.file.path, line: unit.callable.line });
 
 export class Shapes {
   readonly #index: Index;
   readonly #resolver: Resolver;
   readonly #objects = new Map<string, Variant[]>();
   /** Constante qui réalise un contrat : fichier et nom → contrat. */
-  readonly #consts = new Map<string, { contract: TypeDecl; variant: Variant }>();
+  readonly #constants = new Map<string, { contract: TypeDeclaration; variant: Variant }>();
   #users?: Map<string, User[]>;
 
-  constructor(ix: Index) {
-    this.#index = ix;
-    this.#resolver = new Resolver(ix);
+  constructor(index: Index) {
+    this.#index = index;
+    this.#resolver = new Resolver(index);
 
-    for (const file of ix.files)
-      for (const [name, o] of Object.entries(file.objects ?? {})) {
-        const t = o.type ? ix.typeIn(o.type, { file: file.path }) : undefined;
+    for (const file of index.files)
+      for (const [name, object] of Object.entries(file.objects ?? {})) {
+        const type = object.type ? index.typeIn(object.type, { file: file.path }) : undefined;
 
-        if (!t || !promised(t).length) continue;
+        if (!type || !promised(type).length) continue;
 
-        const keep = (n: string, a: Arg) => {
-          if (!promised(t).some((m) => a.properties?.[m.name])) return undefined;
+        const keep = (name: string, argument: Argument) => {
+          if (!promised(type).some((callable) => argument.properties?.[callable.name])) return undefined;
 
-          const v: Variant = {
-            name: n,
-            loc: { file: file.path, line: o.line },
-            range: [file.path, a.start, a.end],
+          const variant: Variant = {
+            name: name,
+            loc: { file: file.path, line: object.line },
+            range: [file.path, argument.start, argument.end],
           };
 
-          (this.#objects.get(t.id) ?? this.#objects.set(t.id, []).get(t.id)!).push(v);
+          (this.#objects.get(type.id) ?? this.#objects.set(type.id, []).get(type.id)!).push(variant);
 
-          return v;
+          return variant;
         };
 
-        const whole = keep(name, o.value);
+        const whole = keep(name, object.value);
 
-        if (whole) this.#consts.set(`${file.path}|${name}`, { contract: t, variant: whole });
+        if (whole) this.#constants.set(`${file.path}|${name}`, { contract: type, variant: whole });
         // Une table de variantes : `const RULES: Rule[] = [{ check() {} }, …]`.
-        else if (OBJECT_TABLE_TYPE.test(o.type))
-          for (const [k, a] of o.value.items?.map((a, i): [string, Arg] => [`${name}[${i}]`, a]) ??
-            Object.entries(o.value.properties ?? {}).map(([k, a]): [string, Arg] => [`${name}.${k}`, a]))
-            keep(k, a);
+        else if (OBJECT_TABLE_TYPE.test(object.type))
+          for (const [key, argument] of object.value.items?.map((argument, index): [string, Argument] => [
+            `${name}[${index}]`,
+            argument,
+          ]) ??
+            Object.entries(object.value.properties ?? {}).map(([key, argument]): [string, Argument] => [
+              `${name}.${key}`,
+              argument,
+            ]))
+            keep(key, argument);
       }
   }
 
-  objectsOf(t: TypeDecl): Variant[] {
-    return this.#objects.get(t.id) ?? [];
+  objectsOf(type: TypeDeclaration): Variant[] {
+    return this.#objects.get(type.id) ?? [];
   }
 
   /** Qui appelle ce contrat à travers son type. */
-  usersOf(t: TypeDecl): User[] {
+  usersOf(type: TypeDeclaration): User[] {
     if (!this.#users) {
       this.#users = new Map();
 
       const open = this.#index.types.filter(
-        (x) =>
-          promised(x).length &&
-          this.#index.allSubs(x).filter((y) => !y.isAbstract).length + this.objectsOf(x).length > 1,
+        (type) =>
+          promised(type).length &&
+          this.#index.allSubtypes(type).filter((type) => !type.isAbstract).length +
+            this.objectsOf(type).length >
+            1,
       );
 
-      const ids = new Set(open.map((x) => x.id));
-      const names = new Set(open.flatMap((x) => promised(x).map((m) => m.name)));
+      const ids = new Set(open.map((type) => type.id));
+      const names = new Set(open.flatMap((type) => promised(type).map((callable) => callable.name)));
 
-      for (const u of this.#index.units())
-        for (const c of u.callable.calls) {
-          if (!c.receiver || !names.has(c.name)) continue;
-          const r = this.#reach(c, u);
-          const s = r && [r.via, r.self, r.owner].find((x) => x && ids.has(x.id));
+      for (const unit of this.#index.units())
+        for (const call of unit.callable.calls) {
+          if (!call.receiver || !names.has(call.name)) continue;
+          const target = this.#reach(call, unit);
+          const type =
+            target && [target.via, target.self, target.owner].find((type) => type && ids.has(type.id));
 
-          if (!s || (u.type && (u.type === s || this.#index.isSub(u.type, s)))) continue;
+          if (!type || (unit.type && (unit.type === type || this.#index.isSubtype(unit.type, type))))
+            continue;
           // Une variante qui s'appelle elle-même ne se sert pas du contrat.
           if (
-            this.objectsOf(s).some(
-              (v) => v.range![0] === u.file.path && c.start >= v.range![1] && c.end <= v.range![2],
+            this.objectsOf(type).some(
+              (variant) =>
+                variant.range![0] === unit.file.path &&
+                call.start >= variant.range![1] &&
+                call.end <= variant.range![2],
             )
           )
             continue;
-          const list = this.#users.get(s.id) ?? this.#users.set(s.id, []).get(s.id)!;
+          const list = this.#users.get(type.id) ?? this.#users.set(type.id, []).get(type.id)!;
 
-          if (!list.some((x) => x.name === label(u) && x.loc.file === u.file.path))
+          if (!list.some((user) => user.name === label(unit) && user.loc.file === unit.file.path))
             list.push({
-              name: label(u),
-              type: u.type,
-              loc: { file: u.file.path, line: u.callable.kind === 'module' ? c.line : u.callable.line },
-              method: c.name,
+              name: label(unit),
+              type: unit.type,
+              loc: {
+                file: unit.file.path,
+                line: unit.callable.kind === 'module' ? call.line : unit.callable.line,
+              },
+              method: call.name,
             });
         }
     }
 
-    return this.#users.get(t.id) ?? [];
+    return this.#users.get(type.id) ?? [];
   }
-  #reach(c: Call, u: Unit): Target | undefined {
-    return this.#resolver.call(c, { file: u.file, callable: u.callable, owner: u.type, self: u.type });
+  #reach(call: Call, unit: Unit): Target | undefined {
+    return this.#resolver.call(call, {
+      file: unit.file,
+      callable: unit.callable,
+      owner: unit.type,
+      self: unit.type,
+    });
   }
 
   /** Des objets qui fournissent les mêmes pièces, chacun dans sa version. */
@@ -164,24 +186,33 @@ export class Shapes {
     const groups = new Map<string, Family[]>();
 
     for (const file of this.#index.files)
-      for (const [table, o] of Object.entries(file.objects ?? {})) {
-        this.collectFamilies(file, groups, o, table);
+      for (const [table, object] of Object.entries(file.objects ?? {})) {
+        this.collectFamilies(file, groups, object, table);
       }
 
     const out: Kit[] = [];
 
     for (const all of groups.values()) {
       const families = all.filter(
-        (f, i) =>
-          !all.slice(0, i).some((g) => f.parts.some((p) => g.parts.some((q) => q.variant === p.variant))),
+        (family, index) =>
+          !all
+            .slice(0, index)
+            .some((otherFamily) =>
+              family.parts.some((part) =>
+                otherFamily.parts.some((otherPart) => otherPart.variant === part.variant),
+              ),
+            ),
       );
 
       if (families.length < 2) continue;
-      const contracts = families[0].parts.map((p) => p.contract);
+      const contracts = families[0].parts.map((part) => part.contract);
 
       const shape = this.#index.types.find(
-        (t) =>
-          t.isAbstract && contracts.every((c) => t.fields.some((f) => this.#index.typeIn(f.type, t) === c)),
+        (type) =>
+          type.isAbstract &&
+          contracts.every((otherType) =>
+            type.fields.some((field) => this.#index.typeIn(field.type, type) === otherType),
+          ),
       );
 
       const file = this.#index.byPath.get(families[0].file)!;
@@ -206,73 +237,84 @@ export class Shapes {
   private collectFamilies(
     file: FileFacts,
     groups: Map<string, Family[]>,
-    o: { type: string; value: Arg; line: number },
+    object: { type: string; value: Argument; line: number },
     table: string,
   ): void {
-    const visit = (a: Arg, depth: number) => {
-      const parts = Object.values(a.properties ?? {}).flatMap((p) => this.#part(p, file));
-      const contracts = [...new Set(parts.map((p) => p.contract.id))].sort();
+    const visit = (argument: Argument, depth: number) => {
+      const parts = Object.values(argument.properties ?? {}).flatMap((argument) =>
+        this.#part(argument, file),
+      );
+      const contracts = [...new Set(parts.map((part) => part.contract.id))].sort();
 
       if (contracts.length > 1 && contracts.length === parts.length) {
-        const k = contracts.join('|');
+        const key = contracts.join('|');
 
-        (groups.get(k) ?? groups.set(k, []).get(k)!).push({
+        (groups.get(key) ?? groups.set(key, []).get(key)!).push({
           name:
-            common(parts.map((p) => p.variant.name)) ??
-            (a === o.value ? table : `${table} (${parts[0].variant.name})`),
+            common(parts.map((part) => part.variant.name)) ??
+            (argument === object.value ? table : `${table} (${parts[0].variant.name})`),
           parts,
-          loc: { file: file.path, line: o.line },
+          loc: { file: file.path, line: object.line },
           table,
           file: file.path,
         });
       }
 
       if (depth < MAX_WALK_DEPTH)
-        for (const x of [...(a.items ?? []), ...Object.values(a.properties ?? {})]) visit(x, depth + 1);
+        for (const otherArgument of [...(argument.items ?? []), ...Object.values(argument.properties ?? {})])
+          visit(otherArgument, depth + 1);
     };
 
-    visit(o.value, 0);
+    visit(object.value, 0);
   }
-  #part(a: Arg, file: FileFacts): { contract: TypeDecl; variant: Variant }[] {
-    const made = NEW_TYPE.exec(a.text)?.[1];
+  #part(argument: Argument, file: FileFacts): { contract: TypeDeclaration; variant: Variant }[] {
+    const made = NEW_TYPE.exec(argument.text)?.[1];
 
     if (made) {
-      const t = this.#index.resolve(made, file.path);
-      const s = t && this.#index.supers(t).find((x) => promised(x).length);
+      const type = this.#index.resolve(made, file.path);
+      const foundType = type && this.#index.supers(type).find((type) => promised(type).length);
 
-      return s
-        ? [{ contract: s, variant: { name: t!.name, typeId: t!.id, loc: { file: t!.file, line: t!.line } } }]
+      return foundType
+        ? [
+            {
+              contract: foundType,
+              variant: { name: type!.name, typeId: type!.id, loc: { file: type!.file, line: type!.line } },
+            },
+          ]
         : [];
     }
 
-    if (!IDENTIFIER.test(a.text)) return [];
-    const own = this.#consts.get(`${file.path}|${a.text}`);
+    if (!IDENTIFIER.test(argument.text)) return [];
+    const own = this.#constants.get(`${file.path}|${argument.text}`);
 
     if (own) return [own];
-    const i = file.imports.find((x) => x.local === a.text);
-    const x = i && this.#resolver.exported(this.#index.resolveTsImport(i.source, file.path)?.file, i.name);
-    const far = x?.value && this.#consts.get(`${x.file.path}|${x.value}`);
+    const imported = file.imports.find((imported) => imported.local === argument.text);
+    const callable =
+      imported &&
+      this.#resolver.exported(this.#index.resolveTsImport(imported.source, file.path)?.file, imported.name);
+    const far = callable?.value && this.#constants.get(`${callable.file.path}|${callable.value}`);
 
     return far ? [far] : [];
   }
   /** Le code qui prend une famille plutôt qu'une autre. */
   #chooser(families: Family[]): Kit['chooser'] {
-    const tables = [...new Set(families.map((f) => f.table))];
+    const tables = [...new Set(families.map((family) => family.table))];
     const need = Math.min(2, tables.length);
 
-    const sees = (f: FileFacts, name: string) =>
-      families.some((x) => x.table === name && x.file === f.path) || f.imports.some((i) => i.local === name);
+    const sees = (file: FileFacts, name: string) =>
+      families.some((family) => family.table === name && family.file === file.path) ||
+      file.imports.some((imported) => imported.local === name);
 
-    for (const u of this.#index.units()) {
-      if (u.file.lang !== 'typescript' || !CHOICE.test(u.callable.body)) continue;
+    for (const unit of this.#index.units()) {
+      if (unit.file.lang !== 'typescript' || !CHOICE.test(unit.callable.body)) continue;
       if (
         tables.filter(
-          (t) =>
-            sees(u.file, t) &&
-            new RegExp(`(?<![\\w$.])${t.replace(DOLLARS, '\\$')}(?![\\w$])`).test(u.callable.body),
+          (table) =>
+            sees(unit.file, table) &&
+            new RegExp(`(?<![\\w$.])${table.replace(DOLLARS, '\\$')}(?![\\w$])`).test(unit.callable.body),
         ).length >= need
       )
-        return { name: label(u), loc: at(u) };
+        return { name: label(unit), loc: at(unit) };
     }
 
     return undefined;
@@ -280,91 +322,95 @@ export class Shapes {
 
   /** Fonctions publiques qui coordonnent au moins trois dossiers de leur module, et que l'extérieur appelle. */
   fronts(): Front[] {
-    const reached = new Map<Unit, { callable: Fn; file: FileFacts }[]>();
-    const callers = new Map<Fn, Unit[]>();
+    const reached = new Map<Unit, { callable: Callable; file: FileFacts }[]>();
+    const callers = new Map<Callable, Unit[]>();
 
-    for (const u of this.#index.units()) {
-      this.recordDependencies(u, reached, callers);
+    for (const unit of this.#index.units()) {
+      this.recordDependencies(unit, reached, callers);
     }
 
     const byFile = new Map<string, Set<string>>();
 
-    for (const [u, to] of reached)
-      for (const x of to)
-        (byFile.get(u.file.path) ?? byFile.set(u.file.path, new Set()).get(u.file.path)!).add(
-          dirOf(x.file.path),
+    for (const [unit, to] of reached)
+      for (const otherUnit of to)
+        (byFile.get(unit.file.path) ?? byFile.set(unit.file.path, new Set()).get(unit.file.path)!).add(
+          folderOf(otherUnit.file.path),
         );
-    const single = this.#index.projects.filter((p) => p.files).length < 2;
+    const single = this.#index.projects.filter((project) => project.files).length < 2;
     const out = new Map<string, Front>();
 
-    for (const [u, to] of reached) {
-      recordFront({ unit: u, to, callers, single, byFile, out });
+    for (const [unit, to] of reached) {
+      recordFront({ unit: unit, to, callers, single, byFile, out });
     }
 
     return [...out.values()];
   }
 
   private recordDependencies(
-    u: { file: FileFacts; callable: Fn; type?: TypeDecl },
-    reached: Map<Unit, { callable: Fn; file: FileFacts }[]>,
-    callers: Map<Fn, Unit[]>,
+    unit: { file: FileFacts; callable: Callable; type?: TypeDeclaration },
+    reached: Map<Unit, { callable: Callable; file: FileFacts }[]>,
+    callers: Map<Callable, Unit[]>,
   ): void {
-    const to = new Map<Fn, FileFacts>();
+    const to = new Map<Callable, FileFacts>();
 
-    for (const c of u.callable.calls) {
-      const r = this.#reach(c, u);
+    for (const call of unit.callable.calls) {
+      const target = this.#reach(call, unit);
 
       // Se servir d'un contrat reçu en paramètre n'est pas coordonner le dossier où il est écrit.
-      if (r && r.callable !== u.callable && !r.callable.isAbstract && !r.via) to.set(r.callable, r.file);
+      if (target && target.callable !== unit.callable && !target.callable.isAbstract && !target.via)
+        to.set(target.callable, target.file);
     }
 
     reached.set(
-      u,
+      unit,
       [...to].map(([callable, file]) => ({ callable, file })),
     );
 
-    for (const fn of to.keys()) (callers.get(fn) ?? callers.set(fn, []).get(fn)!).push(u);
+    for (const callable of to.keys())
+      (callers.get(callable) ?? callers.set(callable, []).get(callable)!).push(unit);
   }
 }
 
 interface RecordFrontInput {
   unit: Unit;
-  to: { callable: Fn; file: FileFacts }[];
-  callers: Map<Fn, Unit[]>;
+  to: { callable: Callable; file: FileFacts }[];
+  callers: Map<Callable, Unit[]>;
   single: boolean;
   byFile: Map<string, Set<string>>;
   out: Map<string, Front>;
 }
 
-function recordFront({ unit: u, to, callers, single, byFile, out }: RecordFrontInput): void {
+function recordFront({ unit: unit, to, callers, single, byFile, out }: RecordFrontInput): void {
   if (
-    u.callable.visibility !== 'public' ||
-    u.callable.kind === 'module' ||
-    u.callable.kind === 'constructor' ||
-    u.type?.markup ||
-    u.type?.annotations.some((a) => FRAMEWORK_ENTRY.test(a.name))
+    unit.callable.visibility !== 'public' ||
+    unit.callable.kind === 'module' ||
+    unit.callable.kind === 'constructor' ||
+    unit.type?.markup ||
+    unit.type?.annotations.some((annotation) => FRAMEWORK_ENTRY.test(annotation.name))
   )
     return;
-  const home = dirOf(u.file.path);
-  const dirs = new Map<string, Fn[]>();
-  const first = new Map<string, Loc>();
+  const home = folderOf(unit.file.path);
+  const folders = new Map<string, Callable[]>();
+  const first = new Map<string, SourceLocation>();
 
-  for (const x of to) {
-    const d = dirOf(x.file.path);
+  for (const otherUnit of to) {
+    const folder = folderOf(otherUnit.file.path);
 
-    if (d === home || x.file.project !== u.file.project) continue;
-    (dirs.get(d) ?? dirs.set(d, []).get(d)!).push(x.callable);
-    if (!first.has(d)) first.set(d, { file: x.file.path, line: x.callable.line });
+    if (folder === home || otherUnit.file.project !== unit.file.project) continue;
+    (folders.get(folder) ?? folders.set(folder, []).get(folder)!).push(otherUnit.callable);
+    if (!first.has(folder)) first.set(folder, { file: otherUnit.file.path, line: otherUnit.callable.line });
   }
 
-  if (dirs.size < MIN_FOLDERS) return;
+  if (folders.size < MIN_FOLDERS) return;
 
-  const from = (callers.get(u.callable) ?? []).filter((c) =>
-    single ? dirOf(c.file.path) !== home && !dirs.has(dirOf(c.file.path)) : c.file.project !== u.file.project,
+  const from = (callers.get(unit.callable) ?? []).filter((otherUnit) =>
+    single
+      ? folderOf(otherUnit.file.path) !== home && !folders.has(folderOf(otherUnit.file.path))
+      : otherUnit.file.project !== unit.file.project,
   );
 
   if (!from.length) return;
-  const { key, front } = frontOf({ folders: dirs, from, byFile, unit: u, first });
+  const { key, front } = frontOf({ folders: folders, from, byFile, unit: unit, first });
 
   const old = out.get(key);
 
@@ -372,31 +418,36 @@ function recordFront({ unit: u, to, callers, single, byFile, out }: RecordFrontI
 }
 
 interface FrontOfInput {
-  folders: Map<string, Fn[]>;
+  folders: Map<string, Callable[]>;
   from: Unit[];
   byFile: Map<string, Set<string>>;
   unit: Unit;
-  first: Map<string, Loc>;
+  first: Map<string, SourceLocation>;
 }
 
-function frontOf({ folders: dirs, from, byFile, unit: u, first }: FrontOfInput) {
-  const names = shorten([...dirs.keys()]);
+function frontOf({ folders: folders, from, byFile, unit: unit, first }: FrontOfInput) {
+  const names = shorten([...folders.keys()]);
 
-  const around = [...dirs.keys()]
-    .filter((d) => from.some((c) => byFile.get(c.file.path)?.has(d)))
-    .map((d) => names.get(d)!);
+  const around = [...folders.keys()]
+    .filter((key) => from.some((unit) => byFile.get(unit.file.path)?.has(key)))
+    .map((key) => names.get(key)!);
 
-  const key = u.type?.id ?? `${u.file.path}|${u.callable.name}`;
+  const key = unit.type?.id ?? `${unit.file.path}|${unit.callable.name}`;
 
   const front: Front = {
-    subject: { id: u.type?.id, name: u.type?.name ?? u.callable.name, project: u.file.project, loc: at(u) },
+    subject: {
+      id: unit.type?.id,
+      name: unit.type?.name ?? unit.callable.name,
+      project: unit.file.project,
+      loc: at(unit),
+    },
     around,
-    folders: [...dirs].map(([d, fns]) => ({
-      name: names.get(d)!,
-      calls: fns.map((f) => f.name),
-      loc: first.get(d)!,
+    folders: [...folders].map(([text, functions]) => ({
+      name: names.get(text)!,
+      calls: functions.map((callable) => callable.name),
+      loc: first.get(text)!,
     })),
-    callers: from.map((c) => ({ name: label(c), loc: at(c) })),
+    callers: from.map((unit) => ({ name: label(unit), loc: at(unit) })),
   };
 
   return { key, front };
@@ -404,23 +455,24 @@ function frontOf({ folders: dirs, from, byFile, unit: u, first }: FrontOfInput) 
 
 /** `angularRouter`, `angularView` → `angular`. */
 function common(names: string[]): string | undefined {
-  let n = 0;
+  let count = 0;
 
-  while (names.every((x) => x[n] && x[n] === names[0][n])) n++;
+  while (names.every((name) => name[count] && name[count] === names[0][count])) count++;
 
-  const s = names[0]
-    .slice(0, n)
-    .replace(LAST_WORD, (tail) => (names.every((x) => !LOWERCASE.test(x[n] ?? '')) ? tail : ''));
+  const text = names[0]
+    .slice(0, count)
+    .replace(LAST_WORD, (tail) => (names.every((name) => !LOWERCASE.test(name[count] ?? '')) ? tail : ''));
 
-  return s.length > 2 ? s.replace(TRAILING_UNDERSCORE, '') : undefined;
+  return text.length > 2 ? text.replace(TRAILING_UNDERSCORE, '') : undefined;
 }
 
 /** Dossiers sans ce qu'ils ont tous en commun : `packages/core/src/review` → `review`. */
-function shorten(dirs: string[]): Map<string, string> {
-  const parts = dirs.map((d) => d.split('/'));
-  let n = 0;
+function shorten(folders: string[]): Map<string, string> {
+  const parts = folders.map((folder) => folder.split('/'));
+  let count = 0;
 
-  while (parts.every((p) => p.length > n + 1 && p[n] === parts[0][n])) n++;
+  while (parts.every((segments) => segments.length > count + 1 && segments[count] === parts[0][count]))
+    count++;
 
-  return new Map(dirs.map((d, i) => [d, parts[i].slice(n).join('/') || d]));
+  return new Map(folders.map((folder, index) => [folder, parts[index].slice(count).join('/') || folder]));
 }

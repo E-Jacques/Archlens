@@ -1,5 +1,5 @@
 import { UserError } from '../source/tree.ts';
-import { emptyDiagram, NodeRegistry, type DEdge, type DNode, type Diagram } from './diagram.ts';
+import { emptyDiagram, NodeRegistry, type LayoutEdge, type LayoutNode, type Diagram } from './diagram.ts';
 import { decode } from './text.ts';
 
 const CLASS_SHAPE = 'class';
@@ -30,7 +30,7 @@ const RELATION =
 const DOTTED = '..';
 
 interface Relation {
-  kind: DEdge['kind'];
+  kind: LayoutEdge['kind'];
   /** La source est l'élément écrit à droite. */
   reversed?: boolean;
 }
@@ -75,7 +75,7 @@ class ClassDiagramReader {
   private readonly nodes = new NodeRegistry(this.diagram, CLASS_SHAPE);
   private namespace: string | undefined;
   /** Classe dont on lit les membres, entre accolades. */
-  private openClass: DNode | undefined;
+  private openClass: LayoutNode | undefined;
 
   /** Répond si l'instruction est reconnue. Le premier lecteur qui la comprend la traite. */
   read(line: string): boolean {
@@ -202,14 +202,14 @@ class ClassDiagramReader {
     return true;
   }
 
-  private node(rawName: string): DNode {
+  private node(rawName: string): LayoutNode {
     const name = rawName.replace(OUTER_BACKTICKS, '').replace(STYLE_CLASS, '');
 
     return this.nodes.get(GENERIC_NAME.exec(name)?.[1] ?? name, this.namespace);
   }
 }
 
-function addMember(node: DNode, member: string): void {
+function addMember(node: LayoutNode, member: string): void {
   const stereotype = STEREOTYPE.exec(member)?.[1];
 
   if (stereotype) node.stereotype = stereotype.trim();

@@ -1,7 +1,7 @@
 /** Fourni par MainActivity. C'est la seule partie propre à Android : une app iOS aurait la même à offrir. */
 export interface Native {
   hasToken(): boolean;
-  setToken(t: string): void;
+  setToken(text: string): void;
   clearToken(): void;
   version(): string;
   busy(on: boolean): void;

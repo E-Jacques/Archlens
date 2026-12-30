@@ -3,7 +3,7 @@ import type { StepNode } from '../packages/core/src/review/sequences.ts';
 import { test } from 'node:test';
 import { review } from '@archlens/core/review/diff.ts';
 import { screenViews, type ScreenView } from '@archlens/core/review/screens.ts';
-import { snap, type Files } from './helpers.ts';
+import { snapshot, type Files } from './helpers.ts';
 
 const APP: Files = {
   'package.json': '{"name":"acme","private":true,"workspaces":["apps/*"]}',
@@ -63,32 +63,34 @@ export class LoansPage {
 }`,
 };
 
-const text = (s: ScreenView, name: string) => {
-  const by = new Map(s.nodes.map((n) => [n.id, n]));
-  const u = s.uses.find((x) => by.get(x.node)!.name === name)!;
+const text = (screen: ScreenView, name: string) => {
+  const by = new Map(screen.nodes.map((node) => [node.id, node]));
+  const use = screen.uses.find((use) => by.get(use.node)!.name === name)!;
 
-  return u.edges
-    .map((e) => s.edges.find((x) => x.id === e)!)
-    .map((e) => `${by.get(e.from)!.name} ${e.kind === 'action' ? '→' : '⇢'} ${by.get(e.to)!.name}`)
+  return use.edges
+    .map((edge) => screen.edges.find((otherEdge) => otherEdge.id === edge)!)
+    .map(
+      (edge) => `${by.get(edge.from)!.name} ${edge.kind === 'action' ? '→' : '⇢'} ${by.get(edge.to)!.name}`,
+    )
     .sort();
 };
 
 test('Angular : les écrans du routeur, leurs adresses et leurs passages', async () => {
-  const s = (await snap(APP)).screens;
+  const screens = (await snapshot(APP)).screens;
 
   assert.deepEqual(
-    s.map((x) => `${x.path} ${x.title}`),
+    screens.map((screen) => `${screen.path} ${screen.title}`),
     ['/loans Prêts', '/login Connexion', '/settings Réglages'],
   );
 
   assert.deepEqual(
-    s.map((x) => x.opens.map((o) => o.split('|')[1])),
+    screens.map((screen) => screen.opens.map((open) => open.split('|')[1])),
     [['/login', '/settings'], ['/loans'], []],
   );
 });
 
 test('Angular : une action se suit jusqu’à la route du serveur', async () => {
-  const all = screenViews(await snap(APP));
+  const all = screenViews(await snapshot(APP));
   const loans = all[0];
 
   assert.deepEqual(text(loans, 'Chercher un prêt'), ['Chercher un prêt → query']);
@@ -102,27 +104,27 @@ test('Angular : une action se suit jusqu’à la route du serveur', async () => 
   ]);
 
   assert.deepEqual(text(loans, 'Réglages'), ['Réglages → Réglages']);
-  const patch = loans.nodes.find((n) => n.name.startsWith('PATCH'))!;
+  const patch = loans.nodes.find((node) => node.name.startsWith('PATCH'))!;
 
   assert.equal(patch.note, 'api');
   assert.match(patch.next!, /PATCH \/v1\/loans\/\{\}$/);
-  const q = loans.uses.find((u) => u.sequence?.label === '« Prolonger »')!.sequence!;
+  const sequence = loans.uses.find((use) => use.sequence?.label === '« Prolonger »')!.sequence!;
 
   assert.ok(
     loans.uses
-      .filter((u) => loans.nodes.find((n) => n.id === u.node)!.side === 'agit')
-      .every((u) => u.sequence),
+      .filter((use) => loans.nodes.find((node) => node.id === use.node)!.side === 'agit')
+      .every((use) => use.sequence),
     'toute action a sa séquence',
   );
 
   assert.deepEqual(
-    q.lanes.map((l) => l.name),
+    sequence.lanes.map((lane) => lane.name),
     ['Utilisateur', 'LoansPage', 'LoanStore', 'LoanApi', 'api', 'Navigation'],
   );
 });
 
 test('Angular : une donnée affichée se remonte jusqu’à sa source, composition comprise', async () => {
-  const all = screenViews(await snap(APP));
+  const all = screenViews(await snapshot(APP));
   const loans = all[0];
 
   assert.deepEqual(text(loans, 'shown'), ['GET /v1/loans ⇢ LoanStore', 'LoanStore ⇢ shown', 'query ⇢ shown']);
@@ -142,26 +144,29 @@ test('diff : seul ce qui change dans un écran est marqué', async () => {
     ),
   };
 
-  const [b, h] = [await snap(APP), await snap(next)];
-  const all = screenViews(h, review(b, h, [{ path: page, status: 'modifié', added: 1, removed: 1 }]));
+  const [otherAnalysis, otherSnapshot] = [await snapshot(APP), await snapshot(next)];
+  const all = screenViews(
+    otherSnapshot,
+    review(otherAnalysis, otherSnapshot, [{ path: page, status: 'modifié', added: 1, removed: 1 }]),
+  );
 
   assert.deepEqual(
-    all.map((s) => s.status),
+    all.map((screen) => screen.status),
     ['modifié', undefined, undefined],
   );
 
   const [loans] = all;
-  const by = new Map(loans.nodes.map((n) => [n.id, n.name]));
+  const by = new Map(loans.nodes.map((node) => [node.id, node.name]));
 
   assert.deepEqual(
-    loans.uses.filter((u) => u.status).map((u) => by.get(u.node)),
+    loans.uses.filter((use) => use.status).map((use) => by.get(use.node)),
     ['Prolonger'],
   );
 
   assert.deepEqual(
     loans.edges
-      .filter((e) => e.status)
-      .map((e) => `${e.status} ${by.get(e.from)} → ${by.get(e.to)}`)
+      .filter((edge) => edge.status)
+      .map((edge) => `${edge.status} ${by.get(edge.from)} → ${by.get(edge.to)}`)
       .sort(),
     ['ajouté extend() → Connexion', 'retiré extend() → Réglages'],
   );
@@ -180,7 +185,7 @@ test('Angular : un service qui orchestre garde ses propres flèches', async () =
       .replace('this.store.extend(id)', 'this.renewal.run(id)'),
   };
 
-  assert.deepEqual(text(screenViews(await snap(files))[0], 'Prolonger'), [
+  assert.deepEqual(text(screenViews(await snapshot(files))[0], 'Prolonger'), [
     'LoanStore → PATCH /v1/loans/{}',
     'Prolonger → extend()',
     'Renewal → LoanStore',
@@ -191,17 +196,17 @@ test('Angular : un service qui orchestre garde ses propres flèches', async () =
 });
 
 test('séquence : ce qu’un appel rend, sans son enveloppe', async () => {
-  const loans = screenViews(await snap(APP))[0];
+  const loans = screenViews(await snapshot(APP))[0];
   const got = new Map<string, [string | undefined, boolean | undefined]>();
 
-  const walk = (ns: StepNode[]): void =>
-    ns.forEach((n) => {
-      if ('frame' in n) return n.parts.forEach((p) => walk(p.body));
-      got.set(n.text.replace(/\(.*/, ''), [n.ret, n.async]);
-      walk(n.body);
+  const walk = (nodes: StepNode[]): void =>
+    nodes.forEach((node) => {
+      if ('frame' in node) return node.parts.forEach((part) => walk(part.body));
+      got.set(node.text.replace(/\(.*/, ''), [node.ret, node.async]);
+      walk(node.body);
     });
 
-  for (const u of loans.uses) if (u.sequence) walk([u.sequence.call]);
+  for (const use of loans.uses) if (use.sequence) walk([use.sequence.call]);
   const all = [...got.values()];
 
   assert.ok(
@@ -210,7 +215,7 @@ test('séquence : ce qu’un appel rend, sans son enveloppe', async () => {
   );
 
   assert.ok(
-    all.every(([ret]) => !/^(Promise|Observable)\b|^void$/.test(ret ?? '')),
+    all.every(([returned]) => !/^(Promise|Observable)\b|^void$/.test(returned ?? '')),
     'aucune enveloppe',
   );
 });
@@ -225,11 +230,16 @@ test('diff : un bloc dit quelle méthode change', async () => {
       .replace('async extend(', 'note() { this.busy.set(false); }\n  async extend('),
   };
 
-  const [b, h] = [await snap(APP), await snap(next)];
-  const [loans] = screenViews(h, review(b, h, [{ path: page, status: 'modifié', added: 2, removed: 1 }]));
+  const [otherAnalysis, otherSnapshot] = [await snapshot(APP), await snapshot(next)];
+  const [loans] = screenViews(
+    otherSnapshot,
+    review(otherAnalysis, otherSnapshot, [{ path: page, status: 'modifié', added: 2, removed: 1 }]),
+  );
 
   assert.ok(
-    loans.nodes.some((n) => n.changes?.some((c) => c.status === 'ajouté' && c.text === 'note()')),
-    JSON.stringify(loans.nodes.filter((n) => n.status)),
+    loans.nodes.some((node) =>
+      node.changes?.some((change) => change.status === 'ajouté' && change.text === 'note()'),
+    ),
+    JSON.stringify(loans.nodes.filter((node) => node.status)),
   );
 });

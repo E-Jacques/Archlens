@@ -33,4 +33,4 @@ export const lacking = (
           ],
         }
       : {};
-export const isSure = (p: PatternInstance): boolean => !p.missing;
+export const isSure = (pattern: PatternInstance): boolean => !pattern.missing;

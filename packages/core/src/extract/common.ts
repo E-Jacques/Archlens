@@ -1,16 +1,16 @@
 import type { Node } from 'web-tree-sitter';
 import type {
   Annotation,
-  Arg,
+  Argument,
   Call,
   Field,
   FileFacts,
   Flow,
-  Fn,
-  Lang,
+  Callable,
+  otherLanguage,
   Local,
-  Str,
-  TypeDecl,
+  PartialText,
+  TypeDeclaration,
   TypeKind,
 } from '../model.ts';
 
@@ -32,13 +32,13 @@ const UPPERCASE_START = /^[A-Z]/;
 const TYPE_COLON = /^:\s*/;
 const TYPE_OR_ANNOTATION = /type|annotation/;
 
-export type N = Node;
+export type SyntaxNode = Node;
 
-const isNote = (n: N): boolean => COMMENT_NODE.test(n.type);
+const isNote = (node: SyntaxNode): boolean => COMMENT_NODE.test(node.type);
 
 /** Les enfants qui portent du code. Un commentaire peut se glisser partout dans l'arbre : il n'est jamais un enfant. */
-export const kids = (n: N | null | undefined): N[] =>
-  n ? (n.namedChildren.filter((k) => k && !isNote(k)) as N[]) : [];
+export const children = (node: SyntaxNode | null | undefined): SyntaxNode[] =>
+  node ? (node.namedChildren.filter((node) => node && !isNote(node)) as SyntaxNode[]) : [];
 /** Les champs que tree-sitter donne aux nœuds des grammaires lues ici. */
 type NodeField =
   | 'alias'
@@ -77,33 +77,34 @@ type NodeField =
   | 'type_parameters'
   | 'value';
 
-export const fld = (n: N, f: NodeField): N | null => n.childForFieldName(f);
+export const field = (node: SyntaxNode, fieldName: NodeField): SyntaxNode | null =>
+  node.childForFieldName(fieldName);
 /** Dictionnaire sans prototype : un identifiant analysé peut s'appeler `constructor` ou `toString`. */
-export const dict = <T>(): Record<string, T> => Object.create(null);
-export const line = (n: N): number => n.startPosition.row + 1;
-export const endLine = (n: N): number => n.endPosition.row + 1;
-export const lit = (s: string): Str => [{ literal: s }];
+export const dictionary = <T>(): Record<string, T> => Object.create(null);
+export const line = (node: SyntaxNode): number => node.startPosition.row + 1;
+export const endLine = (node: SyntaxNode): number => node.endPosition.row + 1;
+export const literal = (text: string): PartialText => [{ literal: text }];
 
 /** Le texte d'un nœud, sans les commentaires qu'il contient. */
-function bareText(n: N): string {
-  if (!COMMENT_START.test(n.text)) return n.text;
+function bareText(node: SyntaxNode): string {
+  if (!COMMENT_START.test(node.text)) return node.text;
   let out = '';
-  let at = n.startIndex;
+  let at = node.startIndex;
 
-  for (const c of n.descendantsOfType(['comment', 'line_comment', 'block_comment']))
-    if (c && c.startIndex >= at) {
-      out += n.text.slice(at - n.startIndex, c.startIndex - n.startIndex);
-      at = c.endIndex;
+  for (const otherNode of node.descendantsOfType(['comment', 'line_comment', 'block_comment']))
+    if (otherNode && otherNode.startIndex >= at) {
+      out += node.text.slice(at - node.startIndex, otherNode.startIndex - node.startIndex);
+      at = otherNode.endIndex;
     }
 
-  return (out + n.text.slice(at - n.startIndex)).trim();
+  return (out + node.text.slice(at - node.startIndex)).trim();
 }
 
 /** Texte compact : sans commentaires, sans retours ligne ni blancs autour des points d'une chaîne fluide. */
-export const compact = (n: N | null | undefined, max = 600): string =>
-  n ? bareText(n).replace(LINE_BREAK, ' ').replace(MEMBER_DOT, '.').slice(0, max) : '';
+export const compact = (node: SyntaxNode | null | undefined, max = 600): string =>
+  node ? bareText(node).replace(LINE_BREAK, ' ').replace(MEMBER_DOT, '.').slice(0, max) : '';
 
-export const emptyFn = (name: string, kind: Fn['kind'], n: N): Fn => ({
+export const emptyCallable = (name: string, kind: Callable['kind'], node: SyntaxNode): Callable => ({
   name,
   kind,
   parameters: [],
@@ -111,41 +112,47 @@ export const emptyFn = (name: string, kind: Fn['kind'], n: N): Fn => ({
   visibility: 'public',
   isStatic: false,
   isAbstract: false,
-  line: line(n),
-  endLine: endLine(n),
+  line: line(node),
+  endLine: endLine(node),
   body: '',
   calls: [],
   loops: [],
   flows: [],
-  locals: dict(),
+  locals: dictionary(),
   assigns: [],
   references: [],
-  span: [n.startIndex, n.endIndex],
+  span: [node.startIndex, node.endIndex],
 });
 
-export const emptyType = (name: string, kind: TypeKind, lang: Lang, file: string, n: N): TypeDecl => ({
+export const emptyType = (
+  name: string,
+  kind: TypeKind,
+  lang: otherLanguage,
+  file: string,
+  node: SyntaxNode,
+): TypeDeclaration => ({
   id: `${file}#${name}`,
   name,
   kind,
   lang,
   file,
-  line: line(n),
-  endLine: endLine(n),
+  line: line(node),
+  endLine: endLine(node),
   project: '',
   module: '',
   isAbstract: false,
   isExported: false,
   extends: [],
   implements: [],
-  typeParams: dict(),
+  typeParameters: dictionary(),
   annotations: [],
   fields: [],
   methods: [],
   variants: [],
-  span: [n.startIndex, n.endIndex],
+  span: [node.startIndex, node.endIndex],
 });
 
-export const emptyFile = (path: string, lang: Lang, root: N): FileFacts => ({
+export const emptyFile = (path: string, lang: otherLanguage, root: SyntaxNode): FileFacts => ({
   path,
   lang,
   project: '',
@@ -154,10 +161,10 @@ export const emptyFile = (path: string, lang: Lang, root: N): FileFacts => ({
   reexports: [],
   types: [],
   functions: [],
-  top: emptyFn('<module>', 'module', root),
+  top: emptyCallable('<module>', 'module', root),
   statics: [],
-  constants: dict(),
-  impls: [],
+  constants: dictionary(),
+  implementations: [],
   lines: root.endPosition.row + 1,
   hasSyntaxErrors: root.hasError,
 });
@@ -188,192 +195,218 @@ export const LOOP_CALLS = new Set([
   'removeIf',
 ]);
 
-const short = (n: N | null | undefined): string => {
-  const t = compact(n)
+const short = (node: SyntaxNode | null | undefined): string => {
+  const text = compact(node)
     .replace(BLANKS, ' ')
-    .replace(PARENTHESIZED, (all, x: string) => (balanced(x) ? x : all));
+    .replace(PARENTHESIZED, (all, item: string) => (balanced(item) ? item : all));
 
-  return t.length > MAX_CONDITION ? `${t.slice(0, MAX_CONDITION - 1)}…` : t;
+  return text.length > MAX_CONDITION ? `${text.slice(0, MAX_CONDITION - 1)}…` : text;
 };
 
-function balanced(s: string): boolean {
-  let d = 0;
+function balanced(text: string): boolean {
+  let depth = 0;
 
-  for (const c of s) {
-    if (c === '(') d++;
-    if (c === ')' && --d < 0) return false;
+  for (const character of text) {
+    if (character === '(') depth++;
+    if (character === ')' && --depth < 0) return false;
   }
 
-  return !d;
+  return !depth;
 }
 
 /** Le corps d'un lambda passé à `forEach`, `map`… s'exécute pour chaque élément. */
-export const eachFlow = (a: N, over: string, vars: string[]): Flow => ({
+export const eachFlow = (node: SyntaxNode, over: string, variables: string[]): Flow => ({
   kind: 'boucle',
-  group: a.startIndex,
-  label: `pour chaque ${vars[0] ? `${vars[0]} de ` : 'élément de '}${over.length > MAX_COLLECTION ? `${over.slice(0, MAX_COLLECTION - 1)}…` : over}`,
-  start: a.startIndex,
-  end: a.endIndex,
+  group: node.startIndex,
+  label: `pour chaque ${variables[0] ? `${variables[0]} de ` : 'élément de '}${over.length > MAX_COLLECTION ? `${over.slice(0, MAX_COLLECTION - 1)}…` : over}`,
+  start: node.startIndex,
+  end: node.endIndex,
 });
 
 /** Conditions, boucles et rattrapages d'erreur : les trois langages les nomment presque pareil. */
-function flow(n: N, fn: Fn): void {
-  const add = (kind: Flow['kind'], group: number, label: string, x: N | null | undefined) => {
-    if (x) fn.flows.push({ kind, group, label, line: line(x), start: x.startIndex, end: x.endIndex });
+function flow(node: SyntaxNode, callable: Callable): void {
+  const add = (kind: Flow['kind'], group: number, label: string, bareNode: SyntaxNode | null | undefined) => {
+    if (bareNode)
+      callable.flows.push({
+        kind,
+        group,
+        label,
+        line: line(bareNode),
+        start: bareNode.startIndex,
+        end: bareNode.endIndex,
+      });
   };
 
-  const inner = (x: N | null) =>
-    x?.type === 'else_clause' ? (kids(x).find((k) => !COMMENT_SUFFIX.test(k.type)) ?? null) : x;
+  const inner = (bareNode: SyntaxNode | null) =>
+    bareNode?.type === 'else_clause'
+      ? (children(bareNode).find((node) => !COMMENT_SUFFIX.test(node.type)) ?? null)
+      : bareNode;
 
-  switch (n.type) {
+  switch (node.type) {
     case 'if_statement':
     case 'if_expression':
     case 'ternary_expression':
-      return ifFlow(n, inner, add);
+      return ifFlow(node, inner, add);
     case 'switch_statement':
     case 'switch_expression':
     case 'match_expression':
-      return matchFlow(n, add);
+      return matchFlow(node, add);
     case 'for_in_statement':
     case 'enhanced_for_statement':
     case 'for_expression':
       return add(
         'boucle',
-        n.startIndex,
-        `pour chaque ${short(fld(n, 'left') ?? fld(n, 'name') ?? fld(n, 'pattern'))} de ${short(fld(n, 'right') ?? fld(n, 'value'))}`,
-        fld(n, 'body'),
+        node.startIndex,
+        `pour chaque ${short(field(node, 'left') ?? field(node, 'name') ?? field(node, 'pattern'))} de ${short(field(node, 'right') ?? field(node, 'value'))}`,
+        field(node, 'body'),
       );
     case 'for_statement':
     case 'while_statement':
     case 'while_expression':
     case 'do_statement':
     case 'loop_expression': {
-      const c = short(fld(n, 'condition')).replace(FINAL_SEMICOLON, '');
+      const character = short(field(node, 'condition')).replace(FINAL_SEMICOLON, '');
 
-      return add('boucle', n.startIndex, c ? `tant que ${c}` : 'répéter', fld(n, 'body'));
+      return add(
+        'boucle',
+        node.startIndex,
+        character ? `tant que ${character}` : 'répéter',
+        field(node, 'body'),
+      );
     }
     case 'catch_clause':
-      return add('erreur', n.startIndex, 'en cas d’erreur', fld(n, 'body'));
+      return add('erreur', node.startIndex, 'en cas d’erreur', field(node, 'body'));
   }
 }
 
 function ifFlow(
-  n: N,
-  inner: (x: N | null) => N | null,
-  add: (kind: Flow['kind'], group: number, label: string, x: N | null | undefined) => void,
+  node: SyntaxNode,
+  inner: (bareNode: SyntaxNode | null) => SyntaxNode | null,
+  add: (kind: Flow['kind'], group: number, label: string, bareNode: SyntaxNode | null | undefined) => void,
 ): void {
   // `else if` : une branche de plus du même choix, pas un choix dans le choix.
-  const up = n.parent?.type === 'else_clause' ? n.parent.parent : n.parent;
+  const up = node.parent?.type === 'else_clause' ? node.parent.parent : node.parent;
 
-  if (up?.type === n.type && inner(fld(up, 'alternative'))?.id === n.id) return;
+  if (up?.type === node.type && inner(field(up, 'alternative'))?.id === node.id) return;
 
-  for (let x: N | null = n; x;) {
-    add('si', n.startIndex, short(fld(x, 'condition')), fld(x, 'consequence'));
-    const other: N | null = inner(fld(x, 'alternative'));
+  for (let bareNode: SyntaxNode | null = node; bareNode;) {
+    add('si', node.startIndex, short(field(bareNode, 'condition')), field(bareNode, 'consequence'));
+    const other: SyntaxNode | null = inner(field(bareNode, 'alternative'));
 
-    if (other?.type !== n.type) {
-      add('si', n.startIndex, '', other);
+    if (other?.type !== node.type) {
+      add('si', node.startIndex, '', other);
 
       return;
     }
 
-    x = other;
+    bareNode = other;
   }
 }
 
 function matchFlow(
-  n: N,
-  add: (kind: Flow['kind'], group: number, label: string, x: N | null | undefined) => void,
+  node: SyntaxNode,
+  add: (kind: Flow['kind'], group: number, label: string, bareNode: SyntaxNode | null | undefined) => void,
 ): void {
-  const on = short(fld(n, 'value') ?? fld(n, 'condition'));
+  const on = short(field(node, 'value') ?? field(node, 'condition'));
 
-  for (const c of kids(fld(n, 'body'))) {
-    if (!SWITCH_BRANCH.test(c.type)) continue;
+  for (const otherNode of children(field(node, 'body'))) {
+    if (!SWITCH_BRANCH.test(otherNode.type)) continue;
 
     const mark =
-      c.type === 'switch_case'
-        ? fld(c, 'value')
-        : c.type === 'match_arm'
-          ? fld(c, 'pattern')
-          : kids(c).find((k) => k.type === 'switch_label');
+      otherNode.type === 'switch_case'
+        ? field(otherNode, 'value')
+        : otherNode.type === 'match_arm'
+          ? field(otherNode, 'pattern')
+          : children(otherNode).find((node) => node.type === 'switch_label');
 
     const text = short(mark).replace(CASE_KEYWORD, '');
 
-    add('si', n.startIndex, !text || DEFAULT_CASE.test(text) ? '' : `${on} : ${text}`, c);
+    add('si', node.startIndex, !text || DEFAULT_CASE.test(text) ? '' : `${on} : ${text}`, otherNode);
   }
 }
 
 /** Partie propre à chaque langage du parcours d'un corps de fonction. */
 export interface BodyHooks {
   /** Renvoie faux pour ne pas descendre dans le nœud. */
-  visit(n: N, fn: Fn): boolean | void;
-  evaluate(n: N): Str | undefined;
+  visit(node: SyntaxNode, callable: Callable): boolean | void;
+  evaluate(node: SyntaxNode): PartialText | undefined;
 }
 
-export function collect(root: N | null, fn: Fn, hooks: BodyHooks): void {
+export function collect(root: SyntaxNode | null, callable: Callable, hooks: BodyHooks): void {
   if (!root) return;
-  const refs = new Set(fn.references);
-  const stack: N[] = [root];
+  const references = new Set(callable.references);
+  const stack: SyntaxNode[] = [root];
 
   while (stack.length) {
-    const n = stack.pop()!;
+    const node = stack.pop()!;
 
-    if ((n.type === 'type_identifier' || n.type === 'identifier') && UPPERCASE_START.test(n.text))
-      refs.add(n.text);
-    flow(n, fn);
-    if (hooks.visit(n, fn) === false) continue;
-    const c = n.namedChildren;
+    if ((node.type === 'type_identifier' || node.type === 'identifier') && UPPERCASE_START.test(node.text))
+      references.add(node.text);
+    flow(node, callable);
+    if (hooks.visit(node, callable) === false) continue;
+    const nodes = node.namedChildren;
 
-    for (let i = c.length - 1; i >= 0; i--) if (c[i]) stack.push(c[i]!);
+    for (let index = nodes.length - 1; index >= 0; index--) if (nodes[index]) stack.push(nodes[index]!);
   }
 
-  fn.references = [...refs];
+  callable.references = [...references];
   // La pile produit un ordre préfixe ; on trie par position pour des sorties stables.
-  fn.calls.sort((a, b) => a.start - b.start || b.end - a.end);
+  callable.calls.sort((first, second) => first.start - second.start || second.end - first.end);
 }
 
-export const mkLocal = (n: N, h: BodyHooks, type?: N | null): Local => ({
-  text: compact(n),
-  string: h.evaluate(n),
-  start: n.startIndex,
-  end: n.endIndex,
+export const makeLocal = (node: SyntaxNode, hooks: BodyHooks, type?: SyntaxNode | null): Local => ({
+  text: compact(node),
+  string: hooks.evaluate(node),
+  start: node.startIndex,
+  end: node.endIndex,
   ...(type ? { type: compact(type).replace(TYPE_COLON, '') } : {}),
 });
 
-export const mkCall = (n: N, name: string, recv: string | undefined, args: Arg[], isNew = false): Call => ({
+export const makeCall = (
+  node: SyntaxNode,
+  name: string,
+  receiver: string | undefined,
+  argumentList: Argument[],
+  isNew = false,
+): Call => ({
   name,
-  receiver: recv,
-  argumentList: args,
-  line: line(n),
-  start: n.startIndex,
-  end: n.endIndex,
+  receiver: receiver,
+  argumentList: argumentList,
+  line: line(node),
+  start: node.startIndex,
+  end: node.endIndex,
   ...(isNew ? { isNew } : {}),
 });
 
 export const annotation = (
   name: string,
   text: string,
-  args: Arg[] = [],
-  props: Record<string, Arg> = dict(),
-): Annotation => ({ name, text, argumentList: args, properties: props });
+  argumentList: Argument[] = [],
+  props: Record<string, Argument> = dictionary(),
+): Annotation => ({ name, text, argumentList: argumentList, properties: props });
 
-export const mkField = (name: string, type: string, n: N, o: Partial<Field> = {}): Field => ({
+export const makeField = (
+  name: string,
+  type: string,
+  node: SyntaxNode,
+  details: Partial<Field> = {},
+): Field => ({
   name,
   type,
   visibility: 'public',
   isStatic: false,
   readonly: false,
   annotations: [],
-  line: line(n),
-  endLine: endLine(n),
-  span: [n.startIndex, n.endIndex],
-  ...o,
+  line: line(node),
+  endLine: endLine(node),
+  span: [node.startIndex, node.endIndex],
+  ...details,
 });
 
-export const identsIn = (n: N): string[] => {
-  if (n.type === 'identifier' || n.type === 'shorthand_property_identifier_pattern') return [n.text];
+export const identifiersIn = (node: SyntaxNode): string[] => {
+  if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') return [node.text];
 
-  return kids(n)
-    .filter((k) => !TYPE_OR_ANNOTATION.test(k.type))
-    .flatMap(identsIn);
+  return children(node)
+    .filter((node) => !TYPE_OR_ANNOTATION.test(node.type))
+    .flatMap(identifiersIn);
 };

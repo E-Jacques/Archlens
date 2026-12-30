@@ -1,10 +1,10 @@
 // Dessin d'une séquence : ce qui est visible, où, puis le SVG. Une version, ou deux côte à côte.
 import type { Frame, LaneView, SequenceView, Step, StepNode } from '@archlens/core/review/sequences.ts';
-import { g as svg, h } from '../lib/dom.ts';
+import { svg, html } from '../lib/dom.ts';
 import { camera, PHONE, type Camera, type Pad } from '../lib/nav.ts';
-import { uniq } from '../lib/text.ts';
+import { unique } from '../lib/text.ts';
 import { SIGN, TONE } from './delta.ts';
-import { pname, press, textWidth } from './map.ts';
+import { projectName, press, textWidth } from './map.ts';
 import type { Surface } from './state.ts';
 
 /** Tailles des textes d'une séquence. */
@@ -54,64 +54,66 @@ const HALF = { titleHeight: 44, side: 14, titleTop: 6 };
 
 /** `tout` : les deux versions fondues, en couleurs. `avant` et `après` : une seule, sans couleur. */
 export type Side = 'tout' | 'avant' | 'après';
-const isFrame = (n: StepNode): n is Frame => 'frame' in n;
-const bodies = (n: StepNode): StepNode[] => (isFrame(n) ? n.parts.flatMap((p) => p.body) : n.body);
+const isFrame = (node: StepNode): node is Frame => 'frame' in node;
+const bodies = (node: StepNode): StepNode[] =>
+  isFrame(node) ? node.parts.flatMap((part) => part.body) : node.body;
 
-export const stepsIn = (ns: StepNode[]): number =>
-  ns.reduce((s, n) => s + (isFrame(n) ? 0 : 1) + stepsIn(bodies(n)), 0);
+export const stepsIn = (nodes: StepNode[]): number =>
+  nodes.reduce((sum, node) => sum + (isFrame(node) ? 0 : 1) + stepsIn(bodies(node)), 0);
 
 /** Ce qui existe d'un côté. Une condition absente laisse voir ce qu'elle entoure. */
-export function sideOf(ns: StepNode[], side: Side): StepNode[] {
-  if (side === 'tout') return ns;
+export function sideOf(nodes: StepNode[], side: Side): StepNode[] {
+  if (side === 'tout') return nodes;
   const gone = side === 'avant' ? 'ajouté' : 'retiré';
 
-  return ns.flatMap((n): StepNode[] => {
-    if (!isFrame(n))
-      return n.status === gone
+  return nodes.flatMap((node): StepNode[] => {
+    if (!isFrame(node))
+      return node.status === gone
         ? []
-        : [{ ...n, ...(side === 'avant' ? n.was : {}), body: sideOf(n.body, side) }];
-    if (n.status === gone) return n.parts.flatMap((p) => sideOf(p.body, side));
+        : [{ ...node, ...(side === 'avant' ? node.was : {}), body: sideOf(node.body, side) }];
+    if (node.status === gone) return node.parts.flatMap((part) => sideOf(part.body, side));
 
-    const parts = n.parts
-      .filter((p) => p.status !== gone)
-      .map((p) => ({
-        ...p,
-        label: side === 'avant' ? (p.was ?? p.label) : p.label,
-        body: sideOf(p.body, side),
+    const parts = node.parts
+      .filter((part) => part.status !== gone)
+      .map((part) => ({
+        ...part,
+        label: side === 'avant' ? (part.was ?? part.label) : part.label,
+        body: sideOf(part.body, side),
       }))
-      .filter((p) => p.body.length);
+      .filter((part) => part.body.length);
 
-    return parts.length ? [{ ...n, parts }] : [];
+    return parts.length ? [{ ...node, parts }] : [];
   });
 }
 
 /** Appels dépliés au départ : le chemin vers chaque changement, puis les premiers niveaux tant que cela reste lisible. */
 const ROOM = 26;
 
-function unfolded(v: SequenceView): Set<number> {
-  const open = new Set<number>([v.call.id]);
+function unfolded(sequence: SequenceView): Set<number> {
+  const open = new Set<number>([sequence.call.id]);
 
-  const lead = (n: StepNode, up: number[]): void => {
-    if (n.status || (!isFrame(n) && n.inside)) up.forEach((i) => open.add(i));
+  const lead = (node: StepNode, up: number[]): void => {
+    if (node.status || (!isFrame(node) && node.inside)) up.forEach((index) => open.add(index));
     // Dans ce qui est entièrement ajouté ou retiré, tout est marqué : ce n'est pas un chemin à suivre.
-    if (!isFrame(n) && (n.status === 'ajouté' || n.status === 'retiré')) return;
-    bodies(n).forEach((x) => lead(x, isFrame(n) ? up : [...up, n.id]));
+    if (!isFrame(node) && (node.status === 'ajouté' || node.status === 'retiré')) return;
+    bodies(node).forEach((otherNode) => lead(otherNode, isFrame(node) ? up : [...up, node.id]));
   };
 
-  if (v.status === 'modifié') lead(v.call, []);
+  if (sequence.status === 'modifié') lead(sequence.call, []);
   let count = 0;
-  let level: Step[] = [v.call];
-  const inner = (ns: StepNode[]): Step[] => ns.flatMap((n) => (isFrame(n) ? inner(bodies(n)) : [n]));
+  let level: Step[] = [sequence.call];
+  const inner = (nodes: StepNode[]): Step[] =>
+    nodes.flatMap((node) => (isFrame(node) ? inner(bodies(node)) : [node]));
 
   while (level.length) {
     const next: Step[] = [];
 
-    for (const s of level) {
-      const own = inner(s.body);
+    for (const step of level) {
+      const own = inner(step.body);
 
       if (!own.length) continue;
-      if (!open.has(s.id) && count + own.length > ROOM) continue;
-      open.add(s.id);
+      if (!open.has(step.id) && count + own.length > ROOM) continue;
+      open.add(step.id);
       count += own.length;
       next.push(...own);
     }
@@ -123,12 +125,13 @@ function unfolded(v: SequenceView): Set<number> {
 }
 
 const memory = new Map<string, Set<number>>();
-const openOf = (v: SequenceView) => memory.get(v.key) ?? memory.set(v.key, unfolded(v)).get(v.key)!;
+const openOf = (sequence: SequenceView) =>
+  memory.get(sequence.key) ?? memory.set(sequence.key, unfolded(sequence)).get(sequence.key)!;
 
-const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
-const width = textWidth as (t: string, size: number) => number;
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const width = textWidth as (text: string, size: number) => number;
 
-interface Msg {
+interface MessageRow {
   step: Step;
   sender: number;
   recipient: number;
@@ -157,19 +160,19 @@ const HEAD = 92;
 const LANE_H = 50;
 
 /** Positions. Les participants d'un même module se suivent ; l'extérieur est à droite. */
-function layout(v: SequenceView, side: Side, open: Set<number>) {
-  return new SequenceLayout(v, open).run(side);
+function layout(sequence: SequenceView, side: Side, open: Set<number>) {
+  return new SequenceLayout(sequence, open).run(side);
 }
 
 /** Largeur d'un participant : son nom, dans des bornes. */
-function widthOf(l: LaneView, side: Side): number {
+function widthOf(lane: LaneView, side: Side): number {
   return Math.max(
     LANE.least,
     Math.min(
       LANE.most,
-      width(cut(l.name, MOST.lane), TEXT.lane) +
-        (l.status && side === 'tout' ? SIGN_WIDTH : 0) +
-        (l.kind === 'classe' || l.kind === 'fichier' ? LANE.linkMargins : LANE.margins),
+      width(cut(lane.name, MOST.lane), TEXT.lane) +
+        (lane.status && side === 'tout' ? SIGN_WIDTH : 0) +
+        (lane.kind === 'classe' || lane.kind === 'fichier' ? LANE.linkMargins : LANE.margins),
     ),
   );
 }
@@ -179,23 +182,24 @@ class SequenceLayout {
   private readonly view: SequenceView;
   private readonly seen: Set<string>;
   private at!: Map<string, number>;
-  private readonly msgs: Msg[] = [];
+  private readonly messages: MessageRow[] = [];
   private readonly frames: Box[] = [];
   private y = HEAD + FIRST_MESSAGE;
   private gaps!: number[];
 
-  constructor(v: SequenceView, open: Set<number>) {
+  constructor(sequence: SequenceView, open: Set<number>) {
     this.open = open;
-    this.view = v;
+    this.view = sequence;
     this.seen = new Set<string>([this.view.from]);
   }
 
   /** Bord droit du dessin : le dernier participant, ou la condition la plus longue. */
-  private rightOf(x: number[], wide: number[]): number {
-    const lanes = x.map((at, i) => at + wide[i] / 2);
+  private rightOf(values: number[], wide: number[]): number {
+    const lanes = values.map((at, index) => at + wide[index] / 2);
 
     const frames = this.frames.map(
-      (f) => x[f.first] + WORLD.frameText + width(cut(f.parts[0].label, MOST.condition), TEXT.frame),
+      (box) =>
+        values[box.first] + WORLD.frameText + width(cut(box.parts[0].label, MOST.condition), TEXT.frame),
     );
 
     return Math.max(...lanes, ...frames) + WORLD.right;
@@ -207,45 +211,52 @@ class SequenceLayout {
     if (call) this.every(call);
 
     const inside = this.view.lanes.filter(
-      (l) => l.project !== undefined && l.kind !== 'dehors' && l.kind !== 'acteur',
+      (lane) => lane.project !== undefined && lane.kind !== 'dehors' && lane.kind !== 'acteur',
     );
 
-    const groups = uniq(inside.map((l) => l.project!))
-      .map((p) => ({ project: p, lanes: inside.filter((l) => l.project === p && this.seen.has(l.id)) }))
-      .filter((x) => x.lanes.length);
+    const groups = unique(inside.map((lane) => lane.project!))
+      .map((path) => ({
+        project: path,
+        lanes: inside.filter((lane) => lane.project === path && this.seen.has(lane.id)),
+      }))
+      .filter((group) => group.lanes.length);
 
     const lanes: LaneView[] = [
-      ...this.view.lanes.filter((l) => l.kind === 'acteur'),
-      ...groups.flatMap((x) => x.lanes),
-      ...this.view.lanes.filter((l) => l.kind === 'dehors' && this.seen.has(l.id)),
+      ...this.view.lanes.filter((lane) => lane.kind === 'acteur'),
+      ...groups.flatMap((group) => group.lanes),
+      ...this.view.lanes.filter((lane) => lane.kind === 'dehors' && this.seen.has(lane.id)),
     ];
 
-    this.at = new Map(lanes.map((l, i) => [l.id, i]));
+    this.at = new Map(lanes.map((lane, index) => [lane.id, index]));
 
     if (call) this.walk(call, this.view.from, 0);
 
-    const wide = lanes.map((l) => widthOf(l, side));
+    const wide = lanes.map((lane) => widthOf(lane, side));
 
     this.gaps = lanes
       .slice(1)
       .map(
-        (l, i) => (wide[i] + wide[i + 1]) / 2 + (l.project !== lanes[i].project ? LANE.modulesGap : LANE.gap),
+        (lane, index) =>
+          (wide[index] + wide[index + 1]) / 2 +
+          (lane.project !== lanes[index].project ? LANE.modulesGap : LANE.gap),
       );
 
     this.stretchGaps();
-    const x: number[] = [];
+    const values: number[] = [];
 
-    lanes.forEach((_, i) => x.push(i ? x[i - 1] + this.gaps[i - 1] : wide[0] / 2 + LANE.left));
+    lanes.forEach((_, index) =>
+      values.push(index ? values[index - 1] + this.gaps[index - 1] : wide[0] / 2 + LANE.left),
+    );
 
-    const boxes = groups.map((q) => this.boxOf(q, x, wide));
+    const boxes = groups.map((group) => this.boxOf(group, values, wide));
 
-    const width = this.rightOf(x, wide);
+    const width = this.rightOf(values, wide);
 
     return {
       lanes,
-      x,
+      x: values,
       wide,
-      msgs: this.msgs,
+      messages: this.messages,
       frames: this.frames,
       boxes,
       W: width,
@@ -255,94 +266,95 @@ class SequenceLayout {
   }
 
   private boxOf(
-    q: { project: string; lanes: LaneView[] },
-    x: number[],
+    group: { project: string; lanes: LaneView[] },
+    values: number[],
     wide: number[],
   ): { name: string; x: number; width: number } {
-    const is = q.lanes.map((l) => this.at.get(l.id)!);
-    const lo = x[is[0]] - wide[is[0]] / 2 - MODULE.margin;
-    const hi = x[is.at(-1)!] + wide[is.at(-1)!] / 2 + MODULE.margin;
+    const is = group.lanes.map((lane) => this.at.get(lane.id)!);
+    const left = values[is[0]] - wide[is[0]] / 2 - MODULE.margin;
+    const right = values[is.at(-1)!] + wide[is.at(-1)!] / 2 + MODULE.margin;
 
-    return { name: pname(q.project), x: lo, width: hi - lo };
+    return { name: projectName(group.project), x: left, width: right - left };
   }
 
-  private readonly every = (n: StepNode): void => {
-    if (!isFrame(n)) this.seen.add(n.to);
-    if (isFrame(n) || this.open.has(n.id)) bodies(n).forEach(this.every);
+  private readonly every = (node: StepNode): void => {
+    if (!isFrame(node)) this.seen.add(node.to);
+    if (isFrame(node) || this.open.has(node.id)) bodies(node).forEach(this.every);
   };
 
   private stretchGaps(): void {
     // Un nom de module doit tenir au-dessus de ses participants.
-    const spans = this.msgs
-      .map((m) => ({
-        first: Math.min(m.sender, m.recipient),
-        last: Math.max(m.sender, m.recipient),
+    const spans = this.messages
+      .map((message) => ({
+        first: Math.min(message.sender, message.recipient),
+        last: Math.max(message.sender, message.recipient),
         width:
           Math.max(
-            width(m.label, TEXT.message) + (m.step.status ? SIGN_WIDTH : 0),
-            width(m.result, TEXT.small),
+            width(message.label, TEXT.message) + (message.step.status ? SIGN_WIDTH : 0),
+            width(message.result, TEXT.small),
           ) + MESSAGE_MARGINS,
       }))
-      .filter((s) => s.last > s.first)
-      .sort((p, q) => p.last - p.first - (q.last - q.first));
+      .filter((span) => span.last > span.first)
+      .sort((span, other) => span.last - span.first - (other.last - other.first));
 
-    for (const s of spans) {
-      const have = this.gaps.slice(s.first, s.last).reduce((p, q) => p + q, 0);
+    for (const span of spans) {
+      const have = this.gaps.slice(span.first, span.last).reduce((first, gap) => first + gap, 0);
 
-      if (have < s.width)
-        for (let i = s.first; i < s.last; i++) this.gaps[i] += (s.width - have) / (s.last - s.first);
+      if (have < span.width)
+        for (let index = span.first; index < span.last; index++)
+          this.gaps[index] += (span.width - have) / (span.last - span.first);
     }
   }
 
-  private walk(n: StepNode, from: string, depth: number): void {
-    if (isFrame(n)) {
-      this.walkFrame(n, from, depth);
+  private walk(node: StepNode, from: string, depth: number): void {
+    if (isFrame(node)) {
+      this.walkFrame(node, from, depth);
 
       return;
     }
 
-    const kids = n.body.length > 0;
-    const on = this.open.has(n.id);
+    const children = node.body.length > 0;
+    const on = this.open.has(node.id);
 
     this.y += 30;
 
-    const m: Msg = {
-      step: n,
+    const message: MessageRow = {
+      step: node,
       from,
       sender: this.at.get(from)!,
-      recipient: this.at.get(n.to)!,
+      recipient: this.at.get(node.to)!,
       y: this.y,
       depth,
       end: 0,
-      hidden: kids && !on ? stepsIn(n.body) : 0,
-      hasChildren: kids,
-      label: cut((n.async ? 'async ' : '') + n.text, MOST.message),
-      result: n.ret && n.to !== from ? cut(n.ret, MOST.result) : '',
+      hidden: children && !on ? stepsIn(node.body) : 0,
+      hasChildren: children,
+      label: cut((node.async ? 'async ' : '') + node.text, MOST.message),
+      result: node.ret && node.to !== from ? cut(node.ret, MOST.result) : '',
       back: 0,
     };
 
-    this.msgs.push(m);
+    this.messages.push(message);
     this.y += 8;
-    if (kids && on) n.body.forEach((x) => this.walk(x, n.to, depth + 1));
-    const away = m.sender !== m.recipient;
+    if (children && on) node.body.forEach((otherNode) => this.walk(otherNode, node.to, depth + 1));
+    const away = message.sender !== message.recipient;
 
-    this.y += m.result ? AFTER.result : away ? AFTER.back : AFTER.inPlace;
-    m.end = this.y;
+    this.y += message.result ? AFTER.result : away ? AFTER.back : AFTER.inPlace;
+    message.end = this.y;
 
     if (away) {
-      m.back = this.y;
+      message.back = this.y;
       this.y += 6;
     }
   }
 
-  private walkFrame(n: Frame, from: string, depth: number): void {
+  private walkFrame(frame: Frame, from: string, depth: number): void {
     this.y += 12;
-    const start = this.msgs.length;
+    const start = this.messages.length;
 
-    const f: Box = {
-      id: n.id,
-      kind: n.frame,
-      status: n.status,
+    const box: Box = {
+      id: frame.id,
+      kind: frame.frame,
+      status: frame.status,
       y: this.y,
       end: 0,
       first: 0,
@@ -351,23 +363,23 @@ class SequenceLayout {
       parts: [],
     };
 
-    this.frames.push(f);
+    this.frames.push(box);
     const first = this.frames.length;
 
-    n.parts.forEach((p, i) => {
-      if (i) this.y += 10;
-      f.parts.push({ id: p.id, label: p.label, was: p.was, status: p.status, y: this.y });
+    frame.parts.forEach((part, index) => {
+      if (index) this.y += 10;
+      box.parts.push({ id: part.id, label: part.label, was: part.was, status: part.status, y: this.y });
       this.y += 30;
-      p.body.forEach((x) => this.walk(x, from, depth));
+      part.body.forEach((node) => this.walk(node, from, depth));
     });
 
-    const own = this.msgs.slice(start).flatMap((m) => [m.sender, m.recipient]);
+    const own = this.messages.slice(start).flatMap((message) => [message.sender, message.recipient]);
 
-    f.first = Math.min(...own);
-    f.last = Math.max(...own);
-    f.in = Math.max(0, ...this.frames.slice(first).map((q) => q.in + 1));
+    box.first = Math.min(...own);
+    box.last = Math.max(...own);
+    box.in = Math.max(0, ...this.frames.slice(first).map((box) => box.in + 1));
     this.y += 8;
-    f.end = this.y;
+    box.end = this.y;
     this.y += 8;
   }
 }
@@ -376,30 +388,30 @@ export interface SequenceOptions {
   padding: Pad;
   split: boolean;
   names: [string, string];
-  onstep: (s: Step, from: string) => void;
-  onlane: (l: LaneView) => void;
-  onlink: (l: LaneView) => void;
+  onstep: (step: Step, from: string) => void;
+  onlane: (lane: LaneView) => void;
+  onlink: (lane: LaneView) => void;
 }
 
 /** Ce qui s'écrit sous le nom d'un participant. */
-function underOf(l: LaneView): string {
-  if (l.via) return `par ${l.via}`;
-  if (l.open) return 'interface';
-  if (l.kind === 'fichier') return 'fonctions';
+function underOf(lane: LaneView): string {
+  if (lane.via) return `par ${lane.via}`;
+  if (lane.open) return 'interface';
+  if (lane.kind === 'fichier') return 'fonctions';
 
-  return l.kind === 'dehors' ? 'extérieur' : '';
+  return lane.kind === 'dehors' ? 'extérieur' : '';
 }
 
 /** Une version de la séquence dans son cadre. `tell` : ce que la souris survole, pour l'autre version. */
 function pane(
-  v: SequenceView,
+  sequence: SequenceView,
   side: Side,
-  o: SequenceOptions,
+  options: SequenceOptions,
   tell: (key?: string) => void,
   refold: (id: number) => void,
   pad: Pad,
 ) {
-  return new Pane(v, side, o, tell, refold, pad).run();
+  return new Pane(sequence, side, options, tell, refold, pad).run();
 }
 
 class Pane {
@@ -418,9 +430,9 @@ class Pane {
   private keys = new Map<string, Element[]>();
 
   constructor(
-    v: SequenceView,
+    sequence: SequenceView,
     side: Side,
-    o: SequenceOptions,
+    options: SequenceOptions,
     tell: (key?: string) => void,
     refold: (id: number) => void,
     pad: Pad,
@@ -428,11 +440,11 @@ class Pane {
     this.padding = pad;
     this.side = side;
     this.tell = tell;
-    this.options = o;
-    this.view = v;
+    this.options = options;
+    this.view = sequence;
     this.refold = refold;
 
-    this.element = h('div.seq', {
+    this.element = html('div.seq', {
       tabindex: 0,
       ariaLabel: this.side === 'tout' ? 'Diagramme de séquence' : `Diagramme de séquence, ${this.side}`,
     }) as HTMLElement;
@@ -452,7 +464,7 @@ class Pane {
       again: this.again,
       light: this.light,
       follow: this.follow,
-      zoom: (f: number) => this.camera.zoom(f),
+      zoom: (factor: number) => this.camera.zoom(factor),
       fit: () => this.camera.fly(this.camera.view([0, 0, this.plan.W, this.plan.height], ZOOM.fit)),
       apply: () => this.camera.apply(),
     };
@@ -473,37 +485,47 @@ class Pane {
   /** Au départ : le haut de la séquence, à une taille lisible. */
   private readonly begin = (): void => {
     if (!this.element.clientWidth) return;
-    const [t, r, , l] = this.padding();
-    const room = this.element.clientWidth - l - r;
-    const k = Math.min(ZOOM.most, Math.max(PHONE.matches ? ZOOM.leastPhone : ZOOM.least, room / this.plan.W));
+    const [top, right, , left] = this.padding();
+    const room = this.element.clientWidth - left - right;
+    const scale = Math.min(
+      ZOOM.most,
+      Math.max(PHONE.matches ? ZOOM.leastPhone : ZOOM.least, room / this.plan.W),
+    );
 
-    this.camera.set({ scale: k, x: l + Math.max(0, (room - this.plan.W * k) / 2), y: t });
+    this.camera.set({ scale: scale, x: left + Math.max(0, (room - this.plan.W * scale) / 2), y: top });
   };
 
   /** Montre l'élément survolé de l'autre côté, en se déplaçant s'il est hors de vue. */
   private readonly follow = (key?: string): void => {
-    const e = this.light(key);
+    const element = this.light(key);
 
-    if (!e || !key) return;
+    if (!element || !key) return;
 
-    const [r, z] = [
-      (e.querySelector('.nom') ?? e).getBoundingClientRect(),
+    const [rectangle, otherRectangle] = [
+      (element.querySelector('.nom') ?? element).getBoundingClientRect(),
       this.element.getBoundingClientRect(),
     ];
 
-    const [t, ri, b, l] = this.padding();
-    const top = t + HEAD * this.camera.eye.scale;
-    const [cx, cy] = [(r.left + r.right) / 2 - z.left, (r.top + r.bottom) / 2 - z.top];
-    const dx = cx < l + FOLLOW.side || cx > z.width - ri - FOLLOW.side ? (z.width - ri + l) / 2 - cx : 0;
-
-    const dy =
-      key[0] !== 'l' && (cy < top + FOLLOW.top || cy > z.height - b - FOLLOW.bottom)
-        ? (z.height - b + top) / 2 - cy
+    const [otherTop, right, bottom, left] = this.padding();
+    const top = otherTop + HEAD * this.camera.eye.scale;
+    const [centerX, centerY] = [
+      (rectangle.left + rectangle.right) / 2 - otherRectangle.left,
+      (rectangle.top + rectangle.bottom) / 2 - otherRectangle.top,
+    ];
+    const deltaX =
+      centerX < left + FOLLOW.side || centerX > otherRectangle.width - right - FOLLOW.side
+        ? (otherRectangle.width - right + left) / 2 - centerX
         : 0;
 
-    if (dx || dy)
+    const deltaY =
+      key[0] !== 'l' &&
+      (centerY < top + FOLLOW.top || centerY > otherRectangle.height - bottom - FOLLOW.bottom)
+        ? (otherRectangle.height - bottom + top) / 2 - centerY
+        : 0;
+
+    if (deltaX || deltaY)
       this.camera.fly(
-        { scale: this.camera.eye.scale, x: this.camera.eye.x + dx, y: this.camera.eye.y + dy },
+        { scale: this.camera.eye.scale, x: this.camera.eye.x + deltaX, y: this.camera.eye.y + deltaY },
         FOLLOW.milliseconds,
       );
   };
@@ -512,40 +534,42 @@ class Pane {
     const own = key ? this.keys.get(key) : undefined;
 
     this.root.classList.toggle('focus', !!own);
-    this.root.querySelectorAll('.lit').forEach((e) => e.classList.remove('lit'));
-    own?.forEach((e) => e.classList.add('lit'));
+    this.root.querySelectorAll('.lit').forEach((element) => element.classList.remove('lit'));
+    own?.forEach((element) => element.classList.add('lit'));
 
     return own?.[0];
   };
 
   private aimCamera(): void {
     this.camera = camera(this.element, {
-      draw: ({ x, y, scale: k }) => {
-        this.world.setAttribute('transform', `translate(${x} ${y}) scale(${k})`);
+      draw: ({ x, y, scale: scale }) => {
+        this.world.setAttribute('transform', `translate(${x} ${y}) scale(${scale})`);
 
         this.head?.setAttribute(
           'transform',
-          `translate(0 ${Math.max(0, (this.padding()[0] - HEAD_GAP - y) / k)})`,
+          `translate(0 ${Math.max(0, (this.padding()[0] - HEAD_GAP - y) / scale)})`,
         );
       },
       world: () => this.plan && [0, 0, this.plan.W, this.plan.height],
       min: 0.12,
       max: 2.5,
       padding: this.padding,
-      onempty: (q) => {
-        const r = this.element.getBoundingClientRect();
+      onempty: (point) => {
+        const rectangle = this.element.getBoundingClientRect();
 
-        return !document.elementFromPoint(q[0] + r.left, q[1] + r.top)?.closest('.pick');
+        return !document
+          .elementFromPoint(point[0] + rectangle.left, point[1] + rectangle.top)
+          ?.closest('.pick');
       },
     });
   }
 
-  private tone(s?: string): string {
-    return this.side === 'tout' && s ? `.${TONE[s]}` : '';
+  private tone(text?: string): string {
+    return this.side === 'tout' && text ? `.${TONE[text]}` : '';
   }
 
-  private sign(s?: string): string {
-    return this.side === 'tout' && s ? `${SIGN[s]} ` : '';
+  private sign(text?: string): string {
+    return this.side === 'tout' && text ? `${SIGN[text]} ` : '';
   }
 
   private hover(key: string) {
@@ -569,127 +593,149 @@ class Pane {
     };
   }
 
-  private hold(e: Element, ...ks: string[]): Element {
-    ks.forEach((k) => (this.keys.get(k) ?? this.keys.set(k, []).get(k)!).push(e));
+  private hold(element: Element, ...keys: string[]): Element {
+    keys.forEach((key) => (this.keys.get(key) ?? this.keys.set(key, []).get(key)!).push(element));
 
-    return e;
+    return element;
   }
 
-  private mark(q: Msg): string[] {
-    return [`s${q.step.id}`, `l${q.step.to}`, `l${q.from}`];
+  private mark(message: MessageRow): string[] {
+    return [`s${message.step.id}`, `l${message.step.to}`, `l${message.from}`];
   }
 
   /** Le retour d'un appel, sous sa flèche. */
-  private backShape(m: Msg, from: number, dir: number, len: number): SVGGElement {
-    const to = this.plan.x[m.recipient] - BAR.edge * dir;
+  private backShape(message: MessageRow, from: number, folder: number, length: number): SVGGElement {
+    const to = this.plan.x[message.recipient] - BAR.edge * folder;
 
     return svg(
       'g.retour',
       {},
-      svg('title', {}, m.step.ret ? `Rend ${m.step.ret}` : 'Retour, sans valeur'),
-      svg('path.trait', { d: `M${to} ${m.back}H${from + 1 * dir}` }),
+      svg('title', {}, message.step.ret ? `Rend ${message.step.ret}` : 'Retour, sans valeur'),
+      svg('path.trait', { d: `M${to} ${message.back}H${from + 1 * folder}` }),
       svg('path.fuite', {
-        d: `M${from + BACK.length * dir} ${m.back - BACK.half}L${from} ${m.back}l${BACK.length * dir} 5`,
+        d: `M${from + BACK.length * folder} ${message.back - BACK.half}L${from} ${message.back}l${BACK.length * folder} 5`,
       }),
-      m.result
+      message.result
         ? svg(
             'text.rend',
             {
-              x: from + dir * Math.min(len / 2, width(m.result, TEXT.small) / 2 + LABEL.margin),
-              y: m.back - BACK.textUp,
+              x: from + folder * Math.min(length / 2, width(message.result, TEXT.small) / 2 + LABEL.margin),
+              y: message.back - BACK.textUp,
             },
-            m.result,
+            message.result,
           )
         : null,
     );
   }
 
   /** Le bouton qui mène d'un participant à son diagramme de classes, ou à son module. */
-  private classLink(l: LaneView, right: number, top: number): SVGGElement {
+  private classLink(lane: LaneView, right: number, top: number): SVGGElement {
     return svg(
       'g.lien-classe.pick',
       {
         'aria-label':
-          l.kind === 'classe' ? `Voir ${l.name} dans le diagramme de classes` : `Voir le module de ${l.name}`,
-        ...press(() => this.options.onlink(l)),
+          lane.kind === 'classe'
+            ? `Voir ${lane.name} dans le diagramme de classes`
+            : `Voir le module de ${lane.name}`,
+        ...press(() => this.options.onlink(lane)),
       },
-      svg('title', {}, l.kind === 'classe' ? 'Voir dans le diagramme de classes' : 'Voir le module'),
+      svg('title', {}, lane.kind === 'classe' ? 'Voir dans le diagramme de classes' : 'Voir le module'),
       svg('rect', { x: right - LANE_LINK.right, y: top + LANE_LINK.top, width: 28, height: 28, rx: 6 }),
       svg('path', { d: `M${right - LANE_LINK.arrowX} ${top + LANE_LINK.arrowY}h6v6m0 -6l-8 8m2 5h-7v-9h3` }),
     );
   }
 
-  private barShape(m: Msg): Element {
+  private barShape(message: MessageRow): Element {
     return this.hold(
       svg(
-        `rect.barre${this.tone(m.step.status === 'modifié' || !m.step.status ? (m.step.inside ? 'modifié' : undefined) : m.step.status)}`,
+        `rect.barre${this.tone(message.step.status === 'modifié' || !message.step.status ? (message.step.inside ? 'modifié' : undefined) : message.step.status)}`,
         {
-          x: this.plan.x[m.recipient] - BAR.half + Math.min(BAR.mostShift, m.depth) * BAR.shift,
-          y: m.y,
+          x: this.plan.x[message.recipient] - BAR.half + Math.min(BAR.mostShift, message.depth) * BAR.shift,
+          y: message.y,
           width: 10,
-          height: Math.max(BAR.least, m.end - m.y),
+          height: Math.max(BAR.least, message.end - message.y),
           rx: 3,
         },
       ),
-      `s${m.step.id}`,
-      `l${m.step.to}`,
+      `s${message.step.id}`,
+      `l${message.step.to}`,
     );
   }
 
-  private messageShape(m: Msg): Element {
-    const dir = m.recipient >= m.sender ? 1 : -1;
-    const [from, to] = [this.plan.x[m.sender] + BAR.edge * dir, this.plan.x[m.recipient] - BAR.edge * dir];
-    const len = Math.abs(to - from);
+  private messageShape(message: MessageRow): Element {
+    const folder = message.recipient >= message.sender ? 1 : -1;
+    const [from, to] = [
+      this.plan.x[message.sender] + BAR.edge * folder,
+      this.plan.x[message.recipient] - BAR.edge * folder,
+    ];
+    const length = Math.abs(to - from);
 
-    const mid =
+    const middle =
       from +
-      dir *
+      folder *
         Math.min(
-          len / 2,
-          Math.max(width(this.sign(m.step.status) + m.label, TEXT.message), width(m.result, TEXT.small)) / 2 +
+          length / 2,
+          Math.max(
+            width(this.sign(message.step.status) + message.label, TEXT.message),
+            width(message.result, TEXT.small),
+          ) /
+            2 +
             LABEL.margin,
         );
 
-    const text = m.step.was && this.side === 'tout' ? `${m.step.sig}\nAvant : ${m.step.was.sig}` : m.step.sig;
+    const text =
+      message.step.was && this.side === 'tout'
+        ? `${message.step.sig}\nAvant : ${message.step.was.sig}`
+        : message.step.sig;
 
-    const e = svg(
-      `g.msg.pick${this.tone(m.step.status)}`,
+    const element = svg(
+      `g.msg.pick${this.tone(message.step.status)}`,
       {
-        'aria-label': `${m.label}${m.step.status && this.side === 'tout' ? `, ${m.step.status}` : ''}`,
-        ...press(() => this.options.onstep(m.step, m.from)),
-        ...this.hover(`s${m.step.id}`),
+        'aria-label': `${message.label}${message.step.status && this.side === 'tout' ? `, ${message.step.status}` : ''}`,
+        ...press(() => this.options.onstep(message.step, message.from)),
+        ...this.hover(`s${message.step.id}`),
       },
       svg('title', {}, text),
       svg('rect.zone', {
         x: Math.min(from, to),
-        y: m.y - LABEL.zone,
+        y: message.y - LABEL.zone,
         width: Math.abs(to - from),
         height: 28,
       }),
-      svg('path.trait', { d: `M${from} ${m.y}H${to - BAR.edge * dir}` }),
-      svg('path.pointe', { d: `M${to} ${m.y}l${-ARROW_LENGTH * dir} -5.5v11z` }),
-      svg('text.nom', { x: mid, y: m.y - LABEL.up }, this.sign(m.step.status) + m.label),
-      m.back ? this.backShape(m, from, dir, len) : null,
+      svg('path.trait', { d: `M${from} ${message.y}H${to - BAR.edge * folder}` }),
+      svg('path.pointe', { d: `M${to} ${message.y}l${-ARROW_LENGTH * folder} -5.5v11z` }),
+      svg('text.nom', { x: middle, y: message.y - LABEL.up }, this.sign(message.step.status) + message.label),
+      message.back ? this.backShape(message, from, folder, length) : null,
     );
 
-    return this.hold(e, ...this.mark(m));
+    return this.hold(element, ...this.mark(message));
   }
 
-  private foldShape(m: Msg): Element {
-    const dir = m.recipient >= m.sender ? 1 : -1;
-    const text = m.hidden ? `+ ${m.hidden}` : '−';
-    const w = Math.max(FOLD.least, width(text, TEXT.frame) + FOLD.margins);
-    const cx = this.plan.x[m.recipient] + (FOLD.gap + w / 2) * dir;
+  private foldShape(message: MessageRow): Element {
+    const folder = message.recipient >= message.sender ? 1 : -1;
+    const text = message.hidden ? `+ ${message.hidden}` : '−';
+    const otherWidth = Math.max(FOLD.least, width(text, TEXT.frame) + FOLD.margins);
+    const centerX = this.plan.x[message.recipient] + (FOLD.gap + otherWidth / 2) * folder;
 
     return svg(
-      `g.pli.pick${m.hidden ? '.plein' : ''}`,
+      `g.pli.pick${message.hidden ? '.plein' : ''}`,
       {
-        'aria-label': m.hidden ? `Déplier ${m.hidden} appels` : 'Replier',
-        ...press(() => this.refold(m.step.id)),
+        'aria-label': message.hidden ? `Déplier ${message.hidden} appels` : 'Replier',
+        ...press(() => this.refold(message.step.id)),
       },
-      svg('title', {}, m.hidden ? `Montrer ${m.hidden} appel${m.hidden > 1 ? 's' : ''}` : 'Replier'),
-      svg('rect', { x: cx - w / 2, y: m.y - FOLD.half, width: w, height: 22, rx: 11 }),
-      svg('text', { x: cx, y: m.y + FOLD.textY }, text),
+      svg(
+        'title',
+        {},
+        message.hidden ? `Montrer ${message.hidden} appel${message.hidden > 1 ? 's' : ''}` : 'Replier',
+      ),
+      svg('rect', {
+        x: centerX - otherWidth / 2,
+        y: message.y - FOLD.half,
+        width: otherWidth,
+        height: 22,
+        rx: 11,
+      }),
+      svg('text', { x: centerX, y: message.y + FOLD.textY }, text),
     );
   }
 
@@ -699,123 +745,137 @@ class Pane {
 
     const bottom = this.plan.height - WORLD.lineEnd;
 
-    const boxes = this.plan.boxes.map((b) =>
-      svg('rect.module', { x: b.x, y: 0, width: b.width, height: bottom, rx: 12 }),
+    const boxes = this.plan.boxes.map((box) =>
+      svg('rect.module', { x: box.x, y: 0, width: box.width, height: bottom, rx: 12 }),
     );
 
-    const lines = this.plan.lanes.map((l, i) =>
+    const lines = this.plan.lanes.map((lane, index) =>
       this.hold(
-        svg(`path.vie${this.tone(l.status)}`, { d: `M${this.plan.x[i]} ${HEAD - LANE.top}V${bottom}` }),
-        `l${l.id}`,
+        svg(`path.vie${this.tone(lane.status)}`, {
+          d: `M${this.plan.x[index]} ${HEAD - LANE.top}V${bottom}`,
+        }),
+        `l${lane.id}`,
       ),
     );
 
-    const frames = this.plan.frames.map((f) => {
-      return this.frameShape(f);
+    const frames = this.plan.frames.map((box) => {
+      return this.frameShape(box);
     });
 
-    const bars = this.plan.msgs.map((m) => this.barShape(m));
-    const msgs = this.plan.msgs.map((m) => this.messageShape(m));
+    const bars = this.plan.messages.map((message) => this.barShape(message));
+    const messages = this.plan.messages.map((message) => this.messageShape(message));
 
-    const folds = this.plan.msgs
-      .filter((m) => m.hasChildren && m.step.id !== this.view.call.id)
-      .map((m) => this.foldShape(m));
+    const folds = this.plan.messages
+      .filter((message) => message.hasChildren && message.step.id !== this.view.call.id)
+      .map((message) => this.foldShape(message));
 
-    const heads = this.plan.lanes.map((l, i) => {
-      return this.headShape(i, l);
+    const heads = this.plan.lanes.map((lane, index) => {
+      return this.headShape(index, lane);
     });
 
     this.drawHeads(heads);
 
-    this.world.replaceChildren(...boxes, ...lines, ...frames, ...bars, ...msgs, ...folds, this.head);
+    this.world.replaceChildren(...boxes, ...lines, ...frames, ...bars, ...messages, ...folds, this.head);
     const none = this.side === 'avant' ? this.options.names[0] : this.options.names[1];
 
     this.element.querySelector('.rien')?.remove();
 
     if (this.plan.empty) {
       this.world.replaceChildren();
-      this.element.append(h('div.rien', h('b', `N’existe pas sur ${none}`)));
+      this.element.append(html('div.rien', html('b', `N’existe pas sur ${none}`)));
     }
   }
 
-  private headShape(i: number, l: LaneView): Element {
-    const w = this.plan.wide[i];
-    const lx = this.plan.x[i] - w / 2;
-    const real = l.kind === 'classe' || l.kind === 'fichier';
+  private headShape(index: number, lane: LaneView): Element {
+    const width = this.plan.wide[index];
+    const left = this.plan.x[index] - width / 2;
+    const real = lane.kind === 'classe' || lane.kind === 'fichier';
     const top = HEAD - LANE_H - LANE.top;
-    const under = underOf(l);
-    const x = real ? lx + LANE.textLeft : this.plan.x[i];
+    const under = underOf(lane);
+    const x = real ? left + LANE.textLeft : this.plan.x[index];
     const anchor = real ? 'start' : 'middle';
 
     const body = [
-      svg('title', {}, l.file ?? l.name),
-      svg('rect.fond', { x: lx, y: top, width: w, height: LANE_H, rx: 8 }),
-      svg('rect.teinte', { x: lx, y: top, width: w, height: LANE_H, rx: 8 }),
+      svg('title', {}, lane.file ?? lane.name),
+      svg('rect.fond', { x: left, y: top, width: width, height: LANE_H, rx: 8 }),
+      svg('rect.teinte', { x: left, y: top, width: width, height: LANE_H, rx: 8 }),
       svg(
         'text.nom',
         { x, y: top + (under ? LANE.nameAboveUnderY : LANE.nameY), 'text-anchor': anchor },
-        this.sign(l.status) + cut(l.name, MOST.lane),
+        this.sign(lane.status) + cut(lane.name, MOST.lane),
       ),
       under
         ? svg('text.sous', { x, y: top + LANE.underY, 'text-anchor': anchor }, cut(under, MOST.under))
         : null,
     ];
 
-    const e = svg(
-      `g.tete.${l.kind}${real ? '.pick' : ''}${this.tone(l.status)}`,
+    const element = svg(
+      `g.tete.${lane.kind}${real ? '.pick' : ''}${this.tone(lane.status)}`,
       {
-        'aria-label': l.name,
-        ...(real ? press(() => this.options.onlane(l)) : {}),
-        ...this.hover(`l${l.id}`),
+        'aria-label': lane.name,
+        ...(real ? press(() => this.options.onlane(lane)) : {}),
+        ...this.hover(`l${lane.id}`),
       },
       ...body,
     );
 
-    const link = real ? this.classLink(l, lx + w, top) : null;
+    const link = real ? this.classLink(lane, left + width, top) : null;
 
     return this.hold(
-      svg('g', {}, e, link),
-      `l${l.id}`,
-      ...this.plan.msgs.filter((m) => m.step.to === l.id || m.from === l.id).map((m) => `s${m.step.id}`),
+      svg('g', {}, element, link),
+      `l${lane.id}`,
+      ...this.plan.messages
+        .filter((message) => message.step.to === lane.id || message.from === lane.id)
+        .map((message) => `s${message.step.id}`),
     );
   }
 
-  private frameShape(f: Box): Element {
-    const word = f.kind;
-    const w = width(word, TEXT.small) + FRAME.tab;
+  private frameShape(box: Box): Element {
+    const word = box.kind;
+    const otherWidth = width(word, TEXT.small) + FRAME.tab;
     // L'onglet tient à gauche de la barre ; un cadre en déborde assez pour entourer ceux qu'il contient.
-    const lo = this.plan.x[f.first] - FRAME.left - w - f.in * FRAME.nested;
+    const left = this.plan.x[box.first] - FRAME.left - otherWidth - box.in * FRAME.nested;
 
-    const hi = Math.max(
-      this.plan.x[f.last] + FRAME.right + f.in * FRAME.nested,
-      this.plan.x[f.first] +
+    const right = Math.max(
+      this.plan.x[box.last] + FRAME.right + box.in * FRAME.nested,
+      this.plan.x[box.first] +
         FRAME.right +
-        Math.max(...f.parts.map((q) => width(cut(q.label, MOST.condition), TEXT.frame))),
+        Math.max(...box.parts.map((part) => width(cut(part.label, MOST.condition), TEXT.frame))),
     );
 
     return this.hold(
       svg(
         'g.cadre',
         {},
-        svg(`rect.bord${this.tone(f.status)}`, { x: lo, y: f.y, width: hi - lo, height: f.end - f.y, rx: 6 }),
-        f.parts.map((q, i) =>
+        svg(`rect.bord${this.tone(box.status)}`, {
+          x: left,
+          y: box.y,
+          width: right - left,
+          height: box.end - box.y,
+          rx: 6,
+        }),
+        box.parts.map((part, index) =>
           svg(
-            `g.branche${this.tone(q.status)}`,
+            `g.branche${this.tone(part.status)}`,
             {},
-            i
-              ? svg('path.sep', { d: `M${lo} ${q.y}H${hi}` })
-              : svg('path.onglet', { d: `M${lo} ${f.y + FRAME.tabTop}q0 -6 6 -6h${w}v14l-7 8H${lo}z` }),
-            i ? null : svg('text.mot', { x: lo + FRAME.wordLeft, y: f.y + FRAME.wordY }, word),
+            index
+              ? svg('path.sep', { d: `M${left} ${part.y}H${right}` })
+              : svg('path.onglet', {
+                  d: `M${left} ${box.y + FRAME.tabTop}q0 -6 6 -6h${otherWidth}v14l-7 8H${left}z`,
+                }),
+            index ? null : svg('text.mot', { x: left + FRAME.wordLeft, y: box.y + FRAME.wordY }, word),
             svg(
               'text',
-              { x: this.plan.x[f.first] + FRAME.left, y: q.y + FRAME.textY },
-              svg('title', {}, q.was ? `${q.label}\nAvant : ${q.was}` : q.label),
-              this.sign(q.status) + cut(q.label, MOST.condition),
+              { x: this.plan.x[box.first] + FRAME.left, y: part.y + FRAME.textY },
+              svg('title', {}, part.was ? `${part.label}\nAvant : ${part.was}` : part.label),
+              this.sign(part.status) + cut(part.label, MOST.condition),
             ),
           ),
         ),
       ),
-      ...this.plan.msgs.filter((m) => m.y > f.y && m.y < f.end).map((m) => `s${m.step.id}`),
+      ...this.plan.messages
+        .filter((message) => message.y > box.y && message.y < box.end)
+        .map((message) => `s${message.step.id}`),
     );
   }
 
@@ -829,15 +889,15 @@ class Pane {
         width: this.plan.W + 2 * COVER.side,
         height: COVER.top + HEAD - HEAD_BAND,
       }),
-      this.plan.boxes.map((b) => [
+      this.plan.boxes.map((box) => [
         svg('path.module', {
-          d: `M${b.x} ${HEAD - HEAD_BAND}V12q0 -12 12 -12h${b.width - MODULE.right}q12 0 12 12V${HEAD - HEAD_BAND}z`,
+          d: `M${box.x} ${HEAD - HEAD_BAND}V12q0 -12 12 -12h${box.width - MODULE.right}q12 0 12 12V${HEAD - HEAD_BAND}z`,
         }),
         svg(
           'text.titre-module',
-          { x: b.x + MODULE.left, y: 22 },
-          svg('title', {}, b.name),
-          cut(b.name, Math.max(MODULE.least, Math.floor((b.width - MODULE.right) / MODULE.letter))),
+          { x: box.x + MODULE.left, y: 22 },
+          svg('title', {}, box.name),
+          cut(box.name, Math.max(MODULE.least, Math.floor((box.width - MODULE.right) / MODULE.letter))),
         ),
       ]),
       heads,
@@ -845,13 +905,13 @@ class Pane {
   }
 
   private yOf(id: number): number | undefined {
-    return this.plan.msgs.find((m) => m.step.id === id)?.y;
+    return this.plan.messages.find((message) => message.step.id === id)?.y;
   }
 }
 
 /** La surface de l'écran Séquences. */
-export function sequenceSurface(v: SequenceView, o: SequenceOptions): Surface {
-  return new SequenceBoard(v, o).run();
+export function sequenceSurface(sequence: SequenceView, options: SequenceOptions): Surface {
+  return new SequenceBoard(sequence, options).run();
 }
 
 class SequenceBoard {
@@ -861,10 +921,10 @@ class SequenceBoard {
   private readonly open: Set<number>;
   private readonly panes: ReturnType<typeof pane>[] = [];
 
-  constructor(v: SequenceView, o: SequenceOptions) {
-    this.options = o;
-    this.view = v;
-    this.element = h(`div.seqs${this.options.split ? '.deux' : ''}`) as HTMLElement;
+  constructor(sequence: SequenceView, options: SequenceOptions) {
+    this.options = options;
+    this.view = sequence;
+    this.element = html(`div.seqs${this.options.split ? '.deux' : ''}`) as HTMLElement;
     this.open = openOf(this.view);
   }
 
@@ -873,36 +933,36 @@ class SequenceBoard {
     let was = 0;
 
     const seen = new ResizeObserver(() => {
-      const w = this.element.clientWidth;
+      const width = this.element.clientWidth;
 
-      if (w && w !== was) {
-        was = w;
-        this.panes.forEach((p) => p.begin());
+      if (width && width !== was) {
+        was = width;
+        this.panes.forEach((pane) => pane.begin());
       }
     });
 
     seen.observe(this.element);
 
     return Object.assign(this.element, {
-      zoom: (f: number) => this.panes.forEach((p) => p.zoom(f)),
-      fit: () => this.panes.forEach((p) => p.fit()),
-      light: () => this.panes.forEach((p) => p.light()),
-      shift: () => this.panes.forEach((p) => p.apply()),
+      zoom: (factor: number) => this.panes.forEach((pane) => pane.zoom(factor)),
+      fit: () => this.panes.forEach((pane) => pane.fit()),
+      light: () => this.panes.forEach((pane) => pane.light()),
+      shift: () => this.panes.forEach((pane) => pane.apply()),
       keep: () => seen.disconnect(),
       unfold: (all: boolean) => {
         this.open.clear();
         if (all) {
-          const add = (n: StepNode): void => {
-            if (!isFrame(n)) this.open.add(n.id);
-            bodies(n).forEach(add);
+          const add = (node: StepNode): void => {
+            if (!isFrame(node)) this.open.add(node.id);
+            bodies(node).forEach(add);
           };
 
           add(this.view.call);
-        } else unfolded(this.view).forEach((i) => this.open.add(i));
+        } else unfolded(this.view).forEach((index) => this.open.add(index));
 
-        this.panes.forEach((p) => {
-          p.again();
-          p.begin();
+        this.panes.forEach((pane) => {
+          pane.again();
+          pane.begin();
         });
       },
     });
@@ -911,43 +971,48 @@ class SequenceBoard {
   private readonly refold = (id: number): void => {
     if (this.open.has(id)) this.open.delete(id);
     else this.open.add(id);
-    this.panes.forEach((p) => p.again(id));
+    this.panes.forEach((pane) => pane.again(id));
   };
 
   private addPanes(): void {
     if (this.options.split) {
-      (['avant', 'après'] as const).forEach((side, i) => {
-        this.addHalf(side, i);
+      (['avant', 'après'] as const).forEach((side, index) => {
+        this.addHalf(side, index);
       });
     } else {
-      const p = pane(this.view, 'tout', this.options, () => {}, this.refold, this.options.padding);
+      const otherPane = pane(this.view, 'tout', this.options, () => {}, this.refold, this.options.padding);
 
-      this.panes.push(p);
-      this.element.append(p.element);
+      this.panes.push(otherPane);
+      this.element.append(otherPane.element);
     }
   }
 
-  private addHalf(side: Side, i: number): void {
+  private addHalf(side: Side, index: number): void {
     // Chaque moitié porte le nom de sa branche ; les commandes de l'écran sont au-dessus de la première rangée.
-    const p = pane(this.view, side, this.options, this.tell(i), this.refold, () => {
-      const [t, r, , l] = this.options.padding();
-      const under = !PHONE.matches || i === 0;
+    const otherPane = pane(this.view, side, this.options, this.tell(index), this.refold, () => {
+      const [top, right, , left] = this.options.padding();
+      const under = !PHONE.matches || index === 0;
 
-      return [(under ? t : 0) + HALF.titleHeight, PHONE.matches || i === 1 ? r : HALF.side, this.low(), l];
+      return [
+        (under ? top : 0) + HALF.titleHeight,
+        PHONE.matches || index === 1 ? right : HALF.side,
+        this.low(),
+        left,
+      ];
     });
 
-    const title = h('div.cote', this.options.names[i]);
+    const title = html('div.cote', this.options.names[index]);
 
-    title.style.top = `${!PHONE.matches || i === 0 ? this.options.padding()[0] : HALF.titleTop}px`;
-    p.element.append(title);
-    this.panes.push(p);
-    this.element.append(p.element);
+    title.style.top = `${!PHONE.matches || index === 0 ? this.options.padding()[0] : HALF.titleTop}px`;
+    otherPane.element.append(title);
+    this.panes.push(otherPane);
+    this.element.append(otherPane.element);
   }
 
-  private tell(i: number): (key?: string) => void {
+  private tell(index: number): (key?: string) => void {
     return (key?: string) =>
-      this.panes.forEach((p, j) => {
-        if (j !== i) p.follow(key);
+      this.panes.forEach((pane, otherIndex) => {
+        if (otherIndex !== index) pane.follow(key);
       });
   }
 

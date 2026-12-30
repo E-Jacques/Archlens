@@ -1,5 +1,5 @@
 import type { IconName } from '../lib/icons.tsx';
-import { R } from './data.ts';
+import { REVIEW } from './data.ts';
 
 export type ScreenId =
   'synthese' | 'modules' | 'echanges' | 'sequences' | 'patterns' | 'decisions' | 'mermaid';
@@ -15,7 +15,7 @@ export interface Tab {
 }
 /** Les écrans, dans l'ordre des touches 1 à 7. */
 export const TABS: Tab[] = [
-  { id: 'synthese', label: R ? 'Changements' : 'Vue d’ensemble', icon: 'map', short: 'Carte' },
+  { id: 'synthese', label: REVIEW ? 'Changements' : 'Vue d’ensemble', icon: 'map', short: 'Carte' },
   { id: 'modules', label: 'Modules', icon: 'classes' },
   { id: 'echanges', label: 'Échanges', icon: 'swap' },
   { id: 'sequences', label: 'Cas d’usage', icon: 'sequences', short: 'Usages' },
