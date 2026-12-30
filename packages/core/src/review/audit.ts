@@ -6,18 +6,24 @@ import type { Diagram } from '../mermaid/parse.ts';
 
 export type KeyedFinding = Finding & { key: string };
 
-export const projectName = (s: Snapshot, id: string): string => s.projects.find((p) => p.id === id)?.name ?? id;
+export const projectName = (s: Snapshot, id: string): string =>
+  s.projects.find((p) => p.id === id)?.name ?? id;
+
 export const packageLabel = (s: Snapshot, id: string): string => {
-  const [p, m] = id.split('::').length > 1 ? [id.slice(0, id.indexOf('::')), id.slice(id.indexOf('::') + 2)] : [id, ''];
+  const [p, m] =
+    id.split('::').length > 1 ? [id.slice(0, id.indexOf('::')), id.slice(id.indexOf('::') + 2)] : [id, ''];
+
   return `${projectName(s, p)} › ${m}`;
 };
+
 const wild = (p: string) => new RegExp(`^${p.replace(/[.+^${}()|[\]\\?]/g, '\\$&').replace(/\*+/g, '.*')}$`);
 
 const RESTORE: Record<string, string> = {
   'Architecture hexagonale': 'Déclarer un port (interface) côté domaine et l’implémenter dans l’adaptateur.',
   'Clean Architecture': 'Déclarer une interface dans le cercle intérieur et l’implémenter à l’extérieur.',
   'Atomic Design': 'Recevoir l’élément par props (`children`), ou reclasser le composant au bon niveau.',
-  'Feature-Sliced Design': 'Remonter la composition dans une couche supérieure, ou descendre le code partagé dans `entities` ou `shared`.',
+  'Feature-Sliced Design':
+    'Remonter la composition dans une couche supérieure, ou descendre le code partagé dans `entities` ou `shared`.',
 };
 
 /** Constats sur un instantané, indépendamment de tout diff. `key` permet de comparer deux instantanés. */
@@ -28,106 +34,286 @@ export function audit(s: Snapshot, config: Config = DEFAULTS, reference?: Diagra
 
   for (const c of s.projectCycles) {
     const ls = s.links.filter((l) => l.kind !== 'message' && c.includes(l.from) && c.includes(l.to));
+
     add(c.join(), {
-      rule: 'CYCLE-MODULES', severity: 'haute', title: `Cycle entre modules : ${c.map(name).join(' ↔ ')}`,
+      rule: 'CYCLE-MODULES',
+      severity: 'haute',
+      title: `Cycle entre modules : ${c.map(name).join(' ↔ ')}`,
       detail: `Ces modules dépendent les uns des autres (${[...new Set(ls.map((l) => `${name(l.from)} → ${name(l.to)} [${l.kind}]`))].slice(0, 6).join(', ')}). Aucun ne peut être compris, livré ou testé seul.`,
-      locs: ls.flatMap((l) => l.evidence.slice(0, 1)).slice(0, 5), recommendation: 'Extraire la partie partagée dans un module tiers, ou inverser une dépendance par une interface ou un événement.',
-      decision: { question: `Comment rompre le cycle ${c.map(name).join(' ↔ ')} ?`, options: [
-        { name: 'Extraire un module partagé', pros: ['Dépendances de nouveau orientées'], cons: ['Un module de plus à maintenir'] },
-        { name: 'Inverser par une interface', pros: ['Pas de nouveau module'], cons: ['Indirection et câblage supplémentaires'] },
-        { name: 'Fusionner les modules', pros: ['Honnête si leur cycle de vie est commun'], cons: ['Perte de la frontière'] },
-      ] },
+      locs: ls.flatMap((l) => l.evidence.slice(0, 1)).slice(0, 5),
+      recommendation:
+        'Extraire la partie partagée dans un module tiers, ou inverser une dépendance par une interface ou un événement.',
+      decision: {
+        question: `Comment rompre le cycle ${c.map(name).join(' ↔ ')} ?`,
+        options: [
+          {
+            name: 'Extraire un module partagé',
+            pros: ['Dépendances de nouveau orientées'],
+            cons: ['Un module de plus à maintenir'],
+          },
+          {
+            name: 'Inverser par une interface',
+            pros: ['Pas de nouveau module'],
+            cons: ['Indirection et câblage supplémentaires'],
+          },
+          {
+            name: 'Fusionner les modules',
+            pros: ['Honnête si leur cycle de vie est commun'],
+            cons: ['Perte de la frontière'],
+          },
+        ],
+      },
     });
   }
+
   for (const c of s.moduleCycles) {
     const p = c[0].slice(0, c[0].indexOf('::'));
     const short = c.map((m) => m.slice(m.indexOf('::') + 2));
-    const edges = s.moduleEdges.filter((e) => c.includes(e.from) && c.includes(e.to)).sort((a, b) => a.weight - b.weight);
+
+    const edges = s.moduleEdges
+      .filter((e) => c.includes(e.from) && c.includes(e.to))
+      .sort((a, b) => a.weight - b.weight);
+
     add(c.join(), {
-      rule: 'CYCLE-PACKAGES', severity: 'moyenne', title: `Cycle de packages dans ${name(p)} : ${short.slice(0, 5).join(' ↔ ')}${short.length > 5 ? ` (+${short.length - 5})` : ''}`,
+      rule: 'CYCLE-PACKAGES',
+      severity: 'moyenne',
+      title: `Cycle de packages dans ${name(p)} : ${short.slice(0, 5).join(' ↔ ')}${short.length > 5 ? ` (+${short.length - 5})` : ''}`,
       detail: `Lien le plus faible, donc le plus simple à couper : ${edges[0] ? `${edges[0].from.slice(edges[0].from.indexOf('::') + 2)} → ${edges[0].to.slice(edges[0].to.indexOf('::') + 2)} (${edges[0].weight} fichier(s))` : 'inconnu'}.`,
-      locs: edges[0] ? crossing(s, edges[0].from, edges[0].to) : [], recommendation: 'Déplacer le type partagé, ou inverser le lien le plus faible.',
+      locs: edges[0] ? crossing(s, edges[0].from, edges[0].to) : [],
+      recommendation: 'Déplacer le type partagé, ou inverser le lien le plus faible.',
     });
   }
+
   for (const v of s.boundaryViolations)
     add(`${v.from}>${v.to}>${v.message}`, {
-      rule: 'FRONTIERE-NX', severity: 'haute', title: `Frontière Nx franchie : ${name(v.from)} → ${name(v.to)}`, detail: `${v.message[0].toUpperCase()}${v.message.slice(1)}.`,
-      locs: crossingProjects(s, v.from, v.to), recommendation: 'Passer par une librairie autorisée, ou faire évoluer la contrainte si la règle ne correspond plus à l’architecture voulue.',
-      decision: { question: `${name(v.from)} doit-il pouvoir dépendre de ${name(v.to)} ?`, options: [
-        { name: 'Extraire le code partagé dans une librairie', pros: ['La règle reste vraie', 'Réutilisable'], cons: ['Travail de découpage'] },
-        { name: 'Assouplir la contrainte de tags', pros: ['Immédiat'], cons: ['Affaiblit la règle pour tous les projets portant ce tag'] },
-      ] },
+      rule: 'FRONTIERE-NX',
+      severity: 'haute',
+      title: `Frontière Nx franchie : ${name(v.from)} → ${name(v.to)}`,
+      detail: `${v.message[0].toUpperCase()}${v.message.slice(1)}.`,
+      locs: crossingProjects(s, v.from, v.to),
+      recommendation:
+        'Passer par une librairie autorisée, ou faire évoluer la contrainte si la règle ne correspond plus à l’architecture voulue.',
+      decision: {
+        question: `${name(v.from)} doit-il pouvoir dépendre de ${name(v.to)} ?`,
+        options: [
+          {
+            name: 'Extraire le code partagé dans une librairie',
+            pros: ['La règle reste vraie', 'Réutilisable'],
+            cons: ['Travail de découpage'],
+          },
+          {
+            name: 'Assouplir la contrainte de tags',
+            pros: ['Immédiat'],
+            cons: ['Affaiblit la règle pour tous les projets portant ce tag'],
+          },
+        ],
+      },
     });
+
   for (const r of s.refs) {
     if (r.status === 'non déclarée')
-      add(`${r.from}>${r.to}`, { rule: 'REF-NON-DECLAREE', severity: 'moyenne', title: `${name(r.from)} utilise ${name(r.to)} sans le déclarer`, detail: `${r.uses} fichier(s) référencent ce module, absent de ${s.projects.find((p) => p.id === r.from)?.manifest || 'son manifeste'}.`, locs: crossingProjects(s, r.from, r.to), recommendation: 'Déclarer la dépendance dans le manifeste, ou supprimer l’usage.' });
+      add(`${r.from}>${r.to}`, {
+        rule: 'REF-NON-DECLAREE',
+        severity: 'moyenne',
+        title: `${name(r.from)} utilise ${name(r.to)} sans le déclarer`,
+        detail: `${r.uses} fichier(s) référencent ce module, absent de ${s.projects.find((p) => p.id === r.from)?.manifest || 'son manifeste'}.`,
+        locs: crossingProjects(s, r.from, r.to),
+        recommendation: 'Déclarer la dépendance dans le manifeste, ou supprimer l’usage.',
+      });
     if (r.status === 'déclarée non utilisée')
-      add(`${r.from}>${r.to}`, { rule: 'REF-INUTILISEE', severity: 'faible', title: `${name(r.from)} déclare ${name(r.to)} sans l’utiliser`, detail: 'Aucun import ni type de ce module n’est référencé par le code analysé (réflexion et ressources non vues).', locs: r.declared.map((d) => ({ file: d.file, line: 1 })), recommendation: 'Retirer la dépendance si elle n’est pas utilisée à l’exécution.' });
+      add(`${r.from}>${r.to}`, {
+        rule: 'REF-INUTILISEE',
+        severity: 'faible',
+        title: `${name(r.from)} déclare ${name(r.to)} sans l’utiliser`,
+        detail:
+          'Aucun import ni type de ce module n’est référencé par le code analysé (réflexion et ressources non vues).',
+        locs: r.declared.map((d) => ({ file: d.file, line: 1 })),
+        recommendation: 'Retirer la dépendance si elle n’est pas utilisée à l’exécution.',
+      });
   }
+
   for (const rule of config.forbidden) {
     const [a, b] = [wild(rule.from), wild(rule.to)];
-    const hit = (re: RegExp, id: string) => [id.slice(id.indexOf('::') + 2), name(id.slice(0, id.indexOf('::'))), id.slice(0, id.indexOf('::'))].some((x) => re.test(x));
+
+    const hit = (re: RegExp, id: string) =>
+      [
+        id.slice(id.indexOf('::') + 2),
+        name(id.slice(0, id.indexOf('::'))),
+        id.slice(0, id.indexOf('::')),
+      ].some((x) => re.test(x));
+
     for (const e of s.moduleEdges)
       if (hit(a, e.from) && hit(b, e.to))
-        add(`${rule.from}>${rule.to}|${e.from}>${e.to}`, { rule: 'REGLE-INTERDITE', severity: 'haute', title: `Dépendance interdite : ${packageLabel(s, e.from)} → ${packageLabel(s, e.to)}`, detail: `Règle « ${rule.from} ↛ ${rule.to} »${rule.reason ? ` : ${rule.reason}` : ''}.`, locs: crossing(s, e.from, e.to), recommendation: 'Respecter la règle, ou la modifier dans archlens.json avec une justification.' });
+        add(`${rule.from}>${rule.to}|${e.from}>${e.to}`, {
+          rule: 'REGLE-INTERDITE',
+          severity: 'haute',
+          title: `Dépendance interdite : ${packageLabel(s, e.from)} → ${packageLabel(s, e.to)}`,
+          detail: `Règle « ${rule.from} ↛ ${rule.to} »${rule.reason ? ` : ${rule.reason}` : ''}.`,
+          locs: crossing(s, e.from, e.to),
+          recommendation: 'Respecter la règle, ou la modifier dans archlens.json avec une justification.',
+        });
   }
 
   for (const p of s.patterns)
     for (const v of p.violations ?? [])
       add(`${p.pattern}|${p.project}|${v.from}>${v.to}`, {
-        rule: 'COUCHE-INVERSEE', severity: p.confidence === 'faible' ? 'faible' : p.confidence === 'haute' ? 'haute' : 'moyenne', title: `${p.pattern} : « ${v.fromLayer} » dépend de « ${v.toLayer} »`,
-        detail: `\`${v.from}\` → \`${v.to}\` (${p.subject}). ${v.message}`, locs: v.locs, recommendation: RESTORE[p.pattern] ?? 'Inverser la dépendance, ou déplacer le code dans la couche qui correspond à son rôle.',
+        rule: 'COUCHE-INVERSEE',
+        severity: p.confidence === 'faible' ? 'faible' : p.confidence === 'haute' ? 'haute' : 'moyenne',
+        title: `${p.pattern} : « ${v.fromLayer} » dépend de « ${v.toLayer} »`,
+        detail: `\`${v.from}\` → \`${v.to}\` (${p.subject}). ${v.message}`,
+        locs: v.locs,
+        recommendation:
+          RESTORE[p.pattern] ??
+          'Inverser la dépendance, ou déplacer le code dans la couche qui correspond à son rôle.',
       });
 
   // Interfaces
   for (const c of s.interfaces.filter((p) => p.kind === 'http' && p.role === 'client' && p.resolved)) {
-    const target = projectFromHints(s.projects.filter((p) => p.files > 0), c.hints, c.host);
+    const target = projectFromHints(
+      s.projects.filter((p) => p.files > 0),
+      c.hints,
+      c.host,
+    );
+
     if (!target || target.id === c.project || matchHttp(s.interfaces, s.projects, c).length) continue;
-    const routes = s.interfaces.filter((p) => p.kind === 'http' && p.role === 'server' && p.project === target.id);
+
+    const routes = s.interfaces.filter(
+      (p) => p.kind === 'http' && p.role === 'server' && p.project === target.id,
+    );
+
     if (!routes.length) continue;
     const near = nearest(c, routes);
-    add(c.key, { rule: 'APPEL-SANS-ROUTE', severity: 'critique', title: `${name(c.project)} appelle ${c.label}, que ${target.name} n’expose pas`, detail: `Appel depuis \`${c.handler}\`.${near ? ` Route la plus proche : ${near.label} (\`${near.handler}\`).` : ''}`, locs: [c.loc, ...(near ? [near.loc] : [])], recommendation: 'Aligner l’appel et la route, ou conserver l’ancienne route pendant la migration.' });
+
+    add(c.key, {
+      rule: 'APPEL-SANS-ROUTE',
+      severity: 'critique',
+      title: `${name(c.project)} appelle ${c.label}, que ${target.name} n’expose pas`,
+      detail: `Appel depuis \`${c.handler}\`.${near ? ` Route la plus proche : ${near.label} (\`${near.handler}\`).` : ''}`,
+      locs: [c.loc, ...(near ? [near.loc] : [])],
+      recommendation: 'Aligner l’appel et la route, ou conserver l’ancienne route pendant la migration.',
+    });
   }
+
   const subs = s.interfaces.filter((p) => p.role === 'subscribe' && p.resolved);
   const pubs = s.interfaces.filter((p) => p.role === 'publish' && p.resolved);
-  for (const c of subs) if (pubs.length && !pubs.some((p) => messageMatches(p, c)))
-    add(c.key, { rule: 'CANAL-SANS-EMETTEUR', severity: 'moyenne', title: `${name(c.project)} écoute « ${c.channel} », que personne n’émet ici`, detail: `Abonnement ${c.tech} dans \`${c.handler}\`. Normal si l’émetteur vit dans un autre dépôt.`, locs: [c.loc], recommendation: 'Vérifier l’orthographe du canal, ou documenter l’émetteur externe.' });
-  for (const p of pubs) if (subs.length && !subs.some((c) => messageMatches(p, c)))
-    add(p.key, { rule: 'CANAL-SANS-ABONNE', severity: 'faible', title: `${name(p.project)} émet sur « ${p.channel} » sans abonné ici`, detail: `Publication ${p.tech} dans \`${p.handler}\`.`, locs: [p.loc], recommendation: 'Confirmer l’existence d’un consommateur externe, sinon retirer l’émission.' });
+
+  for (const c of subs)
+    if (pubs.length && !pubs.some((p) => messageMatches(p, c)))
+      add(c.key, {
+        rule: 'CANAL-SANS-EMETTEUR',
+        severity: 'moyenne',
+        title: `${name(c.project)} écoute « ${c.channel} », que personne n’émet ici`,
+        detail: `Abonnement ${c.tech} dans \`${c.handler}\`. Normal si l’émetteur vit dans un autre dépôt.`,
+        locs: [c.loc],
+        recommendation: 'Vérifier l’orthographe du canal, ou documenter l’émetteur externe.',
+      });
+  for (const p of pubs)
+    if (subs.length && !subs.some((c) => messageMatches(p, c)))
+      add(p.key, {
+        rule: 'CANAL-SANS-ABONNE',
+        severity: 'faible',
+        title: `${name(p.project)} émet sur « ${p.channel} » sans abonné ici`,
+        detail: `Publication ${p.tech} dans \`${p.handler}\`.`,
+        locs: [p.loc],
+        recommendation: 'Confirmer l’existence d’un consommateur externe, sinon retirer l’émission.',
+      });
 
   const th = config.thresholds;
+
   for (const t of s.types) {
     const m = s.metrics[t.id];
-    const over = [m.methods > th.methods && `${m.methods} méthodes`, m.lines > th.lines && `${m.lines} lignes`, m.fanOut > th.fanOut && `${m.fanOut} dépendances`].filter(Boolean);
-    if (over.length) add(t.id, { rule: 'TYPE-SURCHARGE', severity: 'faible', title: `${t.name} concentre beaucoup de responsabilités`, detail: `${over.join(', ')} (${name(t.project)} › ${t.module}).`, locs: [{ file: t.file, line: t.line }], recommendation: 'Identifier les groupes de méthodes qui changent ensemble et les séparer.' });
+
+    const over = [
+      m.methods > th.methods && `${m.methods} méthodes`,
+      m.lines > th.lines && `${m.lines} lignes`,
+      m.fanOut > th.fanOut && `${m.fanOut} dépendances`,
+    ].filter(Boolean);
+
+    if (over.length)
+      add(t.id, {
+        rule: 'TYPE-SURCHARGE',
+        severity: 'faible',
+        title: `${t.name} concentre beaucoup de responsabilités`,
+        detail: `${over.join(', ')} (${name(t.project)} › ${t.module}).`,
+        locs: [{ file: t.file, line: t.line }],
+        recommendation: 'Identifier les groupes de méthodes qui changent ensemble et les séparer.',
+      });
   }
+
   if (reference)
     for (const d of conform(s, reference).deviations)
-      add(d.key, { rule: 'ECART-ARCHI-CIBLE', severity: d.kind === 'imprévu' ? 'haute' : 'moyenne', title: d.title, detail: d.detail, locs: d.locs, recommendation: d.kind === 'imprévu' ? 'Corriger le code, ou mettre à jour le diagramme de référence si le lien est voulu.' : 'Compléter l’implémentation ou retirer l’élément du diagramme.' });
+      add(d.key, {
+        rule: 'ECART-ARCHI-CIBLE',
+        severity: d.kind === 'imprévu' ? 'haute' : 'moyenne',
+        title: d.title,
+        detail: d.detail,
+        locs: d.locs,
+        recommendation:
+          d.kind === 'imprévu'
+            ? 'Corriger le code, ou mettre à jour le diagramme de référence si le lien est voulu.'
+            : 'Compléter l’implémentation ou retirer l’élément du diagramme.',
+      });
+
   return out;
 }
 
 function nearest(c: InterfacePoint, routes: InterfacePoint[]): InterfacePoint | undefined {
   const seg = (p: string) => p.split('/').filter((x) => x && x !== '{}');
   const mine = seg(c.path!);
-  return routes.map((r) => ({ r, n: seg(r.path!).filter((x) => mine.includes(x)).length * 2 + (r.method === c.method ? 1 : 0) })).filter((x) => x.n > 1).sort((a, b) => b.n - a.n)[0]?.r;
+
+  return routes
+    .map((r) => ({
+      r,
+      n: seg(r.path!).filter((x) => mine.includes(x)).length * 2 + (r.method === c.method ? 1 : 0),
+    }))
+    .filter((x) => x.n > 1)
+    .sort((a, b) => b.n - a.n)[0]?.r;
 }
 
 /** Endroits où le package `from` référence le package `to`. */
 export function crossing(s: Snapshot, from: string, to: string): Loc[] {
   const mod = (t: { project: string; module: string }) => `${t.project}::${t.module}`;
-  const ls = edgesLoc(s, (t) => mod(t) === from, (t) => mod(t) === to);
+
+  const ls = edgesLoc(
+    s,
+    (t) => mod(t) === from,
+    (t) => mod(t) === to,
+  );
+
   return (ls.length ? ls : importsLoc(s, (f) => mod(f) === from, to)).slice(0, 3);
 }
+
 export function crossingProjects(s: Snapshot, from: string, to: string): Loc[] {
-  const l = edgesLoc(s, (t) => t.project === from, (t) => t.project === to);
+  const l = edgesLoc(
+    s,
+    (t) => t.project === from,
+    (t) => t.project === to,
+  );
+
   if (l.length) return l.slice(0, 3);
   const e = s.moduleEdges.find((x) => x.from.startsWith(`${from}::`) && x.to.startsWith(`${to}::`));
-  return e ? s.files.filter((f) => `${f.project}::${f.module}` === e.from).slice(0, 2).map((f) => ({ file: f.path, line: 1 })) : [];
+
+  return e
+    ? s.files
+        .filter((f) => `${f.project}::${f.module}` === e.from)
+        .slice(0, 2)
+        .map((f) => ({ file: f.path, line: 1 }))
+    : [];
 }
-function edgesLoc(s: Snapshot, a: (t: Snapshot['types'][number]) => boolean, b: (t: Snapshot['types'][number]) => boolean): Loc[] {
+
+function edgesLoc(
+  s: Snapshot,
+  a: (t: Snapshot['types'][number]) => boolean,
+  b: (t: Snapshot['types'][number]) => boolean,
+): Loc[] {
   const by = new Map(s.types.map((t) => [t.id, t]));
-  return s.typeEdges.filter((e) => a(by.get(e.from)!) && b(by.get(e.to)!)).map((e) => ({ file: by.get(e.from)!.file, line: by.get(e.from)!.line }));
+
+  return s.typeEdges
+    .filter((e) => a(by.get(e.from)!) && b(by.get(e.to)!))
+    .map((e) => ({ file: by.get(e.from)!.file, line: by.get(e.from)!.line }));
 }
+
 const importsLoc = (s: Snapshot, a: (f: Snapshot['files'][number]) => boolean, to: string): Loc[] =>
-  s.files.filter((f) => a(f) && f.imports.some((i) => i.source.includes(to.slice(to.indexOf('::') + 2)))).map((f) => ({ file: f.path, line: 1 }));
+  s.files
+    .filter((f) => a(f) && f.imports.some((i) => i.source.includes(to.slice(to.indexOf('::') + 2))))
+    .map((f) => ({ file: f.path, line: 1 }));

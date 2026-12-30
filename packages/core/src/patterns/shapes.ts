@@ -4,18 +4,50 @@ import type { Index } from '../analysis/index.ts';
 import { Resolver, type Target } from '../analysis/resolver.ts';
 
 /** Une réalisation d'un contrat : une classe, ou un objet littéral typé. */
-export interface Variant { name: string; typeId?: string; loc: Loc; range?: [file: string, start: number, end: number] }
+export interface Variant {
+  name: string;
+  typeId?: string;
+  loc: Loc;
+  range?: [file: string, start: number, end: number];
+}
 /** Du code qui appelle un contrat sans savoir quelle variante répond. */
-export interface User { name: string; type?: TypeDecl; loc: Loc; method: string }
-export interface Family { name: string; parts: { contract: TypeDecl; variant: Variant }[]; loc: Loc; table: string; file: string }
-export interface Kit { subject: { id?: string; name: string; project: string; loc: Loc }; families: Family[]; chooser?: { name: string; loc: Loc } }
-export interface Front { subject: { id?: string; name: string; project: string; loc: Loc }; folders: { name: string; calls: string[]; loc: Loc }[]; callers: { name: string; loc: Loc }[]; /** Dossiers que ses appelants utilisent aussi sans passer par elle. */ around: string[] }
+export interface User {
+  name: string;
+  type?: TypeDecl;
+  loc: Loc;
+  method: string;
+}
+export interface Family {
+  name: string;
+  parts: { contract: TypeDecl; variant: Variant }[];
+  loc: Loc;
+  table: string;
+  file: string;
+}
+export interface Kit {
+  subject: { id?: string; name: string; project: string; loc: Loc };
+  families: Family[];
+  chooser?: { name: string; loc: Loc };
+}
+export interface Front {
+  subject: { id?: string; name: string; project: string; loc: Loc };
+  folders: { name: string; calls: string[]; loc: Loc }[];
+  callers: { name: string; loc: Loc }[];
+  /** Dossiers que ses appelants utilisent aussi sans passer par elle. */ around: string[];
+}
 
-interface Unit { file: FileFacts; fn: Fn; type?: TypeDecl }
+interface Unit {
+  file: FileFacts;
+  fn: Fn;
+  type?: TypeDecl;
+}
 const dirOf = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf('/')));
 const CHOICE = /\b(if|switch|case|match|find|filter)\b|\?/;
 const promised = (t: TypeDecl) => t.methods.filter((m) => m.isAbstract && m.kind === 'method');
-const label = (u: Unit) => (u.type ? `${u.type.name}.${u.fn.name}` : u.fn.kind === 'module' ? u.file.path.split('/').pop()! : u.fn.name);
+
+const label = (u: Unit) =>
+  u.type ? `${u.type.name}.${u.fn.name}` : u.fn.kind === 'module' ? u.file.path.split('/').pop()! : u.fn.name;
+
 const at = (u: Unit): Loc => ({ file: u.file.path, line: u.fn.line });
 
 export class Shapes {
@@ -29,129 +61,283 @@ export class Shapes {
   constructor(ix: Index) {
     this.#ix = ix;
     this.#rs = new Resolver(ix);
-    for (const file of ix.files) for (const [name, o] of Object.entries(file.objects ?? {})) {
-      const t = o.type ? ix.typeIn(o.type, { file: file.path }) : undefined;
-      if (!t || !promised(t).length) continue;
-      const keep = (n: string, a: Arg) => {
-        if (!promised(t).some((m) => a.props?.[m.name])) return undefined;
-        const v: Variant = { name: n, loc: { file: file.path, line: o.line }, range: [file.path, a.start, a.end] };
-        (this.#objects.get(t.id) ?? this.#objects.set(t.id, []).get(t.id)!).push(v);
-        return v;
-      };
-      const whole = keep(name, o.value);
-      if (whole) this.#consts.set(`${file.path}|${name}`, { contract: t, variant: whole });
-      // Une table de variantes : `const RULES: Rule[] = [{ check() {} }, …]`.
-      else if (/\[\]|\b(Array|Record|Partial|ReadonlyArray)</.test(o.type)) for (const [k, a] of o.value.items?.map((a, i): [string, Arg] => [`${name}[${i}]`, a]) ?? Object.entries(o.value.props ?? {}).map(([k, a]): [string, Arg] => [`${name}.${k}`, a])) keep(k, a);
-    }
+
+    for (const file of ix.files)
+      for (const [name, o] of Object.entries(file.objects ?? {})) {
+        const t = o.type ? ix.typeIn(o.type, { file: file.path }) : undefined;
+
+        if (!t || !promised(t).length) continue;
+
+        const keep = (n: string, a: Arg) => {
+          if (!promised(t).some((m) => a.props?.[m.name])) return undefined;
+
+          const v: Variant = {
+            name: n,
+            loc: { file: file.path, line: o.line },
+            range: [file.path, a.start, a.end],
+          };
+
+          (this.#objects.get(t.id) ?? this.#objects.set(t.id, []).get(t.id)!).push(v);
+
+          return v;
+        };
+
+        const whole = keep(name, o.value);
+
+        if (whole) this.#consts.set(`${file.path}|${name}`, { contract: t, variant: whole });
+        // Une table de variantes : `const RULES: Rule[] = [{ check() {} }, …]`.
+        else if (/\[\]|\b(Array|Record|Partial|ReadonlyArray)</.test(o.type))
+          for (const [k, a] of o.value.items?.map((a, i): [string, Arg] => [`${name}[${i}]`, a]) ??
+            Object.entries(o.value.props ?? {}).map(([k, a]): [string, Arg] => [`${name}.${k}`, a]))
+            keep(k, a);
+      }
   }
 
-  objectsOf(t: TypeDecl): Variant[] { return this.#objects.get(t.id) ?? []; }
+  objectsOf(t: TypeDecl): Variant[] {
+    return this.#objects.get(t.id) ?? [];
+  }
 
   /** Qui appelle ce contrat à travers son type. */
   usersOf(t: TypeDecl): User[] {
     if (!this.#users) {
       this.#users = new Map();
-      const open = this.#ix.types.filter((x) => promised(x).length && this.#ix.allSubs(x).filter((y) => !y.isAbstract).length + this.objectsOf(x).length > 1);
-      const ids = new Set(open.map((x) => x.id)); const names = new Set(open.flatMap((x) => promised(x).map((m) => m.name)));
-      for (const u of this.#ix.units()) for (const c of u.fn.calls) {
-        if (!c.recv || !names.has(c.name)) continue;
-        const r = this.#reach(c, u);
-        const s = r && [r.via, r.self, r.owner].find((x) => x && ids.has(x.id));
-        if (!s || (u.type && (u.type === s || this.#ix.isSub(u.type, s)))) continue;
-        // Une variante qui s'appelle elle-même ne se sert pas du contrat.
-        if (this.objectsOf(s).some((v) => v.range![0] === u.file.path && c.start >= v.range![1] && c.end <= v.range![2])) continue;
-        const list = this.#users.get(s.id) ?? this.#users.set(s.id, []).get(s.id)!;
-        if (!list.some((x) => x.name === label(u) && x.loc.file === u.file.path)) list.push({ name: label(u), type: u.type, loc: { file: u.file.path, line: u.fn.kind === 'module' ? c.line : u.fn.line }, method: c.name });
-      }
+
+      const open = this.#ix.types.filter(
+        (x) =>
+          promised(x).length &&
+          this.#ix.allSubs(x).filter((y) => !y.isAbstract).length + this.objectsOf(x).length > 1,
+      );
+
+      const ids = new Set(open.map((x) => x.id));
+      const names = new Set(open.flatMap((x) => promised(x).map((m) => m.name)));
+
+      for (const u of this.#ix.units())
+        for (const c of u.fn.calls) {
+          if (!c.recv || !names.has(c.name)) continue;
+          const r = this.#reach(c, u);
+          const s = r && [r.via, r.self, r.owner].find((x) => x && ids.has(x.id));
+
+          if (!s || (u.type && (u.type === s || this.#ix.isSub(u.type, s)))) continue;
+          // Une variante qui s'appelle elle-même ne se sert pas du contrat.
+          if (
+            this.objectsOf(s).some(
+              (v) => v.range![0] === u.file.path && c.start >= v.range![1] && c.end <= v.range![2],
+            )
+          )
+            continue;
+          const list = this.#users.get(s.id) ?? this.#users.set(s.id, []).get(s.id)!;
+
+          if (!list.some((x) => x.name === label(u) && x.loc.file === u.file.path))
+            list.push({
+              name: label(u),
+              type: u.type,
+              loc: { file: u.file.path, line: u.fn.kind === 'module' ? c.line : u.fn.line },
+              method: c.name,
+            });
+        }
     }
+
     return this.#users.get(t.id) ?? [];
   }
-  #reach(c: Call, u: Unit): Target | undefined { return this.#rs.call(c, { file: u.file, fn: u.fn, owner: u.type, self: u.type }); }
+  #reach(c: Call, u: Unit): Target | undefined {
+    return this.#rs.call(c, { file: u.file, fn: u.fn, owner: u.type, self: u.type });
+  }
 
   /** Des objets qui fournissent les mêmes pièces, chacun dans sa version. */
   kits(): Kit[] {
     const groups = new Map<string, Family[]>();
-    for (const file of this.#ix.files) for (const [table, o] of Object.entries(file.objects ?? {})) {
-      const visit = (a: Arg, depth: number) => {
-        const parts = Object.values(a.props ?? {}).flatMap((p) => this.#part(p, file));
-        const contracts = [...new Set(parts.map((p) => p.contract.id))].sort();
-        if (contracts.length > 1 && contracts.length === parts.length) {
-          const k = contracts.join('|');
-          (groups.get(k) ?? groups.set(k, []).get(k)!).push({ name: common(parts.map((p) => p.variant.name)) ?? (a === o.value ? table : `${table} (${parts[0].variant.name})`), parts, loc: { file: file.path, line: o.line }, table, file: file.path });
-        }
-        if (depth < 3) for (const x of [...(a.items ?? []), ...Object.values(a.props ?? {})]) visit(x, depth + 1);
-      };
-      visit(o.value, 0);
-    }
+
+    for (const file of this.#ix.files)
+      for (const [table, o] of Object.entries(file.objects ?? {})) {
+        const visit = (a: Arg, depth: number) => {
+          const parts = Object.values(a.props ?? {}).flatMap((p) => this.#part(p, file));
+          const contracts = [...new Set(parts.map((p) => p.contract.id))].sort();
+
+          if (contracts.length > 1 && contracts.length === parts.length) {
+            const k = contracts.join('|');
+
+            (groups.get(k) ?? groups.set(k, []).get(k)!).push({
+              name:
+                common(parts.map((p) => p.variant.name)) ??
+                (a === o.value ? table : `${table} (${parts[0].variant.name})`),
+              parts,
+              loc: { file: file.path, line: o.line },
+              table,
+              file: file.path,
+            });
+          }
+
+          if (depth < 3)
+            for (const x of [...(a.items ?? []), ...Object.values(a.props ?? {})]) visit(x, depth + 1);
+        };
+
+        visit(o.value, 0);
+      }
+
     const out: Kit[] = [];
+
     for (const all of groups.values()) {
-      const families = all.filter((f, i) => !all.slice(0, i).some((g) => f.parts.some((p) => g.parts.some((q) => q.variant === p.variant))));
+      const families = all.filter(
+        (f, i) =>
+          !all.slice(0, i).some((g) => f.parts.some((p) => g.parts.some((q) => q.variant === p.variant))),
+      );
+
       if (families.length < 2) continue;
       const contracts = families[0].parts.map((p) => p.contract);
-      const shape = this.#ix.types.find((t) => t.isAbstract && contracts.every((c) => t.fields.some((f) => this.#ix.typeIn(f.type, t) === c)));
+
+      const shape = this.#ix.types.find(
+        (t) => t.isAbstract && contracts.every((c) => t.fields.some((f) => this.#ix.typeIn(f.type, t) === c)),
+      );
+
       const file = this.#ix.byPath.get(families[0].file)!;
-      out.push({ subject: shape ? { id: shape.id, name: shape.name, project: shape.project, loc: { file: shape.file, line: shape.line } } : { name: families[0].table, project: file.project, loc: families[0].loc }, families, chooser: this.#chooser(families) });
+
+      out.push({
+        subject: shape
+          ? {
+              id: shape.id,
+              name: shape.name,
+              project: shape.project,
+              loc: { file: shape.file, line: shape.line },
+            }
+          : { name: families[0].table, project: file.project, loc: families[0].loc },
+        families,
+        chooser: this.#chooser(families),
+      });
     }
+
     return out;
   }
   #part(a: Arg, file: FileFacts): { contract: TypeDecl; variant: Variant }[] {
     const made = /^new ([\w$]+)/.exec(a.text)?.[1];
+
     if (made) {
-      const t = this.#ix.resolve(made, file.path); const s = t && this.#ix.supers(t).find((x) => promised(x).length);
-      return s ? [{ contract: s, variant: { name: t!.name, typeId: t!.id, loc: { file: t!.file, line: t!.line } } }] : [];
+      const t = this.#ix.resolve(made, file.path);
+      const s = t && this.#ix.supers(t).find((x) => promised(x).length);
+
+      return s
+        ? [{ contract: s, variant: { name: t!.name, typeId: t!.id, loc: { file: t!.file, line: t!.line } } }]
+        : [];
     }
+
     if (!/^[\w$]+$/.test(a.text)) return [];
     const own = this.#consts.get(`${file.path}|${a.text}`);
+
     if (own) return [own];
-    const i = file.imports.find((x) => x.local === a.text); const x = i && this.#rs.exported(this.#ix.resolveTsImport(i.source, file.path)?.file, i.name);
+    const i = file.imports.find((x) => x.local === a.text);
+    const x = i && this.#rs.exported(this.#ix.resolveTsImport(i.source, file.path)?.file, i.name);
     const far = x?.value && this.#consts.get(`${x.file.path}|${x.value}`);
+
     return far ? [far] : [];
   }
   /** Le code qui prend une famille plutôt qu'une autre. */
   #chooser(families: Family[]): Kit['chooser'] {
-    const tables = [...new Set(families.map((f) => f.table))]; const need = Math.min(2, tables.length);
-    const sees = (f: FileFacts, name: string) => families.some((x) => x.table === name && x.file === f.path) || f.imports.some((i) => i.local === name);
+    const tables = [...new Set(families.map((f) => f.table))];
+    const need = Math.min(2, tables.length);
+
+    const sees = (f: FileFacts, name: string) =>
+      families.some((x) => x.table === name && x.file === f.path) || f.imports.some((i) => i.local === name);
+
     for (const u of this.#ix.units()) {
       if (u.file.lang !== 'typescript' || !CHOICE.test(u.fn.body)) continue;
-      if (tables.filter((t) => sees(u.file, t) && new RegExp(`(?<![\\w$.])${t.replace(/\$/g, '\\$')}(?![\\w$])`).test(u.fn.body)).length >= need) return { name: label(u), loc: at(u) };
+      if (
+        tables.filter(
+          (t) =>
+            sees(u.file, t) && new RegExp(`(?<![\\w$.])${t.replace(/\$/g, '\\$')}(?![\\w$])`).test(u.fn.body),
+        ).length >= need
+      )
+        return { name: label(u), loc: at(u) };
     }
+
     return undefined;
   }
 
   /** Fonctions publiques qui coordonnent au moins trois dossiers de leur module, et que l'extérieur appelle. */
   fronts(): Front[] {
-    const reached = new Map<Unit, { fn: Fn; file: FileFacts }[]>(); const callers = new Map<Fn, Unit[]>();
+    const reached = new Map<Unit, { fn: Fn; file: FileFacts }[]>();
+    const callers = new Map<Fn, Unit[]>();
+
     for (const u of this.#ix.units()) {
       const to = new Map<Fn, FileFacts>();
+
       for (const c of u.fn.calls) {
         const r = this.#reach(c, u);
+
         // Se servir d'un contrat reçu en paramètre n'est pas coordonner le dossier où il est écrit.
         if (r && r.fn !== u.fn && !r.fn.isAbstract && !r.via) to.set(r.fn, r.file);
       }
-      reached.set(u, [...to].map(([fn, file]) => ({ fn, file })));
+
+      reached.set(
+        u,
+        [...to].map(([fn, file]) => ({ fn, file })),
+      );
+
       for (const fn of to.keys()) (callers.get(fn) ?? callers.set(fn, []).get(fn)!).push(u);
     }
+
     const byFile = new Map<string, Set<string>>();
-    for (const [u, to] of reached) for (const x of to) (byFile.get(u.file.path) ?? byFile.set(u.file.path, new Set()).get(u.file.path)!).add(dirOf(x.file.path));
+
+    for (const [u, to] of reached)
+      for (const x of to)
+        (byFile.get(u.file.path) ?? byFile.set(u.file.path, new Set()).get(u.file.path)!).add(
+          dirOf(x.file.path),
+        );
     const single = this.#ix.projects.filter((p) => p.files).length < 2;
     const out = new Map<string, Front>();
+
     for (const [u, to] of reached) {
-      if (u.fn.visibility !== 'public' || u.fn.kind === 'module' || u.fn.kind === 'constructor' || u.type?.ui || u.type?.annotations.some((a) => /^(Component|Controller|RestController)$/.test(a.name))) continue;
-      const home = dirOf(u.file.path); const dirs = new Map<string, Fn[]>(); const first = new Map<string, Loc>();
-      for (const x of to) { const d = dirOf(x.file.path); if (d === home || x.file.project !== u.file.project) continue; (dirs.get(d) ?? dirs.set(d, []).get(d)!).push(x.fn); if (!first.has(d)) first.set(d, { file: x.file.path, line: x.fn.line }); }
+      if (
+        u.fn.visibility !== 'public' ||
+        u.fn.kind === 'module' ||
+        u.fn.kind === 'constructor' ||
+        u.type?.ui ||
+        u.type?.annotations.some((a) => /^(Component|Controller|RestController)$/.test(a.name))
+      )
+        continue;
+      const home = dirOf(u.file.path);
+      const dirs = new Map<string, Fn[]>();
+      const first = new Map<string, Loc>();
+
+      for (const x of to) {
+        const d = dirOf(x.file.path);
+
+        if (d === home || x.file.project !== u.file.project) continue;
+        (dirs.get(d) ?? dirs.set(d, []).get(d)!).push(x.fn);
+        if (!first.has(d)) first.set(d, { file: x.file.path, line: x.fn.line });
+      }
+
       if (dirs.size < 3) continue;
-      const from = (callers.get(u.fn) ?? []).filter((c) => (single ? dirOf(c.file.path) !== home && !dirs.has(dirOf(c.file.path)) : c.file.project !== u.file.project));
+
+      const from = (callers.get(u.fn) ?? []).filter((c) =>
+        single
+          ? dirOf(c.file.path) !== home && !dirs.has(dirOf(c.file.path))
+          : c.file.project !== u.file.project,
+      );
+
       if (!from.length) continue;
       const names = shorten([...dirs.keys()]);
-      const around = [...dirs.keys()].filter((d) => from.some((c) => byFile.get(c.file.path)?.has(d))).map((d) => names.get(d)!);
+
+      const around = [...dirs.keys()]
+        .filter((d) => from.some((c) => byFile.get(c.file.path)?.has(d)))
+        .map((d) => names.get(d)!);
+
       const key = u.type?.id ?? `${u.file.path}|${u.fn.name}`;
+
       const front: Front = {
-        subject: { id: u.type?.id, name: u.type?.name ?? u.fn.name, project: u.file.project, loc: at(u) }, around,
-        folders: [...dirs].map(([d, fns]) => ({ name: names.get(d)!, calls: fns.map((f) => f.name), loc: first.get(d)! })), callers: from.map((c) => ({ name: label(c), loc: at(c) })),
+        subject: { id: u.type?.id, name: u.type?.name ?? u.fn.name, project: u.file.project, loc: at(u) },
+        around,
+        folders: [...dirs].map(([d, fns]) => ({
+          name: names.get(d)!,
+          calls: fns.map((f) => f.name),
+          loc: first.get(d)!,
+        })),
+        callers: from.map((c) => ({ name: label(c), loc: at(c) })),
       };
+
       const old = out.get(key);
+
       if (!old || old.folders.length < front.folders.length) out.set(key, front);
     }
+
     return [...out.values()];
   }
 }
@@ -159,13 +345,22 @@ export class Shapes {
 /** `angularRouter`, `angularView` → `angular`. */
 function common(names: string[]): string | undefined {
   let n = 0;
+
   while (names.every((x) => x[n] && x[n] === names[0][n])) n++;
-  const s = names[0].slice(0, n).replace(/[A-Z][a-z]*$/, (tail) => (names.every((x) => !/[a-z]/.test(x[n] ?? '')) ? tail : ''));
+
+  const s = names[0]
+    .slice(0, n)
+    .replace(/[A-Z][a-z]*$/, (tail) => (names.every((x) => !/[a-z]/.test(x[n] ?? '')) ? tail : ''));
+
   return s.length > 2 ? s.replace(/_$/, '') : undefined;
 }
+
 /** Dossiers sans ce qu'ils ont tous en commun : `packages/core/src/review` → `review`. */
 function shorten(dirs: string[]): Map<string, string> {
-  const parts = dirs.map((d) => d.split('/')); let n = 0;
+  const parts = dirs.map((d) => d.split('/'));
+  let n = 0;
+
   while (parts.every((p) => p.length > n + 1 && p[n] === parts[0][n])) n++;
+
   return new Map(dirs.map((d, i) => [d, parts[i].slice(n).join('/') || d]));
 }

@@ -12,48 +12,191 @@ import { Diagram, Page, type DiagramResult } from './parts.tsx';
 import { ui } from './state.ts';
 
 const rows = (id: string) => typesOf(id);
+
 const all: [string, () => string][] = [
-  ['Modules du dépôt', () => V.diagrams.carte], ...(V.diagrams.sequence ? [['Séquence des échanges', () => V.diagrams.sequence!] as [string, () => string]] : []),
-  ...V.systems.filter((s) => s.modules.length > 1 && s.modules.flatMap(rows).length > 1).map((s): [string, () => string] => [`Classes du système ${s.name}`, () => sourceOf(s.modules.flatMap(rows), { byModule: true }).src]),
-  ...code.filter((p) => p.types > 1).map((p): [string, () => string] => [`Classes de ${p.name}`, () => sourceOf(rows(p.id)).src]),
-  ...V.projects.filter((p) => p.diagram && packagesOf(p.id).length > 1).map((p): [string, () => string] => [`Packages de ${p.name}`, () => p.diagram!]),
+  ['Modules du dépôt', () => V.diagrams.carte],
+  ...(V.diagrams.sequence
+    ? [['Séquence des échanges', () => V.diagrams.sequence!] as [string, () => string]]
+    : []),
+  ...V.systems
+    .filter((s) => s.modules.length > 1 && s.modules.flatMap(rows).length > 1)
+    .map((s): [string, () => string] => [
+      `Classes du système ${s.name}`,
+      () => sourceOf(s.modules.flatMap(rows), { byModule: true }).src,
+    ]),
+  ...code
+    .filter((p) => p.types > 1)
+    .map((p): [string, () => string] => [`Classes de ${p.name}`, () => sourceOf(rows(p.id)).src]),
+  ...V.projects
+    .filter((p) => p.diagram && packagesOf(p.id).length > 1)
+    .map((p): [string, () => string] => [`Packages de ${p.name}`, () => p.diagram!]),
   ...V.patterns.map((p): [string, () => string] => [`${p.pattern} : ${p.subject}`, () => p.diagram]),
 ];
 
 export function Workshop() {
-  const [from] = useState(() => { const d = ui.draft; ui.draft = undefined; return d; });
+  const [from] = useState(() => {
+    const d = ui.draft;
+
+    ui.draft = undefined;
+
+    return d;
+  });
+
   const [text, setText] = useState(() => from?.src ?? all[0][1]());
   const [src, setSrc] = useState(text);
   const [result, setResult] = useState<DiagramResult>({});
   const [over, setOver] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+
   // Oublier l'erreur d'avant : un diagramme caché ne se dessine jamais.
-  const show = (s: string) => { if (s !== src) setResult({}); setSrc(s); };
-  const type = (s: string) => { setText(s); clearTimeout(timer.current); timer.current = setTimeout(() => show(s), 400); };
-  const put = (s: string) => { clearTimeout(timer.current); setText(s); show(s); };
-  const take = async (f?: File) => { if (!f) return; const s = await f.text(); put(/^[ \t]*```\s*mermaid[^\n]*\n([\s\S]*?)^[ \t]*```/m.exec(s)?.[1] ?? s); toast(`${f.name} importé`); };
+  const show = (s: string) => {
+    if (s !== src) setResult({});
+    setSrc(s);
+  };
+
+  const type = (s: string) => {
+    setText(s);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => show(s), 400);
+  };
+
+  const put = (s: string) => {
+    clearTimeout(timer.current);
+    setText(s);
+    show(s);
+  };
+
+  const take = async (f?: File) => {
+    if (!f) return;
+    const s = await f.text();
+
+    put(/^[ \t]*```\s*mermaid[^\n]*\n([\s\S]*?)^[ \t]*```/m.exec(s)?.[1] ?? s);
+    toast(`${f.name} importé`);
+  };
+
   const blank = !src.trim();
   const error = blank ? undefined : result.error;
   const line = error && /line (\d+)/i.exec(error.message)?.[1];
   const svg = blank ? undefined : result.svg;
-  const copySvg = () => { const c = svg!.cloneNode(true) as SVGSVGElement; c.style.transform = ''; void copy(new XMLSerializer().serializeToString(c), 'SVG copié'); };
+
+  const copySvg = () => {
+    const c = svg!.cloneNode(true) as SVGSVGElement;
+
+    c.style.transform = '';
+    void copy(new XMLSerializer().serializeToString(c), 'SVG copié');
+  };
+
   return (
-    <Page title="Diagrammes" lead={<>{'Écrivez ou importez du '}<Term of="mermaid">Mermaid</Term>{', le dessin suit pendant que vous tapez.'}</>}>
+    <Page
+      title="Diagrammes"
+      lead={
+        <>
+          {'Écrivez ou importez du '}
+          <Term of="mermaid">Mermaid</Term>
+          {', le dessin suit pendant que vous tapez.'}
+        </>
+      }
+    >
       <div class="puces outils">
-        <select aria-label="Partir d’un diagramme du dépôt" onChange={(e) => { const i = e.currentTarget.value; if (i) put(all[Number(i)][1]()); }}>{from ? <option value="">{from.name}</option> : null}{all.map(([l], i) => <option key={i} value={i}>{l}</option>)}</select>
-        <label class="btn" for="fichier">Importer un fichier</label><input class="cache" id="fichier" type="file" accept=".mmd,.mermaid,.md,.txt" onChange={(e) => { void take(e.currentTarget.files?.[0]); e.currentTarget.value = ''; }} />
+        <select
+          aria-label="Partir d’un diagramme du dépôt"
+          onChange={(e) => {
+            const i = e.currentTarget.value;
+
+            if (i) put(all[Number(i)][1]());
+          }}
+        >
+          {from ? <option value="">{from.name}</option> : null}
+          {all.map(([l], i) => (
+            <option key={i} value={i}>
+              {l}
+            </option>
+          ))}
+        </select>
+        <label class="btn" for="fichier">
+          Importer un fichier
+        </label>
+        <input
+          class="cache"
+          id="fichier"
+          type="file"
+          accept=".mmd,.mermaid,.md,.txt"
+          onChange={(e) => {
+            void take(e.currentTarget.files?.[0]);
+            e.currentTarget.value = '';
+          }}
+        />
       </div>
-      <div class={`cols atelier${over ? ' depot' : ''}`} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); void take(e.dataTransfer?.files[0]); }}>
-        <section><label class="gras" for="code-mermaid">Code Mermaid</label><textarea id="code-mermaid" spellcheck={false} value={text} onInput={(e) => type(e.currentTarget.value)} /><p class="mal erreur" role="alert">{error ? <><Ico name="critique" /><span>{`${line ? `Ligne ${line} : ` : ''}archlens ne comprend pas ce passage. Exemple de lien : client --> serveur`}</span></> : null}</p></section>
+      <div
+        class={`cols atelier${over ? ' depot' : ''}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setOver(true);
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setOver(false);
+          void take(e.dataTransfer?.files[0]);
+        }}
+      >
+        <section>
+          <label class="gras" for="code-mermaid">
+            Code Mermaid
+          </label>
+          <textarea
+            id="code-mermaid"
+            spellcheck={false}
+            value={text}
+            onInput={(e) => type(e.currentTarget.value)}
+          />
+          <p class="mal erreur" role="alert">
+            {error ? (
+              <>
+                <Ico name="critique" />
+                <span>{`${line ? `Ligne ${line} : ` : ''}archlens ne comprend pas ce passage. Exemple de lien : client --> serveur`}</span>
+              </>
+            ) : null}
+          </p>
+        </section>
         <section class="pan">
-          <div class="entre"><span class="soft grow">{svg && result.nodes ? `${n(result.nodes, 'bloc')}, ${n(result.edges!, 'lien')}` : ''}</span><button class="btn" disabled={!svg} onClick={copySvg}>Copier en SVG</button><button class="cta petit" onClick={() => copy(text, 'Mermaid copié')}>Copier le Mermaid</button></div>
-          {blank ? <div class="attente"><h2>Page blanche</h2><p class="soft">Collez du Mermaid à gauche, importez un fichier ou partez d’un des diagrammes du dépôt.</p></div> : <>
-            {error ? <div class="attente"><h2>Le dessin attend une correction</h2><p class="soft">Dès que la ligne signalée est juste, le diagramme revient.</p></div> : null}
-            <div class="toile" hidden={!!error}><Diagram src={src} name="diagramme" max={620} onresult={setResult} /></div>
-          </>}
+          <div class="entre">
+            <span class="soft grow">
+              {svg && result.nodes ? `${n(result.nodes, 'bloc')}, ${n(result.edges!, 'lien')}` : ''}
+            </span>
+            <button class="btn" disabled={!svg} onClick={copySvg}>
+              Copier en SVG
+            </button>
+            <button class="cta petit" onClick={() => copy(text, 'Mermaid copié')}>
+              Copier le Mermaid
+            </button>
+          </div>
+          {blank ? (
+            <div class="attente">
+              <h2>Page blanche</h2>
+              <p class="soft">
+                Collez du Mermaid à gauche, importez un fichier ou partez d’un des diagrammes du dépôt.
+              </p>
+            </div>
+          ) : (
+            <>
+              {error ? (
+                <div class="attente">
+                  <h2>Le dessin attend une correction</h2>
+                  <p class="soft">Dès que la ligne signalée est juste, le diagramme revient.</p>
+                </div>
+              ) : null}
+              <div class="toile" hidden={!!error}>
+                <Diagram src={src} name="diagramme" max={620} onresult={setResult} />
+              </div>
+            </>
+          )}
         </section>
       </div>
-      <p class="soft">{'Pour savoir si le code suit un schéma cible : '}<code>archlens import cible.mmd</code></p>
+      <p class="soft">
+        {'Pour savoir si le code suit un schéma cible : '}
+        <code>archlens import cible.mmd</code>
+      </p>
     </Page>
   );
 }

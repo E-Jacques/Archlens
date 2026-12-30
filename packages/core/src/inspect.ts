@@ -20,29 +20,54 @@ export interface InspectOptions {
   warnings?: string[];
   onProgress?: AnalyzeOptions['onProgress'];
 }
-export interface Inspection { snapshot: Snapshot; findings: Finding[]; review?: Review; view: View }
+export interface Inspection {
+  snapshot: Snapshot;
+  findings: Finding[];
+  review?: Review;
+  view: View;
+}
 
 /** Le calcul commun à toutes les applis : un dépôt seul, ou comparé à `base`. */
-export async function inspect(head: SourceTree, o: InspectOptions, base?: { tree: SourceTree; changes: RawChange[] }): Promise<Inspection> {
+export async function inspect(
+  head: SourceTree,
+  o: InspectOptions,
+  base?: { tree: SourceTree; changes: RawChange[] },
+): Promise<Inspection> {
   const c = loadConfig(head);
   const ex = excludes(c, o.exclude);
   const opts: AnalyzeOptions = { includeTests: o.includeTests, exclude: ex, onProgress: o.onProgress };
   let ref = o.reference;
   const missing: string[] = [];
+
   if (!ref && c.reference) {
     const src = head.readAll([c.reference]).get(c.reference);
     const text = `Diagramme de référence introuvable : ${c.reference} (archlens.json).`;
+
     if (src !== undefined) ref = parseMermaid(src)[0];
     else if (o.lenient) missing.push(text);
     else throw new UserError(text);
   }
+
   const b = base && (await analyze(base.tree, opts));
   const h = await analyze(head, opts);
+
   h.warnings.push(...missing, ...(o.warnings ?? []));
+
   if (!base || !b) {
-    const findings = audit(h, c, ref).sort((x, y) => SEVERITIES.indexOf(x.severity) - SEVERITIES.indexOf(y.severity));
+    const findings = audit(h, c, ref).sort(
+      (x, y) => SEVERITIES.indexOf(x.severity) - SEVERITIES.indexOf(y.severity),
+    );
+
     return { snapshot: h, findings, view: buildView(h, findings, o.repo) };
   }
-  const r = review(b, h, base.changes.filter((x) => !ex.some((e) => e.test(x.path))), c, ref);
+
+  const r = review(
+    b,
+    h,
+    base.changes.filter((x) => !ex.some((e) => e.test(x.path))),
+    c,
+    ref,
+  );
+
   return { snapshot: h, findings: r.findings, review: r, view: buildView(h, r.findings, o.repo, r) };
 }

@@ -11,7 +11,9 @@ export interface Loc {
  * Chaîne partiellement évaluée. Les constantes pouvant vivre dans un autre fichier,
  * l'extraction garde des références, résolues plus tard par `Index.str`.
  */
-export type StrPart = { lit: string } | { ref: string; dflt?: Str; /** Arguments, quand la référence est un appel. */ args?: Str[] };
+export type StrPart =
+  | { lit: string }
+  | { ref: string; dflt?: Str; /** Arguments, quand la référence est un appel. */ args?: Str[] };
 export type Str = StrPart[];
 
 export interface Arg {
@@ -131,8 +133,23 @@ export interface Field {
 export type TypeKind = 'class' | 'interface' | 'enum' | 'struct' | 'trait' | 'record' | 'alias';
 
 /** Un geste écrit dans le JSX. `child` : le composant enfant qui l'émet ; `does` : les appels d'une fonction écrite sur place. */
-export interface MarkupAct { label: string; event: string; code: string; line: number; prop?: string; /** Prop qui porte le texte du bouton. */ value?: string; to?: Str; child?: string; given?: Record<string, string>; does?: Fn }
-export interface Markup { acts: MarkupAct[]; shows: { code: string; line: number }[]; children: string[] }
+export interface MarkupAct {
+  label: string;
+  event: string;
+  code: string;
+  line: number;
+  prop?: string;
+  /** Prop qui porte le texte du bouton. */ value?: string;
+  to?: Str;
+  child?: string;
+  given?: Record<string, string>;
+  does?: Fn;
+}
+export interface Markup {
+  acts: MarkupAct[];
+  shows: { code: string; line: number }[];
+  children: string[];
+}
 
 export interface TypeDecl {
   id: string;
@@ -239,7 +256,14 @@ export interface ModuleRef {
   declared: { via: string; scope: string; file: string }[];
   /** Nombre de liens de type ou d'import réellement constatés. */
   uses: number;
-  status: 'utilisée' | 'inférée' | 'transitive' | 'non déclarée' | 'déclarée non utilisée' | 'structurelle' | 'test/outillage';
+  status:
+    | 'utilisée'
+    | 'inférée'
+    | 'transitive'
+    | 'non déclarée'
+    | 'déclarée non utilisée'
+    | 'structurelle'
+    | 'test/outillage';
 }
 
 export interface BoundaryViolation {
@@ -469,9 +493,17 @@ export interface ScreenNode {
   next?: string;
 }
 /** `action` : ce qui part de l'utilisateur. `donnée` : ce qui arrive jusqu'à lui. */
-export interface ScreenEdge { from: string; to: string; kind: 'action' | 'donnée' }
+export interface ScreenEdge {
+  from: string;
+  to: string;
+  kind: 'action' | 'donnée';
+}
 /** Une action, ou une chose affichée, et tout ce à quoi elle est reliée. */
-export interface ScreenUse { node: string; edges: string[]; sequence?: Sequence }
+export interface ScreenUse {
+  node: string;
+  edges: string[];
+  sequence?: Sequence;
+}
 export interface Screen {
   key: string;
   app: string;

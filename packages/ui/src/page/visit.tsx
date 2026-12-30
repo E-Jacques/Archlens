@@ -10,14 +10,45 @@ import type { DeltaOptions } from './delta.ts';
 import { drawDelta, repoSurface, scope, ViewSwitch } from './overview.tsx';
 import { Chip, Link, Locs, MapScreen, Page, Rich, Severity, type Pad } from './parts.tsx';
 import { showChanges, showLink, showTouch } from './sheets.tsx';
-import { count, go, judge, judged, reviewComment, step, ui, VERDICT, verdictOf, visitAt, type Verdict } from './state.ts';
+import {
+  count,
+  go,
+  judge,
+  judged,
+  reviewComment,
+  step,
+  ui,
+  VERDICT,
+  verdictOf,
+  visitAt,
+  type Verdict,
+} from './state.ts';
 
-const TERM: Record<string, string> = { 'INTERFACE-SUPPRIMEE': 'route', 'APPEL-SANS-ROUTE': 'route', 'CONTRAT-MODIFIE': 'contrat', 'FRONTIERE-NX': 'frontière', 'CANAL-SANS-EMETTEUR': 'canal', 'CANAL-SANS-ABONNE': 'canal', 'CYCLE-PACKAGES': 'cycle', 'CYCLE-MODULES': 'cycle', 'NOUVEAU-MODULE': 'module' };
+const TERM: Record<string, string> = {
+  'INTERFACE-SUPPRIMEE': 'route',
+  'APPEL-SANS-ROUTE': 'route',
+  'CONTRAT-MODIFIE': 'contrat',
+  'FRONTIERE-NX': 'frontière',
+  'CANAL-SANS-EMETTEUR': 'canal',
+  'CANAL-SANS-ABONNE': 'canal',
+  'CYCLE-PACKAGES': 'cycle',
+  'CYCLE-MODULES': 'cycle',
+  'NOUVEAU-MODULE': 'module',
+};
+
 const verdicts = Object.entries(VERDICT) as [Verdict, [string, Verdict]][];
 
 export function Visit() {
-  if (!points.length) return <Page title="Rien à examiner" lead="Aucun point ne demande votre avis."><button class="cta" onClick={() => go('synthese')}>Retour à la vue d’ensemble</button></Page>;
+  if (!points.length)
+    return (
+      <Page title="Rien à examiner" lead="Aucun point ne demande votre avis.">
+        <button class="cta" onClick={() => go('synthese')}>
+          Retour à la vue d’ensemble
+        </button>
+      </Page>
+    );
   const at = visitAt();
+
   if (at >= points.length) return <Report />;
   const { f, i } = points[at];
   const many = points.length > 9;
@@ -25,50 +56,193 @@ export function Visit() {
   const known = f.modules.filter((m) => systemOf.has(m));
   const v = verdictOf(f);
   const area = D && scope(f);
-  const draw = area ? (pad: Pad) => drawDelta({ pad, frame: area, onpick: (t) => showTouch(t.id), onmodule: (id) => showChanges(id), onlink: showLink as DeltaOptions['onlink'] }) : repoSurface({ frame: known.length ? { finding: i } : undefined });
+
+  const draw = area
+    ? (pad: Pad) =>
+        drawDelta({
+          pad,
+          frame: area,
+          onpick: (t) => showTouch(t.id),
+          onmodule: (id) => showChanges(id),
+          onlink: showLink as DeltaOptions['onlink'],
+        })
+    : repoSurface({ frame: known.length ? { finding: i } : undefined });
+
   const panel = (
     <>
       <div class="apercu" data-apercu="1">
         <div class="pas-liste" role="group" aria-label="Progression">
-          {points.map((p, k) => { const x = verdictOf(p.f); return <button key={k} class={`pas${k === at ? ' ici' : ''}${x ? ' fait' : ''}${many ? ' fin' : ''}`} aria-label={`Point ${k + 1} : ${p.f.title}${x ? `, avis : ${VERDICT[x][0]}` : ''}`} title={p.f.title} aria-current={k === at ? 'step' : 'false'} onClick={() => step(k)}>{many ? null : x ? <Ico name={VERDICT[x][1]} size={18} /> : k + 1}</button>; })}
-          <button class="pas large" onClick={() => step(points.length)}>Bilan</button>
+          {points.map((p, k) => {
+            const x = verdictOf(p.f);
+
+            return (
+              <button
+                key={k}
+                class={`pas${k === at ? ' ici' : ''}${x ? ' fait' : ''}${many ? ' fin' : ''}`}
+                aria-label={`Point ${k + 1} : ${p.f.title}${x ? `, avis : ${VERDICT[x][0]}` : ''}`}
+                title={p.f.title}
+                aria-current={k === at ? 'step' : 'false'}
+                onClick={() => step(k)}
+              >
+                {many ? null : x ? <Ico name={VERDICT[x][1]} size={18} /> : k + 1}
+              </button>
+            );
+          })}
+          <button class="pas large" onClick={() => step(points.length)}>
+            Bilan
+          </button>
         </div>
-        <div class="grav-ligne"><Severity of={f.severity} /></div>
+        <div class="grav-ligne">
+          <Severity of={f.severity} />
+        </div>
         <h1 tabIndex={-1}>{f.title}</h1>
       </div>
       <div class="point">
-        <p><Rich>{f.detail}</Rich></p>
+        <p>
+          <Rich>{f.detail}</Rich>
+        </p>
         {f.why ? <p>{f.why}</p> : null}
-        <p class="faire"><b>{'Que faire. '}</b><Rich>{f.recommendation}</Rich></p>
-        {def ? <p class="soft def"><b>{def[0]}</b>{` : ${def[1][0].toLowerCase()}${def[1].slice(1)}`}</p> : null}
-        {known.length ? <div class="puces"><span class="soft">Voir la fiche</span>{known.slice(0, 6).map((m) => <Chip key={m} id={m} />)}</div> : null}
-        {f.locs.length ? <details><summary>{`Où dans le code (${f.locs.length})`}</summary><Locs of={f.locs} /></details> : null}
+        <p class="faire">
+          <b>{'Que faire. '}</b>
+          <Rich>{f.recommendation}</Rich>
+        </p>
+        {def ? (
+          <p class="soft def">
+            <b>{def[0]}</b>
+            {` : ${def[1][0].toLowerCase()}${def[1].slice(1)}`}
+          </p>
+        ) : null}
+        {known.length ? (
+          <div class="puces">
+            <span class="soft">Voir la fiche</span>
+            {known.slice(0, 6).map((m) => (
+              <Chip key={m} id={m} />
+            ))}
+          </div>
+        ) : null}
+        {f.locs.length ? (
+          <details>
+            <summary>{`Où dans le code (${f.locs.length})`}</summary>
+            <Locs of={f.locs} />
+          </details>
+        ) : null}
       </div>
       <div class="avis">
         <h2>{f.ask ?? 'Qu’en pensez-vous ?'}</h2>
-        <div class="avis-choix">{verdicts.map(([k, [label, icon]], q) => <button key={k} class={`av${v === k ? ' oui' : ''}`} aria-pressed={v === k} onClick={() => judge(k)}><Ico name={icon} size={26} /><span>{label}<span class="nb">{` ${q + 1}`}</span></span></button>)}</div>
-        {f.decision ? <Link onClick={() => go('decisions', f.decision!.question)}>Comparer les options</Link> : null}
-        <div class="entre"><button class="fant" onClick={() => step(at - 1)} disabled={!at}>Précédent</button><span class="soft court">{many ? `Point ${at + 1} sur ${points.length}` : 'Touches 1, 2, 3, ← et →'}</span><button class="fant" onClick={() => step(at + 1)}>Passer</button></div>
+        <div class="avis-choix">
+          {verdicts.map(([k, [label, icon]], q) => (
+            <button
+              key={k}
+              class={`av${v === k ? ' oui' : ''}`}
+              aria-pressed={v === k}
+              onClick={() => judge(k)}
+            >
+              <Ico name={icon} size={26} />
+              <span>
+                {label}
+                <span class="nb">{` ${q + 1}`}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+        {f.decision ? (
+          <Link onClick={() => go('decisions', f.decision!.question)}>Comparer les options</Link>
+        ) : null}
+        <div class="entre">
+          <button class="fant" onClick={() => step(at - 1)} disabled={!at}>
+            Précédent
+          </button>
+          <span class="soft court">
+            {many ? `Point ${at + 1} sur ${points.length}` : 'Touches 1, 2, 3, ← et →'}
+          </span>
+          <button class="fant" onClick={() => step(at + 1)}>
+            Passer
+          </button>
+        </div>
       </div>
     </>
   );
+
   // Un panneau par point : il s'ouvre toujours à mi-hauteur, en haut de son texte.
-  return <MapScreen key={at} id={`${at}|${area ? '' : ui.view}`} draw={draw} at="moitié" panelClass=" panneau" panel={panel} top={<><button class="btn" onClick={() => go('synthese')}><Ico name="close" size={18} />Quitter la visite</button>{area ? null : <ViewSwitch />}</>} />;
+  return (
+    <MapScreen
+      key={at}
+      id={`${at}|${area ? '' : ui.view}`}
+      draw={draw}
+      at="moitié"
+      panelClass=" panneau"
+      panel={panel}
+      top={
+        <>
+          <button class="btn" onClick={() => go('synthese')}>
+            <Ico name="close" size={18} />
+            Quitter la visite
+          </button>
+          {area ? null : <ViewSwitch />}
+        </>
+      }
+    />
+  );
 }
 
 function Report() {
   const done = judged();
   const [fix, talk] = [count('fix'), count('talk')];
-  const title = done < points.length ? `${done} avis sur ${points.length}` : fix ? 'Des corrections avant de fusionner' : talk ? 'À discuter avant de fusionner' : R ? 'La branche peut être fusionnée' : 'Rien à reprendre';
+
+  const title =
+    done < points.length
+      ? `${done} avis sur ${points.length}`
+      : fix
+        ? 'Des corrections avant de fusionner'
+        : talk
+          ? 'À discuter avant de fusionner'
+          : R
+            ? 'La branche peut être fusionnée'
+            : 'Rien à reprendre';
+
   const text = reviewComment();
+
   return (
-    <div class="page bilan"><div class="cols">
-      <section><h1>{title}</h1><p class="gros">{done ? `${fix} à corriger, ${talk} à discuter, ${n(count('ok'), 'voulu')}.` : 'Aucun avis donné pour l’instant.'}</p>
-        {points.map(({ f }, k) => { const v = verdictOf(f); return <button key={k} class="btn recap" onClick={() => step(k)}><Ico name={v ? VERDICT[v][1] : 'none'} size={22} /><span class="grow">{f.title}</span><b>{v ? VERDICT[v][0] : 'Sans avis'}</b></button>; })}
-        <Link onClick={() => go('synthese')}>Retour à la vue d’ensemble</Link></section>
-      <section><label for="texte-bilan">À coller dans la pull request</label><textarea id="texte-bilan" readOnly value={text} />
-        <button class="cta" onClick={() => copy(text, 'Compte rendu copié')}><Ico name="copy" />Copier pour la pull request</button>
-        {HOST?.share ? <button class="btn" onClick={() => HOST!.share!(text)}>Partager</button> : <button class="btn" onClick={() => save('revue.md', text, 'text/markdown')}>Télécharger en .md</button>}</section>
-    </div></div>
+    <div class="page bilan">
+      <div class="cols">
+        <section>
+          <h1>{title}</h1>
+          <p class="gros">
+            {done
+              ? `${fix} à corriger, ${talk} à discuter, ${n(count('ok'), 'voulu')}.`
+              : 'Aucun avis donné pour l’instant.'}
+          </p>
+          {points.map(({ f }, k) => {
+            const v = verdictOf(f);
+
+            return (
+              <button key={k} class="btn recap" onClick={() => step(k)}>
+                <Ico name={v ? VERDICT[v][1] : 'none'} size={22} />
+                <span class="grow">{f.title}</span>
+                <b>{v ? VERDICT[v][0] : 'Sans avis'}</b>
+              </button>
+            );
+          })}
+          <Link onClick={() => go('synthese')}>Retour à la vue d’ensemble</Link>
+        </section>
+        <section>
+          <label for="texte-bilan">À coller dans la pull request</label>
+          <textarea id="texte-bilan" readOnly value={text} />
+          <button class="cta" onClick={() => copy(text, 'Compte rendu copié')}>
+            <Ico name="copy" />
+            Copier pour la pull request
+          </button>
+          {HOST?.share ? (
+            <button class="btn" onClick={() => HOST!.share!(text)}>
+              Partager
+            </button>
+          ) : (
+            <button class="btn" onClick={() => save('revue.md', text, 'text/markdown')}>
+              Télécharger en .md
+            </button>
+          )}
+        </section>
+      </div>
+    </div>
   );
 }

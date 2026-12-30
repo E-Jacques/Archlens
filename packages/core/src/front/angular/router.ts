@@ -5,73 +5,219 @@ import type { Ctx, Route, RouterAdapter, Routing } from '../ports.ts';
 import { component } from './view.ts';
 
 const unquote = (s: string) => /^(['"`])([\s\S]*)\1$/.exec(s.trim())?.[2];
-export const joined = (...xs: string[]) => `/${xs.join('/').split('/').filter((s, i, a) => s && !(s === '**' && a[i - 1] === '**')).join('/')}`;
+
+export const joined = (...xs: string[]) =>
+  `/${xs
+    .join('/')
+    .split('/')
+    .filter((s, i, a) => s && !(s === '**' && a[i - 1] === '**'))
+    .join('/')}`;
 
 type Ref = { file: FileFacts; name: string };
+
 /** `() => import('./x').then((m) => m.X)`, `routes`, `X` : le fichier et le nom visés. */
 function refOf(text: string, file: FileFacts, cx: Ctx): Ref | undefined {
   const far = /import\(\s*(['"`])(.+?)\1\s*\)/.exec(text);
-  if (far) { const to = cx.ix.resolveTsImport(far[2], file.path)?.file; return to && { file: to, name: /=>\s*\(?\s*\w+\.([\w$]+)/.exec(text.slice(far.index))?.[1] ?? 'default' }; }
-  const id = /^[\w$]+$/.exec(text.trim())?.[0]; if (!id) return undefined;
-  const i = file.imports.find((x) => x.local === id); if (!i) return { file, name: id };
-  const to = cx.ix.resolveTsImport(i.source, file.path)?.file; return to && { file: to, name: i.name };
+
+  if (far) {
+    const to = cx.ix.resolveTsImport(far[2], file.path)?.file;
+
+    return to && { file: to, name: /=>\s*\(?\s*\w+\.([\w$]+)/.exec(text.slice(far.index))?.[1] ?? 'default' };
+  }
+
+  const id = /^[\w$]+$/.exec(text.trim())?.[0];
+
+  if (!id) return undefined;
+  const i = file.imports.find((x) => x.local === id);
+
+  if (!i) return { file, name: id };
+  const to = cx.ix.resolveTsImport(i.source, file.path)?.file;
+
+  return to && { file: to, name: i.name };
 }
+
 /** Table de routes, à travers les réexports. */
-function table(r: Ref | undefined, cx: Ctx, seen = new Set<string>()): { file: FileFacts; name: string; rows: Arg } | undefined {
+function table(
+  r: Ref | undefined,
+  cx: Ctx,
+  seen = new Set<string>(),
+): { file: FileFacts; name: string; rows: Arg } | undefined {
   if (!r || seen.has(`${r.file.path}|${r.name}`)) return undefined;
   seen.add(`${r.file.path}|${r.name}`);
-  const own = r.file.routes?.[r.name]; if (own) return { ...r, rows: own };
+  const own = r.file.routes?.[r.name];
+
+  if (own) return { ...r, rows: own };
+
   for (const x of r.file.reexports) {
     if (x.local !== r.name && x.local !== '*') continue;
     const name = x.local === '*' ? r.name : x.name;
-    const t = x.source ? table({ file: cx.ix.resolveTsImport(x.source, r.file.path)?.file ?? r.file, name }, cx, seen) : table({ file: r.file, name }, cx, seen);
+
+    const t = x.source
+      ? table({ file: cx.ix.resolveTsImport(x.source, r.file.path)?.file ?? r.file, name }, cx, seen)
+      : table({ file: r.file, name }, cx, seen);
+
     if (t) return t;
   }
+
   return undefined;
 }
 
 export const angularRouter: RouterAdapter = {
   tech: 'Angular',
   find(cx: Ctx): Routing {
-    const out: Route[] = []; const moves = new Map<string, string>();
-    const tables = cx.ix.files.flatMap((f) => Object.entries(f.routes ?? {}).filter(([, a]) => a.items).map(([name]) => ({ file: f, name })));
+    const out: Route[] = [];
+    const moves = new Map<string, string>();
+
+    const tables = cx.ix.files.flatMap((f) =>
+      Object.entries(f.routes ?? {})
+        .filter(([, a]) => a.items)
+        .map(([name]) => ({ file: f, name })),
+    );
+
     const mounted = new Set<string>();
-    const scan = (a: Arg, f: FileFacts): void => { for (const r of a.items ?? []) for (const k of ['loadChildren', 'children']) { const c = r.props?.[k]; if (!c) continue; if (c.items) scan(c, f); const t = c.items ? undefined : table(refOf(c.text, f, cx), cx); if (t) mounted.add(`${t.file.path}|${t.name}`); } for (const r of a.items ?? []) if (r.text.startsWith('...')) { const t = table(refOf(r.text.slice(3), f, cx), cx); if (t) mounted.add(`${t.file.path}|${t.name}`); } };
+
+    const scan = (a: Arg, f: FileFacts): void => {
+      for (const r of a.items ?? [])
+        for (const k of ['loadChildren', 'children']) {
+          const c = r.props?.[k];
+
+          if (!c) continue;
+          if (c.items) scan(c, f);
+          const t = c.items ? undefined : table(refOf(c.text, f, cx), cx);
+
+          if (t) mounted.add(`${t.file.path}|${t.name}`);
+        }
+
+      for (const r of a.items ?? [])
+        if (r.text.startsWith('...')) {
+          const t = table(refOf(r.text.slice(3), f, cx), cx);
+
+          if (t) mounted.add(`${t.file.path}|${t.name}`);
+        }
+    };
+
     for (const t of tables) scan(t.file.routes![t.name], t.file);
 
-    const fn = (text: string, file: FileFacts): Target | undefined => { const f = cx.rs.ref(text.trim(), { file, fn: file.top }); if (f) return f; const t = cx.ix.resolve(text.trim(), file.path); return t && (cx.rs.method(t, 'canActivate') ?? cx.rs.method(t, 'resolve')); };
-    interface In { app: string; path: string; title?: string; before: Target[]; feeds: Route['feeds'] }
+    const fn = (text: string, file: FileFacts): Target | undefined => {
+      const f = cx.rs.ref(text.trim(), { file, fn: file.top });
+
+      if (f) return f;
+      const t = cx.ix.resolve(text.trim(), file.path);
+
+      return t && (cx.rs.method(t, 'canActivate') ?? cx.rs.method(t, 'resolve'));
+    };
+
+    interface In {
+      app: string;
+      path: string;
+      title?: string;
+      before: Target[];
+      feeds: Route['feeds'];
+    }
+
     const walk = (rows: Arg, file: FileFacts, up: In, depth: number): void => {
       if (depth > 12) return;
+
       for (const r of rows.items ?? []) {
-        if (r.text.startsWith('...')) { const t = table(refOf(r.text.slice(3), file, cx), cx); if (t) walk(t.rows, t.file, up, depth + 1); continue; }
-        const p = r.props; if (!p) continue;
-        const path = joined(up.path, unquote(p.path?.text ?? '') ?? (p.path ? cx.ix.str(p.path.str, file).value : ''));
-        if (p.redirectTo) { const to = unquote(p.redirectTo.text); if (to !== undefined) moves.set(`${up.app}|${path}`, to.startsWith('/') ? to : joined(up.path, to)); continue; }
-        const guards = ['canMatch', 'canActivate', 'canActivateChild'].flatMap((k) => (p[k]?.items ?? []).map((g) => fn(g.text.replace(/\(.*$/, ''), file)).filter((x) => x !== undefined));
-        const feeds = Object.entries(p.resolve?.props ?? {}).map(([name, a]) => ({ name, does: fn(a.text, file) })).filter((x): x is Route['feeds'][number] => !!x.does);
+        if (r.text.startsWith('...')) {
+          const t = table(refOf(r.text.slice(3), file, cx), cx);
+
+          if (t) walk(t.rows, t.file, up, depth + 1);
+          continue;
+        }
+
+        const p = r.props;
+
+        if (!p) continue;
+
+        const path = joined(
+          up.path,
+          unquote(p.path?.text ?? '') ?? (p.path ? cx.ix.str(p.path.str, file).value : ''),
+        );
+
+        if (p.redirectTo) {
+          const to = unquote(p.redirectTo.text);
+
+          if (to !== undefined) moves.set(`${up.app}|${path}`, to.startsWith('/') ? to : joined(up.path, to));
+          continue;
+        }
+
+        const guards = ['canMatch', 'canActivate', 'canActivateChild'].flatMap((k) =>
+          (p[k]?.items ?? [])
+            .map((g) => fn(g.text.replace(/\(.*$/, ''), file))
+            .filter((x) => x !== undefined),
+        );
+
+        const feeds = Object.entries(p.resolve?.props ?? {})
+          .map(([name, a]) => ({ name, does: fn(a.text, file) }))
+          .filter((x): x is Route['feeds'][number] => !!x.does);
+
         // `resources: orderResources` : une fonction rend un objet, une entrée par ressource.
         const res = p.resources && fn(p.resources.text, file);
+
         if (res) for (const [name, does] of split(res)) feeds.push({ name, does });
-        const here: In = { app: up.app, path, title: unquote(p.title?.text ?? '') ?? up.title, before: [...up.before, ...guards], feeds: [...up.feeds, ...feeds] };
-        const kids = p.children?.items ? { rows: p.children, file } : (p.children ?? p.loadChildren) ? table(refOf((p.children ?? p.loadChildren).text, file, cx), cx) : undefined;
+
+        const here: In = {
+          app: up.app,
+          path,
+          title: unquote(p.title?.text ?? '') ?? up.title,
+          before: [...up.before, ...guards],
+          feeds: [...up.feeds, ...feeds],
+        };
+
+        const kids = p.children?.items
+          ? { rows: p.children, file }
+          : (p.children ?? p.loadChildren)
+            ? table(refOf((p.children ?? p.loadChildren).text, file, cx), cx)
+            : undefined;
+
         const view = p.component ?? p.loadComponent;
+
         // Une route qui a des enfants n'est qu'un cadre autour de leurs écrans.
-        if (kids) { walk(kids.rows, kids.file, { ...here, title: up.title }, depth + 1); continue; }
+        if (kids) {
+          walk(kids.rows, kids.file, { ...here, title: up.title }, depth + 1);
+          continue;
+        }
+
         const ref = view && refOf(view.text, file, cx);
-        const t = ref && (cx.ix.exported(ref.file, ref.name) ?? ref.file.types.find((x) => x.name === ref.name));
+
+        const t =
+          ref && (cx.ix.exported(ref.file, ref.name) ?? ref.file.types.find((x) => x.name === ref.name));
+
         if (t && component(t)) out.push({ ...here, view: t, at: { file: t.file, line: t.line } });
       }
     };
-    for (const t of tables) if (!mounted.has(`${t.file.path}|${t.name}`)) walk(t.file.routes![t.name], t.file, { app: t.file.project, path: '', before: [], feeds: [] }, 0);
+
+    for (const t of tables)
+      if (!mounted.has(`${t.file.path}|${t.name}`))
+        walk(t.file.routes![t.name], t.file, { app: t.file.project, path: '', before: [], feeds: [] }, 0);
     // Deux adresses pour un même écran restent deux écrans, sauf si l'adresse est la même.
     const seen = new Set<string>();
-    return { routes: out.filter((r) => { const k = `${r.app}|${r.path}|${r.view.id}`; return !seen.has(k) && seen.add(k); }), moves };
+
+    return {
+      routes: out.filter((r) => {
+        const k = `${r.app}|${r.path}|${r.view.id}`;
+
+        return !seen.has(k) && seen.add(k);
+      }),
+      moves,
+    };
   },
   opens(c: Call, at: Target) {
-    const r = c.recv ?? ''; const a = c.args[0];
-    if (!a || !((/^(navigate|navigateByUrl|createUrlTree|parseUrl)$/.test(c.name) && /router|inject\(Router\)/i.test(r)) || (/^navigate(Forward|Back|Root)$/.test(c.name) && /nav/i.test(r)))) return undefined;
+    const r = c.recv ?? '';
+    const a = c.args[0];
+
+    if (
+      !a ||
+      !(
+        (/^(navigate|navigateByUrl|createUrlTree|parseUrl)$/.test(c.name) &&
+          /router|inject\(Router\)/i.test(r)) ||
+        (/^navigate(Forward|Back|Root)$/.test(c.name) && /nav/i.test(r))
+      )
+    )
+      return undefined;
     const found = written(a.text, at, undefined, 0);
+
     // Une adresse donnée en paramètre ne dit rien de l'écran ouvert.
     return found.filter((p) => p !== ':x' && p !== '/:x');
   },
@@ -79,18 +225,52 @@ export const angularRouter: RouterAdapter = {
 
 /** Sépare `{ a: …, b: … }`, rendu par une fonction, en autant de fonctions : chacune ne garde que ses appels. */
 function split(t: Target): [string, Target][] {
-  const body = t.fn.body; const at = body.lastIndexOf('return {'); if (at < 0) return [];
-  const out: [string, Target][] = []; const open = body.indexOf('{', at);
-  for (const [k, text] of entries(body, open)) out.push([k, { ...t, fn: { ...t.fn, name: k, body: text, calls: t.fn.calls.filter((c) => text.includes(`${c.recv ? `${c.recv}.` : ''}${c.name}`)) } }]);
+  const body = t.fn.body;
+  const at = body.lastIndexOf('return {');
+
+  if (at < 0) return [];
+  const out: [string, Target][] = [];
+  const open = body.indexOf('{', at);
+
+  for (const [k, text] of entries(body, open))
+    out.push([
+      k,
+      {
+        ...t,
+        fn: {
+          ...t.fn,
+          name: k,
+          body: text,
+          calls: t.fn.calls.filter((c) => text.includes(`${c.recv ? `${c.recv}.` : ''}${c.name}`)),
+        },
+      },
+    ]);
+
   return out;
 }
+
 function* entries(s: string, open: number): Generator<[string, string]> {
-  let d = 0; let from = open + 1;
+  let d = 0;
+  let from = open + 1;
+
   for (let i = open; i < s.length; i++) {
     const c = s[i];
+
     if ('([{'.includes(c)) d++;
     if (')]}'.includes(c)) d--;
-    if ((c === ',' && d === 1) || !d) { const part = s.slice(from, i).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '').trim(); const m = /^([\w$]+)\s*(:|$)/.exec(part); if (m) yield [m[1], part]; from = i + 1; }
+
+    if ((c === ',' && d === 1) || !d) {
+      const part = s
+        .slice(from, i)
+        .replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')
+        .trim();
+
+      const m = /^([\w$]+)\s*(:|$)/.exec(part);
+
+      if (m) yield [m[1], part];
+      from = i + 1;
+    }
+
     if (!d) return;
   }
 }
@@ -98,17 +278,56 @@ function* entries(s: string, open: number): Generator<[string, string]> {
 /** Adresses écrites dans une expression : `['/orders', order.id]` → `/orders/:x`. */
 export function written(text: string, at: Target, rs?: Resolver, depth = 0): string[] {
   const t = text.trim().replace(/\s+as\s+[\w$[\]]+$/, '');
+
   if (!t || depth > 5) return [':x'];
-  const lit = unquote(t); if (lit !== undefined && !/['"`]\s*[,+?:]/.test(t)) return [lit.replace(/\$\{[^}]*\}/g, ':x').replace(/[?#].*$/, '')];
+  const lit = unquote(t);
+
+  if (lit !== undefined && !/['"`]\s*[,+?:]/.test(t))
+    return [lit.replace(/\$\{[^}]*\}/g, ':x').replace(/[?#].*$/, '')];
+
   if (t[0] === '[') {
-    const parts: string[] = []; let d = 0; let cur = ''; let q = '';
-    for (const c of t.slice(1, -1)) { if (q) { if (c === q) q = ''; } else if (/['"`]/.test(c)) q = c; else if ('([{'.includes(c)) d++; else if (')]}'.includes(c)) d--; if (c === ',' && !d && !q) { parts.push(cur); cur = ''; } else cur += c; }
+    const parts: string[] = [];
+    let d = 0;
+    let cur = '';
+    let q = '';
+
+    for (const c of t.slice(1, -1)) {
+      if (q) {
+        if (c === q) q = '';
+      } else if (/['"`]/.test(c)) q = c;
+      else if ('([{'.includes(c)) d++;
+      else if (')]}'.includes(c)) d--;
+      if (c === ',' && !d && !q) {
+        parts.push(cur);
+        cur = '';
+      } else cur += c;
+    }
+
     parts.push(cur);
-    const segs = parts.map((x) => x.trim()).filter(Boolean).map((x) => written(x, at, rs, depth + 1)[0]);
-    const s = segs.join('/').replace(/\/+/g, '/'); return [s];
+
+    const segs = parts
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .map((x) => written(x, at, rs, depth + 1)[0]);
+
+    const s = segs.join('/').replace(/\/+/g, '/');
+
+    return [s];
   }
-  const or = /^[^?]+\?([^:?.]+):(.+)$/.exec(t); if (or) return [...written(or[1], at, rs, depth + 1), ...written(or[2], at, rs, depth + 1)];
+
+  const or = /^[^?]+\?([^:?.]+):(.+)$/.exec(t);
+
+  if (or) return [...written(or[1], at, rs, depth + 1), ...written(or[2], at, rs, depth + 1)];
   const id = /^(?:this\.)?([\w$]+)$/.exec(t)?.[1];
-  if (id) { const l = at.fn.locals[id] ?? at.file.top.locals[id]; if (l && l.text !== t) return written(l.text, at, rs, depth + 1); const f = at.owner?.fields.find((x) => x.name === id); if (f?.init && /^['"`[]/.test(f.init)) return written(f.init, at, rs, depth + 1); }
+
+  if (id) {
+    const l = at.fn.locals[id] ?? at.file.top.locals[id];
+
+    if (l && l.text !== t) return written(l.text, at, rs, depth + 1);
+    const f = at.owner?.fields.find((x) => x.name === id);
+
+    if (f?.init && /^['"`[]/.test(f.init)) return written(f.init, at, rs, depth + 1);
+  }
+
   return [':x'];
 }

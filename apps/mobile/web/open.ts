@@ -5,18 +5,28 @@ import { shelf } from './shelf.ts';
 
 const key = decodeURIComponent(location.search.slice(1));
 const repo = key.split('#')[0];
-syncTheme(); native.busy(false);
+
+syncTheme();
+native.busy(false);
+
 const host: PageHost = {
   from: repo.split('/')[1] ?? 'Dépôts',
-  home: () => { location.href = `index.html#depot/${repo}`; },
+  home: () => {
+    location.href = `index.html#depot/${repo}`;
+  },
   theme: syncTheme,
   save: (name, type, text) => native.save(name, type, text),
   share: (text) => native.share(text),
 };
+
 Object.assign(globalThis, { archlensHost: host });
 const view = await shelf.view(key).catch(() => undefined);
+
 if (!view) location.replace('index.html');
 else {
   document.getElementById('data')!.textContent = view;
-  for (const src of ['mermaid.js', 'page.js']) await new Promise((ok) => { document.body.append(Object.assign(document.createElement('script'), { src, onload: ok })); });
+  for (const src of ['mermaid.js', 'page.js'])
+    await new Promise((ok) => {
+      document.body.append(Object.assign(document.createElement('script'), { src, onload: ok }));
+    });
 }

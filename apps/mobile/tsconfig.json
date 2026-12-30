@@ -4,16 +4,10 @@
     "target": "esnext",
     "module": "esnext",
     "moduleResolution": "bundler",
-    "lib": [
-      "esnext",
-      "dom",
-      "dom.iterable"
-    ],
+    "lib": ["esnext", "dom", "dom.iterable"],
     "types": [],
     "jsx": "react-jsx",
     "jsxImportSource": "preact"
   },
-  "include": [
-    "web"
-  ]
+  "include": ["web"]
 }

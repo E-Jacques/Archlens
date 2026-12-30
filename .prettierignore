@@ -1,0 +1,8 @@
+node_modules/
+dist/
+apps/mobile/www/
+apps/mobile/android/
+maquettes/
+package-lock.json
+*.md
+*.css

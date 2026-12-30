@@ -19,80 +19,273 @@ function toClass(l: LaneView): void {
   else if (l.type && classOf.has(l.type)) toClasses(undefined, l.type);
   else if (l.project !== undefined) go('modules', `m:${l.project}`, 'classes');
 }
+
 const laneSheet = (l: LaneView): void => {
   if (l.type && types.has(l.type)) return showType(l.type);
   if (l.kind === 'fichier' || !l.type) return showProject(l.project!);
-  openSheet({ body: () => <><header><Stat of="retiré" /><h2 class="nom">{l.name}</h2></header><button class="btn" onClick={() => toClass(l)}><Ico name="classes" />Voir dans le diagramme de classes</button></> });
+
+  openSheet({
+    body: () => (
+      <>
+        <header>
+          <Stat of="retiré" />
+          <h2 class="nom">{l.name}</h2>
+        </header>
+        <button class="btn" onClick={() => toClass(l)}>
+          <Ico name="classes" />
+          Voir dans le diagramme de classes
+        </button>
+      </>
+    ),
+  });
 };
 
 /** Où mène un appel vers l'extérieur : la route appelée, ou l'écran ouvert. */
 export function Next({ to }: { to?: string }) {
-  const q = V.sequences.find((x) => x.key === to); const s = V.screens.find((x) => x.key === to);
-  return q ? <button class="btn" onClick={() => go('sequences', q.key)}><Ico name="seq" />Suivre dans l’API</button> : s ? <button class="btn" onClick={() => go('sequences', `scr:${s.key}`)}><Ico name="next" />{`Ouvrir « ${s.title} »`}</button> : null;
+  const q = V.sequences.find((x) => x.key === to);
+  const s = V.screens.find((x) => x.key === to);
+
+  return q ? (
+    <button class="btn" onClick={() => go('sequences', q.key)}>
+      <Ico name="seq" />
+      Suivre dans l’API
+    </button>
+  ) : s ? (
+    <button class="btn" onClick={() => go('sequences', `scr:${s.key}`)}>
+      <Ico name="next" />
+      {`Ouvrir « ${s.title} »`}
+    </button>
+  ) : null;
 }
 
 function StepSheet({ q, s, from }: { q: SequenceRow; s: Step; from: string }) {
   const lane = (id: string) => q.lanes.find((l) => l.id === id)!;
-  const One = ({ l }: { l: LaneView }) => (l.kind === 'classe' || l.kind === 'fichier' ? <button class="puce" onClick={() => laneSheet(l)}>{l.name}{l.status ? <span class="soft">{` ${l.status}`}</span> : null}</button> : <b>{l.name}</b>);
+
+  const One = ({ l }: { l: LaneView }) =>
+    l.kind === 'classe' || l.kind === 'fichier' ? (
+      <button class="puce" onClick={() => laneSheet(l)}>
+        {l.name}
+        {l.status ? <span class="soft">{` ${l.status}`}</span> : null}
+      </button>
+    ) : (
+      <b>{l.name}</b>
+    );
+
   return (
     <>
-      <header>{s.status ? <Stat of={s.status} /> : null}<h2 class="nom">{s.text}</h2></header>
-      <div class="puces"><One l={lane(from)} /><Ico name="next" /><One l={lane(s.to)} /></div>
-      {s.was ? <Part title="Ce qui change"><p class="soft">Avant</p><code>{s.was.sig}</code><p class="soft">Maintenant</p><code>{s.sig}</code></Part> : s.sig !== s.text ? <Part title="Signature"><code>{s.sig}</code></Part> : null}
+      <header>
+        {s.status ? <Stat of={s.status} /> : null}
+        <h2 class="nom">{s.text}</h2>
+      </header>
+      <div class="puces">
+        <One l={lane(from)} />
+        <Ico name="next" />
+        <One l={lane(s.to)} />
+      </div>
+      {s.was ? (
+        <Part title="Ce qui change">
+          <p class="soft">Avant</p>
+          <code>{s.was.sig}</code>
+          <p class="soft">Maintenant</p>
+          <code>{s.sig}</code>
+        </Part>
+      ) : s.sig !== s.text ? (
+        <Part title="Signature">
+          <code>{s.sig}</code>
+        </Part>
+      ) : null}
       <Next to={s.next} />
-      {s.inside ? <p>{s.status ? 'Son fonctionnement change aussi.' : 'L’appel est le même, mais ce qu’il fait change.'}</p> : null}
-      <Part title="Dans le code"><div class="locs"><Where at={s.at} />{s.def && (s.def.file !== s.at.file || s.def.line !== s.at.line) ? <Where at={s.def} /> : null}</div></Part>
+      {s.inside ? (
+        <p>
+          {s.status ? 'Son fonctionnement change aussi.' : 'L’appel est le même, mais ce qu’il fait change.'}
+        </p>
+      ) : null}
+      <Part title="Dans le code">
+        <div class="locs">
+          <Where at={s.at} />
+          {s.def && (s.def.file !== s.at.file || s.def.line !== s.at.line) ? <Where at={s.def} /> : null}
+        </div>
+      </Part>
     </>
   );
 }
 
 const Row = ({ q, here }: { q: SequenceRow; here: boolean }) => (
-  <button class={`ligne${here ? ' ici' : ''}${q.status ? ` ${TONES[q.status]}` : ''}`} aria-current={here ? 'true' : undefined} onClick={() => go('sequences', q.key)}>
-    {q.status ? <Sign of={q.status} /> : null}<span class="grow"><b>{q.label}</b><span class="soft">{q.was ? `était ${q.was}` : n(Math.max(0, stepsIn([q.call]) - 1), 'appel')}</span></span>
+  <button
+    class={`ligne${here ? ' ici' : ''}${q.status ? ` ${TONES[q.status]}` : ''}`}
+    aria-current={here ? 'true' : undefined}
+    onClick={() => go('sequences', q.key)}
+  >
+    {q.status ? <Sign of={q.status} /> : null}
+    <span class="grow">
+      <b>{q.label}</b>
+      <span class="soft">{q.was ? `était ${q.was}` : n(Math.max(0, stepsIn([q.call]) - 1), 'appel')}</span>
+    </span>
   </button>
 );
 
 function List({ cur }: { cur: SequenceRow }) {
   const [text, setText] = useState('');
   const s = plain(text);
-  const hit = V.sequences.filter((q) => plain(`${q.label} ${pname(q.project)} ${q.lanes.map((l) => l.name).join(' ')}`).includes(s));
-  const changed = hit.filter((q) => q.status); const rest = hit.filter((q) => !q.status);
+
+  const hit = V.sequences.filter((q) =>
+    plain(`${q.label} ${pname(q.project)} ${q.lanes.map((l) => l.name).join(' ')}`).includes(s),
+  );
+
+  const changed = hit.filter((q) => q.status);
+  const rest = hit.filter((q) => !q.status);
+
   return (
     <>
-      {V.sequences.length > 8 ? <input type="search" placeholder="Une route, une commande, un message, une classe" aria-label="Filtrer les séquences" value={text} onInput={(e) => setText(e.currentTarget.value)} /> : null}
-      {R ? <section class="touches"><h2>Ce que la branche change</h2>{changed.length ? <div class="pan"><Some of={changed} max={30}>{(q) => <Row key={q.key} q={q} here={q === cur} />}</Some></div> : <p class="soft">{s ? 'Rien ne correspond.' : 'Aucune séquence ne change.'}</p>}</section> : null}
-      {rest.length ? <section class="touches"><h2>{R ? 'Sans changement' : 'Toutes les séquences'}</h2>{uniq(rest.map((q) => q.project)).map((p) => { const xs = rest.filter((q) => q.project === p); return <details key={p} open={!!s || xs.includes(cur) || (!R && rest.length < 16) || undefined}><summary>{pname(p)}<span class="soft">{` ${xs.length}`}</span></summary><div class="suites"><Some of={xs} max={40}>{(q) => <Row key={q.key} q={q} here={q === cur} />}</Some></div></details>; })}</section> : null}
+      {V.sequences.length > 8 ? (
+        <input
+          type="search"
+          placeholder="Une route, une commande, un message, une classe"
+          aria-label="Filtrer les séquences"
+          value={text}
+          onInput={(e) => setText(e.currentTarget.value)}
+        />
+      ) : null}
+      {R ? (
+        <section class="touches">
+          <h2>Ce que la branche change</h2>
+          {changed.length ? (
+            <div class="pan">
+              <Some of={changed} max={30}>
+                {(q) => <Row key={q.key} q={q} here={q === cur} />}
+              </Some>
+            </div>
+          ) : (
+            <p class="soft">{s ? 'Rien ne correspond.' : 'Aucune séquence ne change.'}</p>
+          )}
+        </section>
+      ) : null}
+      {rest.length ? (
+        <section class="touches">
+          <h2>{R ? 'Sans changement' : 'Toutes les séquences'}</h2>
+          {uniq(rest.map((q) => q.project)).map((p) => {
+            const xs = rest.filter((q) => q.project === p);
+
+            return (
+              <details key={p} open={!!s || xs.includes(cur) || (!R && rest.length < 16) || undefined}>
+                <summary>
+                  {pname(p)}
+                  <span class="soft">{` ${xs.length}`}</span>
+                </summary>
+                <div class="suites">
+                  <Some of={xs} max={40}>
+                    {(q) => <Row key={q.key} q={q} here={q === cur} />}
+                  </Some>
+                </div>
+              </details>
+            );
+          })}
+        </section>
+      ) : null}
       {!hit.length && !R ? <p class="soft">Rien ne correspond.</p> : null}
     </>
   );
 }
 
-export const sides = () => (R ? <Segmented options={[['une', 'Fusionné'], ['deux', 'Côte à côte']]} value={split ? 'deux' : 'une'} label="Affichage" onPick={(v) => { split = v === 'deux'; repaint(); }} /> : null);
-export const folds = () => <><button class="btn" onClick={() => ui.map?.unfold?.(true)}>Tout déplier</button><button class="btn" onClick={() => ui.map?.unfold?.(false)}>L’essentiel</button></>;
+export const sides = () =>
+  R ? (
+    <Segmented
+      options={[
+        ['une', 'Fusionné'],
+        ['deux', 'Côte à côte'],
+      ]}
+      value={split ? 'deux' : 'une'}
+      label="Affichage"
+      onPick={(v) => {
+        split = v === 'deux';
+        repaint();
+      }}
+    />
+  ) : null;
+export const folds = () => (
+  <>
+    <button class="btn" onClick={() => ui.map?.unfold?.(true)}>
+      Tout déplier
+    </button>
+    <button class="btn" onClick={() => ui.map?.unfold?.(false)}>
+      L’essentiel
+    </button>
+  </>
+);
 export const isSplit = (): boolean => !!R && split;
-export const drawSequence = (q: SequenceRow) => (pad: Pad) => sequenceSurface(q, { pad, split: isSplit(), names: [V.base ?? '', V.head ?? V.label], onlane: laneSheet, onlink: toClass, onstep: (s, from) => openSheet({ body: () => <StepSheet q={q} s={s} from={from} /> }) });
+export const drawSequence = (q: SequenceRow) => (pad: Pad) =>
+  sequenceSurface(q, {
+    pad,
+    split: isSplit(),
+    names: [V.base ?? '', V.head ?? V.label],
+    onlane: laneSheet,
+    onlink: toClass,
+    onstep: (s, from) => openSheet({ body: () => <StepSheet q={q} s={s} from={from} /> }),
+  });
 
 export function Sequences({ focus, apps }: { focus?: string; apps: Kids }) {
   const cur = V.sequences.find((q) => q.key === focus) ?? V.sequences.find((q) => q.status) ?? V.sequences[0];
-  const from = V.screens.flatMap((s) => s.nodes.filter((n) => n.next === cur.key).map((n) => [s, n] as const));
-  const counts = Object.keys(TONES).map((k) => [k, cur.lanes.filter((l) => l.status === k).length] as const).filter(([, c]) => c);
+
+  const from = V.screens.flatMap((s) =>
+    s.nodes.filter((n) => n.next === cur.key).map((n) => [s, n] as const),
+  );
+
+  const counts = Object.keys(TONES)
+    .map((k) => [k, cur.lanes.filter((l) => l.status === k).length] as const)
+    .filter(([, c]) => c);
+
   const top = (
     <>
-      {apps}{sides()}{folds()}
+      {apps}
+      {sides()}
+      {folds()}
     </>
   );
+
   const panel = (
     <>
       <div class="apercu" data-apercu="1">
         <p class="soft">{`${{ http: 'Route', message: 'Message écouté', commande: 'Commande', action: 'Action' }[cur.kind]}, ${cur.tech}, ${pname(cur.project)}`}</p>
         <h1 class="nom">{cur.label}</h1>
         {cur.was ? <p class="soft">{`Avant : ${cur.was}`}</p> : null}
-        {R ? <p>{cur.status ? <Stat of={cur.status} /> : <span class="soft">Cette séquence ne change pas.</span>}{counts.length ? <span class="soft">{` ${n(counts[0][1], `participant ${counts[0][0]}`, `participants ${counts[0][0]}s`)}${counts.slice(1).map(([k, c]) => `, ${c} ${k}${c > 1 ? 's' : ''}`).join('')}`}</span> : null}</p> : null}
+        {R ? (
+          <p>
+            {cur.status ? <Stat of={cur.status} /> : <span class="soft">Cette séquence ne change pas.</span>}
+            {counts.length ? (
+              <span class="soft">{` ${n(counts[0][1], `participant ${counts[0][0]}`, `participants ${counts[0][0]}s`)}${counts
+                .slice(1)
+                .map(([k, c]) => `, ${c} ${k}${c > 1 ? 's' : ''}`)
+                .join('')}`}</span>
+            ) : null}
+          </p>
+        ) : null}
       </div>
-      {from.length ? <section class="touches"><h2>Appelée par</h2><div class="puces"><Some of={from} max={8}>{([s, n]) => <button key={s.key} class="puce" onClick={() => go('sequences', `scr:${s.key}::${n.id}`)}>{s.title}</button>}</Some></div></section> : null}
+      {from.length ? (
+        <section class="touches">
+          <h2>Appelée par</h2>
+          <div class="puces">
+            <Some of={from} max={8}>
+              {([s, n]) => (
+                <button key={s.key} class="puce" onClick={() => go('sequences', `scr:${s.key}::${n.id}`)}>
+                  {s.title}
+                </button>
+              )}
+            </Some>
+          </div>
+        </section>
+      ) : null}
       {cur.cut ? <p class="soft">Séquence très longue : la fin n’est pas montrée.</p> : null}
       <List cur={cur} />
     </>
   );
-  return <MapScreen id={`seq|${cur.key}|${isSplit()}`} draw={drawSequence(cur)} top={top} panel={panel} label="Cas d’usage" />;
+
+  return (
+    <MapScreen
+      id={`seq|${cur.key}|${isSplit()}`}
+      draw={drawSequence(cur)}
+      top={top}
+      panel={panel}
+      label="Cas d’usage"
+    />
+  );
 }

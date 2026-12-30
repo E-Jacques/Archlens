@@ -2,15 +2,32 @@ import { render } from 'preact';
 import { GLOSSARY } from './glossary.ts';
 
 let pop: HTMLElement | undefined;
-export function closePop(): void { if (pop) { render(null, pop); pop.remove(); pop = undefined; } }
+
+export function closePop(): void {
+  if (pop) {
+    render(null, pop);
+    pop.remove();
+    pop = undefined;
+  }
+}
+
 function popover(anchor: Element, title: string, text: string): void {
   closePop();
   pop = Object.assign(document.createElement('div'), { className: 'pop' });
   pop.setAttribute('role', 'tooltip');
   // Dans une boîte de dialogue, la couche supérieure masquerait un élément posé sur <body>.
   (anchor.closest('dialog') ?? document.body).append(pop);
-  render(<><strong>{title}</strong><p>{text}</p></>, pop);
+
+  render(
+    <>
+      <strong>{title}</strong>
+      <p>{text}</p>
+    </>,
+    pop,
+  );
+
   const a = anchor.getBoundingClientRect();
+
   pop.style.left = `${Math.max(8, Math.min(innerWidth - pop.offsetWidth - 8, a.left + a.width / 2 - pop.offsetWidth / 2))}px`;
   pop.style.top = `${a.bottom + pop.offsetHeight + 12 > innerHeight ? a.top - pop.offsetHeight - 8 : a.bottom + 8}px`;
 }
@@ -19,5 +36,20 @@ function popover(anchor: Element, title: string, text: string): void {
 export function Term({ of, children = of }: { of: string; children?: string }) {
   const [title, def] = GLOSSARY[of];
   const show = (e: { currentTarget: Element }) => popover(e.currentTarget, title, def);
-  return <button class="term" onMouseEnter={show} onFocus={show} onClick={(e) => { e.stopPropagation(); show(e); }} onMouseLeave={closePop} onBlur={closePop}>{children}</button>;
+
+  return (
+    <button
+      class="term"
+      onMouseEnter={show}
+      onFocus={show}
+      onClick={(e) => {
+        e.stopPropagation();
+        show(e);
+      }}
+      onMouseLeave={closePop}
+      onBlur={closePop}
+    >
+      {children}
+    </button>
+  );
 }

@@ -22,13 +22,29 @@ export type Loc = { file: string; line: number };
 export const SEV = ['critique', 'haute', 'moyenne', 'faible', 'info'];
 /** Constats assez graves pour demander un avis, avec leur rang dans `V.findings`. */
 export const points = V.findings.map((f, i) => ({ f, i })).filter(({ f }) => SEV.indexOf(f.severity) < 3);
-export const ROLE: Record<string, string> = { server: 'expose', client: 'appelle', publish: 'émet', subscribe: 'écoute' };
+export const ROLE: Record<string, string> = {
+  server: 'expose',
+  client: 'appelle',
+  publish: 'émet',
+  subscribe: 'écoute',
+};
 export const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-export const byId = <T extends { id: string }>(xs: readonly T[]): Map<string, T> => new Map(xs.map((x) => [x.id, x]));
+export const byId = <T extends { id: string }>(xs: readonly T[]): Map<string, T> =>
+  new Map(xs.map((x) => [x.id, x]));
 export const projects = byId(V.projects);
 export const packages = byId(V.packages);
 export const types = byId(V.types);
-const LANG: Record<string, string> = { typescript: 'TypeScript', java: 'Java', rust: 'Rust', maven: 'Maven', gradle: 'Gradle', cargo: 'Cargo', nx: 'Nx' };
+
+const LANG: Record<string, string> = {
+  typescript: 'TypeScript',
+  java: 'Java',
+  rust: 'Rust',
+  maven: 'Maven',
+  gradle: 'Gradle',
+  cargo: 'Cargo',
+  nx: 'Nx',
+};
+
 export const nice = (s: string): string => LANG[s] ?? s;
 /** Ce que la branche change, élément par élément. */
 export const D = R?.delta;

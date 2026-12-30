@@ -12,6 +12,9 @@ onmessage = async ({ data }: MessageEvent<Loaded>) => {
     postMessage({ view: JSON.stringify(await run(toJob(data), (step) => postMessage({ step }))) });
   } catch (e) {
     if (!(e instanceof UserError)) console.error(e);
-    postMessage({ error: e instanceof UserError ? e.message : `L'analyse a échoué : ${(e as Error).message}` });
+
+    postMessage({
+      error: e instanceof UserError ? e.message : `L'analyse a échoué : ${(e as Error).message}`,
+    });
   }
 };

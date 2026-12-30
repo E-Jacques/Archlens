@@ -23,7 +23,10 @@ export interface Route {
   /** Données que la route charge, par nom d'entrée du composant. */
   feeds: { name: string; does: Target }[];
 }
-export interface Routing { routes: Route[]; /** Redirections : adresse → adresse. */ moves: Map<string, string> }
+export interface Routing {
+  routes: Route[];
+  /** Redirections : adresse → adresse. */ moves: Map<string, string>;
+}
 export interface RouterAdapter {
   tech: string;
   find(cx: Ctx): Routing;
@@ -32,14 +35,39 @@ export interface RouterAdapter {
 }
 
 /** Une expression du gabarit, récrite en code du composant : `items()` devient `this.items()`. */
-export interface Act { label: string; event: string; code: string; at: Loc; /** Adresse d'un lien. */ link?: string; /** Cette adresse, quand l'extraction l'a déjà lue. */ to?: Str; /** Les appels d'une fonction écrite sur place. */ does?: Fn; /** Nom de l'événement chez l'enfant, s'il diffère. */ emits?: string; /** Composant enfant qui émet cet événement : son bouton donne le libellé. */ from?: TypeDecl; /** Textes donnés à ce composant. */ given?: Record<string, string>; /** Champ qui porte le texte du bouton. */ value?: string }
+export interface Act {
+  label: string;
+  event: string;
+  code: string;
+  at: Loc;
+  /** Adresse d'un lien. */ link?: string;
+  /** Cette adresse, quand l'extraction l'a déjà lue. */ to?: Str;
+  /** Les appels d'une fonction écrite sur place. */ does?: Fn;
+  /** Nom de l'événement chez l'enfant, s'il diffère. */ emits?: string;
+  /** Composant enfant qui émet cet événement : son bouton donne le libellé. */ from?: TypeDecl;
+  /** Textes donnés à ce composant. */ given?: Record<string, string>;
+  /** Champ qui porte le texte du bouton. */ value?: string;
+}
 /** Une lecture faite par le gabarit. */
-export interface Show { code: string; at: Loc }
-export interface View { acts: Act[]; shows: Show[]; children: TypeDecl[] }
-export interface ViewAdapter { read(view: TypeDecl, cx: Ctx): View; /** Méthodes que le framework appelle quand l'écran s'ouvre. */ entering: RegExp }
+export interface Show {
+  code: string;
+  at: Loc;
+}
+export interface View {
+  acts: Act[];
+  shows: Show[];
+  children: TypeDecl[];
+}
+export interface ViewAdapter {
+  read(view: TypeDecl, cx: Ctx): View;
+  /** Méthodes que le framework appelle quand l'écran s'ouvre. */ entering: RegExp;
+}
 
 /** Nature d'un membre. `service` mène à une autre classe ; `état` et `calcul` se montrent ; `valeur` se traverse. */
-export interface Member { kind: 'état' | 'calcul' | 'chargement' | 'entrée' | 'service' | 'valeur' | 'rien'; note: string }
+export interface Member {
+  kind: 'état' | 'calcul' | 'chargement' | 'entrée' | 'service' | 'valeur' | 'rien';
+  note: string;
+}
 export interface StateAdapter {
   /** Ce qu'il faut savoir du dépôt entier avant de juger un membre. */
   prepare?(cx: Ctx): void;
@@ -53,4 +81,8 @@ export interface StateAdapter {
   /** Ce qu'elle fait d'elle-même à sa création. */
   wakes: RegExp;
 }
-export interface Stack { router: RouterAdapter; view: ViewAdapter; state: StateAdapter }
+export interface Stack {
+  router: RouterAdapter;
+  view: ViewAdapter;
+  state: StateAdapter;
+}

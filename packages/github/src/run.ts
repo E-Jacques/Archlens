@@ -4,7 +4,13 @@ import { ArchiveTree } from '@archlens/core/source/archive.ts';
 import type { RawChange } from '@archlens/core/source/tree.ts';
 
 /** Fichier d'une pull request, tel que l'API GitHub le décrit. */
-export interface GitHubFile { filename: string; status: string; previous_filename?: string; additions: number; deletions: number }
+export interface GitHubFile {
+  filename: string;
+  status: string;
+  previous_filename?: string;
+  additions: number;
+  deletions: number;
+}
 
 export interface Job {
   repo: string;
@@ -18,17 +24,46 @@ export interface Job {
   pr?: View['pr'];
 }
 
-export const toChanges = (files: GitHubFile[]): RawChange[] => files.map((f) => ({
-  path: f.filename, added: f.additions, removed: f.deletions,
-  ...(f.status === 'renamed' ? { from: f.previous_filename, status: 'déplacé' as const } : { status: f.status === 'added' || f.status === 'copied' ? ('ajouté' as const) : f.status === 'removed' ? ('supprimé' as const) : ('modifié' as const) }),
-}));
+export const toChanges = (files: GitHubFile[]): RawChange[] =>
+  files.map((f) => ({
+    path: f.filename,
+    added: f.additions,
+    removed: f.deletions,
+    ...(f.status === 'renamed'
+      ? { from: f.previous_filename, status: 'déplacé' as const }
+      : {
+          status:
+            f.status === 'added' || f.status === 'copied'
+              ? ('ajouté' as const)
+              : f.status === 'removed'
+                ? ('supprimé' as const)
+                : ('modifié' as const),
+        }),
+  }));
 
 /** Le même calcul que `archlens review`, à partir de ce que GitHub donne à lire. */
 export async function run(job: Job, onProgress?: InspectOptions['onProgress']): Promise<View> {
-  const [base, head] = await Promise.all([job.base && ArchiveTree.read(job.base.gz, job.repo, job.base.label), ArchiveTree.read(job.head.gz, job.repo, job.head.label)]);
+  const [base, head] = await Promise.all([
+    job.base && ArchiveTree.read(job.base.gz, job.repo, job.base.label),
+    ArchiveTree.read(job.head.gz, job.repo, job.head.label),
+  ]);
+
   const warnings: string[] = [];
-  if (head.partial) warnings.push('Ce dépôt écarte des fichiers de ses archives (export-ignore dans .gitattributes) : ils ne sont pas analysés ici.');
-  if (job.total && job.files && job.total > job.files.length) warnings.push(`GitHub ne détaille que ${job.files.length} des ${job.total} fichiers modifiés : la liste de lecture est partielle.`);
-  const { view } = await inspect(head, { repo: job.repo, lenient: true, warnings, onProgress }, base && { tree: base, changes: toChanges(job.files ?? []) });
+
+  if (head.partial)
+    warnings.push(
+      'Ce dépôt écarte des fichiers de ses archives (export-ignore dans .gitattributes) : ils ne sont pas analysés ici.',
+    );
+  if (job.total && job.files && job.total > job.files.length)
+    warnings.push(
+      `GitHub ne détaille que ${job.files.length} des ${job.total} fichiers modifiés : la liste de lecture est partielle.`,
+    );
+
+  const { view } = await inspect(
+    head,
+    { repo: job.repo, lenient: true, warnings, onProgress },
+    base && { tree: base, changes: toChanges(job.files ?? []) },
+  );
+
   return job.base ? { ...view, pr: job.pr } : view;
 }
