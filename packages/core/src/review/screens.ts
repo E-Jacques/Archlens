@@ -83,117 +83,119 @@ function fold(nodes: ScreenNodeView[], edges: ScreenEdgeView[], uses: UseView[],
 
 /** Tous les écrans, comparés à la base quand il y en a une. Les deux versions sont fondues en une. */
 export function screenViews(head: Snapshot, r?: Review): ScreenView[] {
-  const sequences = new Map(
-    sequenceViews(head, r, (s) =>
-      s.screens.flatMap((x) => x.uses.flatMap((u) => (u.sequence ? [u.sequence] : []))),
-    ).map((q) => [q.key, q]),
-  );
+  return new ScreenComparer(head, r).run(head);
+}
 
+interface MergeUsesInput {
+  ub: Map<string, Screen['uses'][number]>;
+  ua: Map<string, Screen['uses'][number]>;
+  compared: boolean;
+  ns: Map<string, Status | undefined>;
+  es: Map<string, ScreenEdgeView>;
+}
+
+class ScreenComparer {
+  private readonly r: Review | undefined;
+  private readonly sequences: Map<string, SequenceView>;
   // Une classe renommée ou déplacée reste le même bloc.
-  const types = new Map(
-    r?.types.filter((t) => t.old && t.old.id !== t.type.id).map((t) => [t.old!.id, t.type.id]) ?? [],
-  );
+  private readonly types: Map<string, string>;
+  private left!: Screen[];
 
-  const now = (id: string) => {
-    const m = NODE_ID.exec(id);
+  constructor(head: Snapshot, r?: Review) {
+    this.r = r;
 
-    return m ? `${m[1]}${types.get(m[2]) ?? m[2]}${m[3]}` : id;
-  };
+    this.sequences = new Map(
+      sequenceViews(head, this.r, (s) =>
+        s.screens.flatMap((x) => x.uses.flatMap((u) => (u.sequence ? [u.sequence] : []))),
+      ).map((q) => [q.key, q]),
+    );
 
-  const moved = (s: Screen): Screen =>
-    types.size
+    this.types = new Map(
+      this.r?.types.filter((t) => t.old && t.old.id !== t.type.id).map((t) => [t.old!.id, t.type.id]) ?? [],
+    );
+  }
+
+  run(head: Snapshot): ScreenView[] {
+    if (!this.r) return head.screens.map((s) => this.merge(undefined, s));
+
+    this.left = this.r.base.screens.map(this.moved);
+
+    const out: ScreenView[] = [];
+
+    const fresh: Screen[] = [];
+
+    for (const s of head.screens) {
+      const o = this.take((x) => x.key === s.key);
+
+      if (o) out.push(this.merge(o, s));
+      else fresh.push(s);
+    }
+
+    // Un écran qui change d'adresse garde son composant.
+    for (const s of fresh)
+      out.push(
+        this.merge(
+          this.take((x) => x.app === s.app && x.type === s.type),
+          s,
+        ),
+      );
+
+    for (const o of this.left) out.push(this.merge(o, undefined));
+
+    return out.sort((a, b) => a.app.localeCompare(b.app) || a.path.localeCompare(b.path));
+  }
+
+  private readonly moved = (s: Screen): Screen =>
+    this.types.size
       ? {
           ...s,
-          type: types.get(s.type) ?? s.type,
-          nodes: s.nodes.map((n) => ({ ...n, id: now(n.id), type: n.type && (types.get(n.type) ?? n.type) })),
-          edges: s.edges.map((e) => ({ ...e, from: now(e.from), to: now(e.to) })),
+          type: this.types.get(s.type) ?? s.type,
+          nodes: s.nodes.map((n) => ({
+            ...n,
+            id: this.now(n.id),
+            type: n.type && (this.types.get(n.type) ?? n.type),
+          })),
+          edges: s.edges.map((e) => ({ ...e, from: this.now(e.from), to: this.now(e.to) })),
           uses: s.uses.map((u) => ({
             ...u,
-            node: now(u.node),
+            node: this.now(u.node),
             edges: u.edges.map((e) => {
-              const [a, b] = cut(e, s);
+              const [a, b] = this.cut(e, s);
 
-              return edgeId({ from: now(a), to: now(b) });
+              return edgeId({ from: this.now(a), to: this.now(b) });
             }),
           })),
         }
       : s;
 
-  const cut = (e: string, s: Screen): [string, string] => {
+  private now(id: string): string {
+    const m = NODE_ID.exec(id);
+
+    return m ? `${m[1]}${this.types.get(m[2]) ?? m[2]}${m[3]}` : id;
+  }
+
+  private cut(e: string, s: Screen): [string, string] {
     const x = s.edges.find((y) => edgeId(y) === e)!;
 
     return [x.from, x.to];
-  };
+  }
 
-  const merge = (a: Screen | undefined, b: Screen | undefined): ScreenView => {
+  private merge(a: Screen | undefined, b: Screen | undefined): ScreenView {
     const s = (b ?? a)!;
-    const compared = !!r;
+    const compared = !!this.r;
     const [na, nb] = [a, b].map((x) => new Map(x?.nodes.map((n) => [n.id, n]) ?? []));
 
-    const nodes = [...nb.values(), ...[...na.values()].filter((n) => !nb.has(n.id))].map(
-      ({ code, parts, of: _of, ...n }): ScreenNodeView => {
-        const o = na.get(n.id);
-
-        const all = (x: { parts?: Record<string, string>; shows?: string[] }) => ({
-          ...x.parts,
-          ...Object.fromEntries((x.shows ?? []).map((k) => [k, ''])),
-        });
-
-        const [was, is] = [o ? all(o) : {}, nb.has(n.id) ? all({ parts, shows: n.shows }) : {}];
-        const differs = n.side !== 'global' || !o || o.code !== code;
-
-        const changes =
-          !compared || !differs || (n.side === 'voit' && (!o || !nb.has(n.id)))
-            ? []
-            : [...new Set([...Object.keys(is), ...Object.keys(was)])]
-                .filter((k) => k !== n.name)
-                .flatMap((k): Change[] => {
-                  const st = only(k in was, k in is) ?? (was[k] !== is[k] ? 'modifié' : undefined);
-
-                  return st ? [{ status: st, text: k }] : [];
-                });
-
-        const status = compared
-          ? (only(!!o, nb.has(n.id)) ??
-            (o!.code !== code || o!.name !== n.name || changes.length ? 'modifié' : undefined))
-          : undefined;
-
-        return { ...n, ...(status ? { status } : {}), ...(status && changes.length ? { changes } : {}) };
-      },
-    );
+    const nodes = mergeNodes(nb, na, compared);
 
     const [ea, eb] = [a, b].map((x) => new Map(x?.edges.map((e) => [edgeId(e), e]) ?? []));
 
-    const edges = [...eb.entries(), ...[...ea.entries()].filter(([k]) => !eb.has(k))].map(
-      ([id, e]): ScreenEdgeView => {
-        const status = compared ? only(ea.has(id), eb.has(id)) : undefined;
-
-        return { id, ...e, ...(status ? { status } : {}) };
-      },
-    );
+    const edges = mergeEdges(eb, ea, compared);
 
     const ns = new Map(nodes.map((n) => [n.id, n.status]));
     const es = new Map(edges.map((e) => [e.id, e]));
     const [ua, ub] = [a, b].map((x) => new Map(x?.uses.map((u) => [u.node, u]) ?? []));
 
-    const uses = [...new Set([...ub.keys(), ...ua.keys()])].map((node): UseView => {
-      const [o, n] = [ua.get(node), ub.get(node)];
-      const mine = new Set(n?.edges);
-      const were = new Set(o?.edges);
-      const all = [...new Set([...mine, ...were])];
-      const sequence = sequences.get((n ?? o)!.sequence?.key ?? '') ?? sequences.get(o?.sequence?.key ?? '');
-
-      const status = compared
-        ? (only(!!o, !!n) ??
-          (all.some((e) => mine.has(e) !== were.has(e) || ns.get(es.get(e)!.from) || ns.get(es.get(e)!.to)) ||
-          ns.get(node) ||
-          sequence?.status
-            ? 'modifié'
-            : undefined))
-        : undefined;
-
-      return { node, edges: all, ...(status ? { status } : {}), ...(sequence ? { sequence } : {}) };
-    });
+    const uses = this.mergeUses({ ub, ua, compared, ns, es });
 
     fold(nodes, edges, uses, [...(a?.nodes ?? []), ...(b?.nodes ?? [])]);
 
@@ -223,35 +225,92 @@ export function screenViews(head: Snapshot, r?: Review): ScreenView[] {
       uses,
       opens,
     };
-  };
-
-  if (!r) return head.screens.map((s) => merge(undefined, s));
-  const left = r.base.screens.map(moved);
-  const out: ScreenView[] = [];
-  const fresh: Screen[] = [];
-
-  const take = (f: (s: Screen) => boolean) => {
-    const i = left.findIndex(f);
-
-    return i < 0 ? undefined : left.splice(i, 1)[0];
-  };
-
-  for (const s of head.screens) {
-    const o = take((x) => x.key === s.key);
-
-    if (o) out.push(merge(o, s));
-    else fresh.push(s);
   }
 
-  // Un écran qui change d'adresse garde son composant.
-  for (const s of fresh)
-    out.push(
-      merge(
-        take((x) => x.app === s.app && x.type === s.type),
-        s,
-      ),
-    );
-  for (const o of left) out.push(merge(o, undefined));
+  private mergeUses({ ub, ua, compared, ns, es }: MergeUsesInput): UseView[] {
+    const uses = [...new Set([...ub.keys(), ...ua.keys()])].map((node): UseView => {
+      const [o, n] = [ua.get(node), ub.get(node)];
+      const mine = new Set(n?.edges);
+      const were = new Set(o?.edges);
+      const all = [...new Set([...mine, ...were])];
 
-  return out.sort((a, b) => a.app.localeCompare(b.app) || a.path.localeCompare(b.path));
+      const sequence =
+        this.sequences.get((n ?? o)!.sequence?.key ?? '') ?? this.sequences.get(o?.sequence?.key ?? '');
+
+      const status = compared
+        ? (only(!!o, !!n) ??
+          (all.some((e) => mine.has(e) !== were.has(e) || ns.get(es.get(e)!.from) || ns.get(es.get(e)!.to)) ||
+          ns.get(node) ||
+          sequence?.status
+            ? 'modifié'
+            : undefined))
+        : undefined;
+
+      return { node, edges: all, ...(status ? { status } : {}), ...(sequence ? { sequence } : {}) };
+    });
+
+    return uses;
+  }
+
+  private take(f: (s: Screen) => boolean): Screen | undefined {
+    const i = this.left.findIndex(f);
+
+    return i < 0 ? undefined : this.left.splice(i, 1)[0];
+  }
+}
+
+function mergeNodes(
+  nb: Map<string, ScreenNode>,
+  na: Map<string, ScreenNode>,
+  compared: boolean,
+): ScreenNodeView[] {
+  const nodes = [...nb.values(), ...[...na.values()].filter((n) => !nb.has(n.id))].map(
+    ({ code, parts, of: _of, ...n }): ScreenNodeView => {
+      const o = na.get(n.id);
+
+      const all = (x: { parts?: Record<string, string>; shows?: string[] }) => ({
+        ...x.parts,
+        ...Object.fromEntries((x.shows ?? []).map((k) => [k, ''])),
+      });
+
+      const [was, is] = [o ? all(o) : {}, nb.has(n.id) ? all({ parts, shows: n.shows }) : {}];
+      const differs = n.side !== 'global' || !o || o.code !== code;
+
+      const changes =
+        !compared || !differs || (n.side === 'voit' && (!o || !nb.has(n.id)))
+          ? []
+          : [...new Set([...Object.keys(is), ...Object.keys(was)])]
+              .filter((k) => k !== n.name)
+              .flatMap((k): Change[] => {
+                const st = only(k in was, k in is) ?? (was[k] !== is[k] ? 'modifié' : undefined);
+
+                return st ? [{ status: st, text: k }] : [];
+              });
+
+      const status = compared
+        ? (only(!!o, nb.has(n.id)) ??
+          (o!.code !== code || o!.name !== n.name || changes.length ? 'modifié' : undefined))
+        : undefined;
+
+      return { ...n, ...(status ? { status } : {}), ...(status && changes.length ? { changes } : {}) };
+    },
+  );
+
+  return nodes;
+}
+
+function mergeEdges(
+  eb: Map<string, ScreenEdge>,
+  ea: Map<string, ScreenEdge>,
+  compared: boolean,
+): ScreenEdgeView[] {
+  const edges = [...eb.entries(), ...[...ea.entries()].filter(([k]) => !eb.has(k))].map(
+    ([id, e]): ScreenEdgeView => {
+      const status = compared ? only(ea.has(id), eb.has(id)) : undefined;
+
+      return { id, ...e, ...(status ? { status } : {}) };
+    },
+  );
+
+  return edges;
 }

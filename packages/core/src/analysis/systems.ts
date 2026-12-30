@@ -62,6 +62,10 @@ export function systems(projects: Project[]): System[] {
 
   for (const [id, modules] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) split(id, modules);
 
+  return withNames(by, out);
+}
+
+function withNames(by: Map<string, Project>, out: { id: string; modules: string[] }[]): System[] {
   const label = (id: string) => by.get(id)?.name ?? id.split('/').pop()!;
   const count = new Map<string, number>();
 

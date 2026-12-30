@@ -162,23 +162,14 @@ export function adr(d: Decision, e: Evaluation, date: string): string {
       '',
     );
 
-  l.push(
-    '## Évaluation',
-    '',
-    `| Critère (poids) | ${d.options.map((o) => o.name).join(' | ')} |`,
-    `|---|${d.options.map(() => '---:').join('|')}|`,
-  );
+  pushEvaluation(l, d, f, e);
 
-  for (const c of d.criteria)
-    l.push(`| ${c.name} (${c.weight}) | ${d.options.map((o) => o.scores[c.name] ?? '—').join(' | ')} |`);
+  pushOutcome(e, l, tie, f);
 
-  l.push(
-    `| **Moyenne pondérée** | ${d.options.map((o) => `**${f(e.ranking.find((r) => r.name === o.name)!.score)}**`).join(' | ')} |`,
-    '',
-    '## Décision',
-    '',
-  );
+  return l.join('\n');
+}
 
+function pushOutcome(e: Evaluation, l: string[], tie: boolean, f: (n: number) => string): void {
   if (!e.complete)
     l.push(
       `Notes manquantes : ${e.ranking
@@ -207,6 +198,23 @@ export function adr(d: Decision, e: Evaluation, date: string): string {
         : ['Le résultat ne change pas, même en doublant ou en annulant le poids d’un critère.']),
       '',
     );
+}
 
-  return l.join('\n');
+function pushEvaluation(l: string[], d: Decision, f: (n: number) => string, e: Evaluation): void {
+  l.push(
+    '## Évaluation',
+    '',
+    `| Critère (poids) | ${d.options.map((o) => o.name).join(' | ')} |`,
+    `|---|${d.options.map(() => '---:').join('|')}|`,
+  );
+
+  for (const c of d.criteria)
+    l.push(`| ${c.name} (${c.weight}) | ${d.options.map((o) => o.scores[c.name] ?? '—').join(' | ')} |`);
+
+  l.push(
+    `| **Moyenne pondérée** | ${d.options.map((o) => `**${f(e.ranking.find((r) => r.name === o.name)!.score)}**`).join(' | ')} |`,
+    '',
+    '## Décision',
+    '',
+  );
 }

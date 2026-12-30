@@ -1,5 +1,5 @@
 import * as P from '../posix.ts';
-import type { FileFacts, Fn, Project, Str, TypeDecl, TypeEdge } from '../model.ts';
+import type { FileFacts, Fn, Project, Str, TypeDecl, TypeEdge, Import } from '../model.ts';
 import type { DeclaredRef, TsPaths, Workspace } from './projects.ts';
 
 const IDENTIFIERS = /[A-Za-z_$][\w$]*/g;
@@ -47,6 +47,23 @@ export interface Resolved {
   /** Sous-ensemble de `hints` rencontré avant le premier « / » : désigne l'hôte, pas un paramètre. */
   lead?: string[];
   complete: boolean;
+}
+
+interface RefStaticInput {
+  parts: string[];
+  file: FileFacts;
+  last: string;
+  root: string;
+  imp: Import | undefined;
+}
+
+/** Texte trouvé, et l'endroit d'où il se lit. */
+interface Found {
+  s: Str;
+  file: FileFacts;
+  fn?: Fn;
+  type?: TypeDecl;
+  takes?: string[];
 }
 
 /** Résolution des noms entre fichiers, packages et modules. */
@@ -218,57 +235,17 @@ export class Index {
     const imp = f.imports.find((i) => i.local === name);
 
     if (f.lang === 'java') {
-      const inPkg = (pkg: string) =>
-        this.#nearest(
-          named.filter((t) => this.byPath.get(t.file)!.pkg === pkg),
-          f.project,
-        );
-
-      if (imp) {
-        const real = this.#byName.get(imp.name) ?? [];
-
-        // `import a.b.Outer.Inner` : le « package » se termine alors par le type englobant.
-        return this.#nearest(
-          real.filter(
-            (t) =>
-              t.lang === 'java' &&
-              (this.byPath.get(t.file)!.pkg === imp.source ||
-                imp.source.startsWith(`${this.byPath.get(t.file)!.pkg}.`)),
-          ),
-          f.project,
-        );
-      }
-
-      if (f.pkg !== undefined) {
-        const same = inPkg(f.pkg);
-
-        if (same) return same;
-      }
-
-      for (const w of f.imports.filter((i) => i.name === '*')) {
-        const t = inPkg(w.source);
-
-        if (t) return t;
-      }
-
-      return undefined;
+      return this.lookupJava(named, f, imp);
     }
 
     if (f.lang === 'typescript') {
-      if (!imp) return undefined;
-      const target = this.resolveTsImport(imp.source, file);
-
-      if (!target) return undefined;
-
-      return (
-        this.#exportedType(target.file, imp.name === 'default' ? 'default' : imp.name, new Set()) ??
-        this.#nearest(
-          (this.#byName.get(imp.name) ?? []).filter((t) => t.project === target.project && t.isExported),
-          target.project,
-        )
-      );
+      return this.lookupTypeScript(imp, file);
     }
 
+    return this.lookupRust(imp, name, f);
+  }
+
+  private lookupRust(imp: Import | undefined, name: string, f: FileFacts): TypeDecl | undefined {
     const rust = (this.#byName.get(imp?.name ?? name) ?? []).filter((t) => t.lang === 'rust');
 
     if (imp) {
@@ -306,6 +283,58 @@ export class Index {
     );
   }
 
+  private lookupJava(named: TypeDecl[], f: FileFacts, imp: Import | undefined): TypeDecl | undefined {
+    const inPkg = (pkg: string) =>
+      this.#nearest(
+        named.filter((t) => this.byPath.get(t.file)!.pkg === pkg),
+        f.project,
+      );
+
+    if (imp) {
+      const real = this.#byName.get(imp.name) ?? [];
+
+      // `import a.b.Outer.Inner` : le « package » se termine alors par le type englobant.
+      return this.#nearest(
+        real.filter(
+          (t) =>
+            t.lang === 'java' &&
+            (this.byPath.get(t.file)!.pkg === imp.source ||
+              imp.source.startsWith(`${this.byPath.get(t.file)!.pkg}.`)),
+        ),
+        f.project,
+      );
+    }
+
+    if (f.pkg !== undefined) {
+      const same = inPkg(f.pkg);
+
+      if (same) return same;
+    }
+
+    for (const w of f.imports.filter((i) => i.name === '*')) {
+      const t = inPkg(w.source);
+
+      if (t) return t;
+    }
+
+    return undefined;
+  }
+
+  private lookupTypeScript(imp: Import | undefined, file: string): TypeDecl | undefined {
+    if (!imp) return undefined;
+    const target = this.resolveTsImport(imp.source, file);
+
+    if (!target) return undefined;
+
+    return (
+      this.#exportedType(target.file, imp.name === 'default' ? 'default' : imp.name, new Set()) ??
+      this.#nearest(
+        (this.#byName.get(imp.name) ?? []).filter((t) => t.project === target.project && t.isExported),
+        target.project,
+      )
+    );
+  }
+
   #byModule(c: TypeDecl[], source: string): TypeDecl | undefined {
     const last = source.split('::').pop()!;
 
@@ -338,30 +367,31 @@ export class Index {
     return undefined;
   }
 
+  /** Le fichier désigné par un chemin sans extension, ou par un dossier. */
+  #probe(p: string): { file: FileFacts; project: string } | undefined {
+    const b = P.normalize(p).replace(JS_EXTENSION, '');
+
+    for (const c of [
+      p,
+      `${b}.ts`,
+      `${b}.tsx`,
+      `${b}.mts`,
+      `${b}.cts`,
+      `${b}/index.ts`,
+      `${b}/index.tsx`,
+      `${b}/src/index.ts`,
+    ]) {
+      const f = this.byPath.get(P.normalize(c));
+
+      if (f) return { file: f, project: f.project };
+    }
+
+    return undefined;
+  }
+
   /** Module TS → fichier interne : relatif, alias `paths` de tsconfig, ou nom de paquet du monorepo. */
   resolveTsImport(source: string, from: string): { file?: FileFacts; project: string } | undefined {
-    const probe = (p: string) => {
-      const b = P.normalize(p).replace(JS_EXTENSION, '');
-
-      for (const c of [
-        p,
-        `${b}.ts`,
-        `${b}.tsx`,
-        `${b}.mts`,
-        `${b}.cts`,
-        `${b}/index.ts`,
-        `${b}/index.tsx`,
-        `${b}/src/index.ts`,
-      ]) {
-        const f = this.byPath.get(P.normalize(c));
-
-        if (f) return { file: f, project: f.project };
-      }
-
-      return undefined;
-    };
-
-    if (source.startsWith('.')) return probe(P.join(P.dirname(from), source));
+    if (source.startsWith('.')) return this.#probe(P.join(P.dirname(from), source));
 
     const scopes = this.ws.tsPaths
       .filter((t: TsPaths) => t.dir === '.' || from.startsWith(t.dir + '/'))
@@ -383,12 +413,19 @@ export class Index {
         }
 
         for (const t of targets) {
-          const r = probe(P.join(s.base, t.replace('*', rest)));
+          const r = this.#probe(P.join(s.base, t.replace('*', rest)));
 
           if (r) return r;
         }
       }
 
+    return this.resolvePackage(source, this.#probe);
+  }
+
+  private resolvePackage(
+    source: string,
+    probe: (p: string) => { file: FileFacts; project: string } | undefined,
+  ): { file?: FileFacts; project: string } | undefined {
     const pkg = this.#npm.find((p) => source === p.name || source.startsWith(p.name + '/'));
 
     if (!pkg) return undefined;
@@ -396,8 +433,10 @@ export class Index {
 
     return (
       (sub
-        ? (probe(P.join(pkg.id, 'src', sub)) ?? probe(P.join(pkg.id, sub)))
-        : (probe(P.join(pkg.id, 'src/index')) ?? probe(P.join(pkg.id, 'index')))) ?? { project: pkg.id }
+        ? (this.#probe(P.join(pkg.id, 'src', sub)) ?? this.#probe(P.join(pkg.id, sub)))
+        : (this.#probe(P.join(pkg.id, 'src/index')) ?? this.#probe(P.join(pkg.id, 'index')))) ?? {
+        project: pkg.id,
+      }
     );
   }
 
@@ -466,44 +505,11 @@ export class Index {
     return { value, hints, complete };
   }
 
-  #ref(
-    raw: string,
-    file: FileFacts,
-    fn?: Fn,
-    type?: TypeDecl,
-  ): { s: Str; file: FileFacts; fn?: Fn; type?: TypeDecl; takes?: string[] } | undefined {
+  #ref(raw: string, file: FileFacts, fn?: Fn, type?: TypeDecl): Found | undefined {
     const ref = raw.replace(CALL_PARENTHESES, '');
 
     if (ref !== raw && file.lang === 'typescript') {
-      const m = THIS_FIELD.exec(ref);
-      const own = m ? type?.methods.find((x) => x.name === m[1]) : undefined;
-      const far = m || ref.includes('.') ? undefined : file.imports.find((i) => i.local === ref);
-      const seen = new Set<string>();
-
-      const find = (f: FileFacts | undefined, name: string): { f: FileFacts; x: Fn } | undefined => {
-        if (!f || seen.has(f.path)) return undefined;
-        seen.add(f.path);
-        const x = f.functions.find((y) => y.name === name);
-
-        if (x) return { f, x };
-
-        for (const r of f.reexports)
-          if (r.source && (r.local === name || r.local === '*')) {
-            const y = find(this.resolveTsImport(r.source, f.path)?.file, r.local === '*' ? name : r.name);
-
-            if (y) return y;
-          }
-
-        return undefined;
-      };
-
-      const out = far
-        ? find(this.resolveTsImport(far.source, file.path)?.file, far.name)
-        : m
-          ? undefined
-          : find(file, ref);
-
-      const hit = own ? { f: file, x: own } : out;
+      const { hit, own } = this.functionNamed(ref, type, file);
 
       if (hit)
         return (
@@ -519,12 +525,10 @@ export class Index {
     const parts = ref.replace(SELF_PREFIX, '').split(MEMBER_SEPARATOR);
     const last = parts[parts.length - 1];
 
-    if (parts.length === 1) {
-      const l = fn?.locals[last]?.str;
+    const local = parts.length === 1 ? fn?.locals[last]?.str : undefined;
 
-      // `let x = f(x)` : une locale qui se référence elle-même bouclerait.
-      if (l && !l.some((p) => 'ref' in p && p.ref === last)) return { s: l, file, fn, type };
-    }
+    // `let x = f(x)` : une locale qui se référence elle-même bouclerait.
+    if (local && !local.some((p) => 'ref' in p && p.ref === last)) return { s: local, file, fn, type };
 
     const field = type?.fields.find((x) => x.name === last);
 
@@ -538,16 +542,62 @@ export class Index {
           ? { s: arg.str, file }
           : { s: [{ lit: `\${${(arg.str[0] as any).lit}}` }], file };
 
-      // Champ injecté par constructeur : on suit l'annotation @Value du paramètre.
-      for (const c of type!.methods.filter((m) => m.kind === 'constructor')) {
-        const a = c.assigns.find((x) => x.field === last);
-        const p = a && c.params.find((x) => x.name === a.value);
-        const pv = p?.annotations.find((x) => x.name === 'Value')?.props.value?.str;
+      const injected = this.injectedValue(type!, last);
 
-        if (pv) return { s: pv, file };
-      }
+      if (injected) return { s: injected, file };
     }
 
+    return this.refElsewhere(parts, file, ref, last);
+  }
+
+  /** Champ injecté par constructeur : on suit l'annotation @Value du paramètre. */
+  private injectedValue(type: TypeDecl, field: string): Str | undefined {
+    for (const c of type.methods.filter((m) => m.kind === 'constructor')) {
+      const a = c.assigns.find((x) => x.field === field);
+      const p = a && c.params.find((x) => x.name === a.value);
+      const pv = p?.annotations.find((x) => x.name === 'Value')?.props.value?.str;
+
+      if (pv) return pv;
+    }
+
+    return undefined;
+  }
+
+  private functionNamed(ref: string, type: TypeDecl | undefined, file: FileFacts) {
+    const m = THIS_FIELD.exec(ref);
+    const own = m ? type?.methods.find((x) => x.name === m[1]) : undefined;
+    const far = m || ref.includes('.') ? undefined : file.imports.find((i) => i.local === ref);
+    const seen = new Set<string>();
+
+    const find = (f: FileFacts | undefined, name: string): { f: FileFacts; x: Fn } | undefined => {
+      if (!f || seen.has(f.path)) return undefined;
+      seen.add(f.path);
+      const x = f.functions.find((y) => y.name === name);
+
+      if (x) return { f, x };
+
+      for (const r of f.reexports)
+        if (r.source && (r.local === name || r.local === '*')) {
+          const y = find(this.resolveTsImport(r.source, f.path)?.file, r.local === '*' ? name : r.name);
+
+          if (y) return y;
+        }
+
+      return undefined;
+    };
+
+    const out = far
+      ? find(this.resolveTsImport(far.source, file.path)?.file, far.name)
+      : m
+        ? undefined
+        : find(file, ref);
+
+    const hit = own ? { f: file, x: own } : out;
+
+    return { hit, own };
+  }
+
+  private refElsewhere(parts: string[], file: FileFacts, ref: string, last: string): Found | undefined {
     const qualified = parts.slice(-2).join('.');
     const own = file.constants[ref] ?? file.constants[qualified] ?? file.constants[last];
 
@@ -579,6 +629,10 @@ export class Index {
       return find(this.resolveTsImport(imp.source, file.path)?.file);
     }
 
+    return this.refStatic({ parts, file, last, root, imp });
+  }
+
+  private refStatic({ parts, file, last, root, imp }: RefStaticInput): Found | undefined {
     const owner = parts.length > 1 ? this.resolve(parts[parts.length - 2], file.path) : undefined;
     const ownerFile = owner && this.byPath.get(owner.file)!;
 

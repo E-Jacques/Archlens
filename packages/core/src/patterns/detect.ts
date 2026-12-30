@@ -1,8 +1,18 @@
-import type { Call, Field, Fn, Loc, PatternInstance, PatternRole, TypeDecl, TypeEdge } from '../model.ts';
+import type {
+  Call,
+  Field,
+  Fn,
+  Loc,
+  PatternInstance,
+  PatternRole,
+  TypeDecl,
+  TypeEdge,
+  FileFacts,
+} from '../model.ts';
 import { head, idents, type Index } from '../analysis/index.ts';
 import { isDouble } from '../analysis/resolver.ts';
 import { lacking } from './clues.ts';
-import { Shapes } from './shapes.ts';
+import { Shapes, type Kit, type Variant, type User, type Front } from './shapes.ts';
 
 const WRAPPED_VALUE = /^(?:Some|Ok|Rc::clone|Arc::clone)\(/;
 const REFERENCE_SIGILS = /^[(&*!]+(mut\s+)?/;
@@ -103,226 +113,191 @@ interface Origin {
 }
 
 export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] {
-  const out: PatternInstance[] = [];
-  const shapes = new Shapes(ix);
+  return new PatternDetector(ix, edges).run();
+}
+
+interface EmitCompositeInput {
+  s: TypeDecl;
+  d: TypeDecl;
+  kidsField: RField;
+  rec: Fn[];
+  add: Fn | undefined;
+}
+
+interface EmitObserverInput {
+  s: TypeDecl;
+  evt: boolean;
+  obs: TypeDecl[];
+  o: TypeDecl | undefined;
+  notif: Fn[];
+  f: RField;
+  adders: Fn[];
+  off: Fn | undefined;
+  cb: boolean;
+}
+
+interface DetectAbstractFactoryInput {
+  subs: TypeDecl[];
+  t: TypeDecl;
+  products: TypeDecl[];
+  conc: TypeDecl[];
+  slots: { m: Fn; p: TypeDecl | undefined; by: TypeDecl[] }[];
+}
+
+interface EmitAbstractFactoryInput {
+  subs: TypeDecl[];
+  t: TypeDecl;
+  chooser: { file: FileFacts; fn: Fn; type?: TypeDecl } | undefined;
+  products: TypeDecl[];
+  conc: TypeDecl[];
+  slots: { m: Fn; p: TypeDecl | undefined; by: TypeDecl[] }[];
+}
+
+interface EmitAlternativesInput {
+  s: TypeDecl;
+  ctx: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[];
+  impl: TypeDecl[];
+  objects: Variant[];
+  users: User[];
+}
+
+interface EmitStrategyInput {
+  ctx: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[];
+  users: User[];
+  objects: Variant[];
+  s: TypeDecl;
+  algo: boolean;
+  real: (TypeDecl | Variant)[];
+  impl: TypeDecl[];
+  reg: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean } | undefined;
+}
+
+interface StrategyDetailsInput {
+  real: (TypeDecl | Variant)[];
+  impl: TypeDecl[];
+  mixed: number | boolean;
+  uses: PatternRole[];
+  s: TypeDecl;
+  objects: Variant[];
+}
+
+interface EmitAdapterInput {
+  target: TypeDecl;
+  a: TypeDecl;
+  cand: { f: RField; ms: Fn[]; renamed: boolean }[];
+  named: boolean;
+  ext: boolean;
+  thin: boolean;
+}
+
+class PatternDetector {
+  private readonly ix: Index;
+  private readonly edges: TypeEdge[];
+  private readonly out: PatternInstance[] = [];
+  private readonly shapes: Shapes;
   /** Types déjà expliqués par un pattern plus spécifique (évite de tout appeler Strategy). */
-  const taken = new Map<string, string>();
-  const types = ix.types.filter((t) => t.kind !== 'alias' || t.methods.length);
+  private readonly taken = new Map<string, string>();
+  private readonly types: TypeDecl[];
+  private readonly creations = new Map<string, (Loc & { what: string; owner?: string })[]>();
+  private readonly fieldCache = new Map<string, RField[]>();
+  private readonly wrap = new Map<
+    TypeDecl,
+    { deco: TypeDecl[]; proxy: { t: TypeDecl; why: string; control?: string }[]; ev: string[] }
+  >();
+  private readonly PRIM = VALUE_TYPE;
 
-  const creations = new Map<string, (Loc & { what: string; owner?: string })[]>();
+  constructor(ix: Index, edges: TypeEdge[]) {
+    this.ix = ix;
+    this.edges = edges;
+    this.shapes = new Shapes(this.ix);
+    this.types = this.ix.types.filter((t) => t.kind !== 'alias' || t.methods.length);
+  }
 
-  for (const u of ix.units())
-    for (const c of ix.creates(u.fn, u.file.path))
-      (creations.get(c.type.id) ?? creations.set(c.type.id, []).get(c.type.id)!).push({
-        file: u.file.path,
-        line: c.line,
-        owner: u.type?.id,
-        what: `${u.type ? `${u.type.name}.` : ''}${u.fn.name === '<init>' ? 'initialisation' : u.fn.name} crée ${c.type.name}`,
-      });
+  run(): PatternInstance[] {
+    this.collectCreations();
 
-  // ---- Aides
-  const pub = (t: TypeDecl) => t.methods.filter((m) => m.kind === 'method' && !m.isStatic);
-  const fieldCache = new Map<string, RField[]>();
+    this.detectSingletons();
+    this.detectHolderSingletons();
+    this.detectRustSingletons();
+    this.detectBuilders();
+    this.detectPrototypes();
+    this.detectIterators();
+    this.detectVisitors();
+    this.detectInterpreters();
 
-  const fieldsOf = (t: TypeDecl): RField[] => {
-    let r = fieldCache.get(t.id);
+    this.detectWrappers();
+    this.reportWrappers();
+    this.detectAbstractChains();
+    this.detectCommands();
+    this.detectObservers();
+    this.detectSpringEvents();
+    this.detectMementos();
+    this.detectMediators();
+    this.detectFactories();
+    this.detectParameterizedFactories();
+    this.detectObjectFamilies();
+    this.detectAlternatives();
+    this.detectTemplateMethods();
 
-    if (!r) {
-      r = t.fields
-        .filter((f) => f.name !== '=')
-        .map((f) => {
-          const many = MANY.test(f.type);
+    this.detectAdapters();
+    this.detectFacades();
+    this.detectFlyweights();
+    // Une même abstraction peut ressortir par deux chemins : on garde la détection la plus sûre.
+    const best = new Map<string, PatternInstance>();
 
-          const all = idents(f.type)
-            .map((i) => ix.typeIn(i, t))
-            .filter((x): x is TypeDecl => !!x);
+    for (const p of this.out) {
+      const k = `${p.key}|${p.variant ?? ''}`;
 
-          // Map<Clé, Valeur> : c'est la valeur qui porte le rôle.
-          return { f, many, type: many ? all[all.length - 1] : all[0] };
+      if (!best.has(k) || best.get(k)!.score < p.score) best.set(k, p);
+    }
+
+    return [...best.values()].sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+  }
+
+  private collectCreations(): void {
+    for (const u of this.ix.units())
+      for (const c of this.ix.creates(u.fn, u.file.path))
+        (this.creations.get(c.type.id) ?? this.creations.set(c.type.id, []).get(c.type.id)!).push({
+          file: u.file.path,
+          line: c.line,
+          owner: u.type?.id,
+          what: `${u.type ? `${u.type.name}.` : ''}${u.fn.name === '<init>' ? 'initialisation' : u.fn.name} crée ${c.type.name}`,
         });
+  }
 
-      fieldCache.set(t.id, r);
+  private detectSingletons(): void {
+    // ================================================================ Création
+
+    for (const t of this.types) {
+      if (
+        t.kind === 'enum' &&
+        t.lang === 'java' &&
+        t.variants.length === 1 &&
+        INSTANCE_CONSTANT.test(t.variants[0])
+      )
+        this.emit(
+          'Singleton',
+          t,
+          0.95,
+          [this.role('Singleton', t)],
+          ['enum à constante unique INSTANCE'],
+          [`Accès : \`${t.name}.${t.variants[0]}\`.`],
+          'enum',
+        );
+      this.emitStaticSingleton(t);
     }
+  }
 
-    return r;
-  };
-
-  /** D'où vient l'objet désigné par cette expression : champ, paramètre, élément d'une collection ? */
-  const origin = (expr: string, fn: Fn, t: TypeDecl, depth = 0): Origin | undefined => {
-    const e = expr.replace(WRAPPED_VALUE, '').replace(REFERENCE_SIGILS, '');
-    const m = OWN_FIELD.exec(e);
-
-    if (m) return { field: m[1], each: false };
-    const id = LEADING_IDENTIFIER.exec(e)?.[0];
-
-    if (!id || depth > 4) return undefined;
-
-    for (const l of fn.loops)
-      if (l.vars.includes(id) && l.over !== id) {
-        const o = origin(l.over, fn, t, depth + 1);
-
-        if (o) return { ...o, each: true };
-      }
-
-    if (fn.locals[id] && fn.locals[id].text !== expr) {
-      const o = origin(fn.locals[id].text, fn, t, depth + 1);
-
-      if (o) return o;
-    }
-
-    if (fn.params.some((p) => p.name === id)) return { param: id, each: false };
-    if (t.fields.some((f) => f.name === id)) return { field: id, each: false };
-
-    return undefined;
-  };
-
-  const callsOn = (fn: Fn, t: TypeDecl, field: string, each?: boolean): Call[] =>
-    fn.calls.filter((c) => {
-      const o = origin(c.recv ?? c.name, fn, t);
-
-      return o?.field === field && (each === undefined || o.each === each);
-    });
-
-  const supers = (t: TypeDecl): TypeDecl[] => {
-    const seen = new Set<TypeDecl>();
-
-    const walk = (x: TypeDecl) =>
-      ix.supers(x).forEach((s) => {
-        if (s !== t && !seen.has(s)) {
-          seen.add(s);
-          walk(s);
-        }
-      });
-
-    walk(t);
-
-    return [...seen];
-  };
-
-  const concrete = (t: TypeDecl) => ix.allSubs(t).filter((s) => !s.isAbstract);
-  const own = (t: TypeDecl) => pub(t).filter((m) => m.visibility !== 'private');
-
-  const sig = (m: Fn) =>
-    `${m.name}(${m.params.map((p) => p.type || p.name).join(', ')})${m.ret && !EMPTY_RETURN.test(m.ret) ? ` → ${m.ret}` : ''}`;
-
-  const sigs = (t: TypeDecl, n = 3) =>
-    own(t)
-      .slice(0, n)
-      .map((m) => `\`${sig(m)}\``)
-      .join(', ');
-
-  const role = (r: string, t: TypeDecl, m?: Fn): PatternRole => ({
-    role: r,
-    typeId: t.id,
-    name: m ? `${t.name}.${m.name}` : t.name,
-    loc: { file: t.file, line: m?.line ?? t.line },
-  });
-
-  const names = (ts: TypeDecl[], n = 4) =>
-    ts
-      .slice(0, n)
-      .map((t) => `\`${t.name}\``)
-      .join(', ') + (ts.length > n ? ` (+${ts.length - n})` : '');
-
-  const implVerb = (t: TypeDecl) =>
-    t.kind === 'trait' ? 'implémenter le trait' : t.kind === 'interface' ? 'implémenter' : 'étendre';
-
-  const emit = (
-    pattern: string,
-    subject: Pick<TypeDecl, 'name' | 'project'> & { id?: string },
-    sure: number,
-    roles: PatternRole[],
-    evidence: string[],
-    usage: string[],
-    variant?: string,
-    more: Pick<PatternInstance, 'missing' | 'relations'> = {},
-  ) => {
-    const score = more.missing?.length ? Math.min(sure, 0.6) : sure;
-
-    if (score < 0.5) return;
-    const seen = new Set<string>();
-
-    const rs = roles.filter((r) => {
-      const k = r.role + r.name;
-
-      return !seen.has(k) && seen.add(k);
-    });
-
-    const inside = new Set(rs.map((r) => r.typeId));
-    const sites: PatternInstance['usageSites'] = [];
-
-    for (const id of new Set(rs.map((r) => r.typeId).filter(Boolean) as string[]))
-      for (const c of creations.get(id) ?? [])
-        if (!c.owner || !inside.has(c.owner)) sites.push({ file: c.file, line: c.line, what: c.what });
-
-    for (const e of edges)
-      if (e.to === subject.id && !inside.has(e.from)) {
-        const from = ix.byId.get(e.from)!;
-
-        if (!sites.some((s) => s.file === from.file))
-          sites.push({
-            file: from.file,
-            line: from.line,
-            what: `${from.name} ${e.kind === 'holds' ? 'détient' : e.kind === 'creates' ? 'crée' : 'utilise'} ${subject.name}`,
-          });
-      }
-
-    const s = Math.min(score, 0.98);
-
-    out.push({
-      key: `${pattern}|${subject.project}|${subject.name}`,
-      pattern,
-      variant,
-      project: subject.project,
-      subject: subject.name,
-      score: Math.round(s * 100) / 100,
-      confidence: s >= 0.8 ? 'haute' : s >= 0.65 ? 'moyenne' : 'faible',
-      roles: rs,
-      evidence,
-      usage,
-      ...lacking(pattern, s, more.missing),
-      ...(more.relations ? { relations: more.relations } : {}),
-      usageSites: sites.slice(0, 15),
-    });
-  };
-
-  const take = (p: string, ...ts: TypeDecl[]) => ts.forEach((t) => taken.has(t.id) || taken.set(t.id, p));
-
-  // ================================================================ Création
-
-  for (const t of types) {
-    if (
-      t.kind === 'enum' &&
-      t.lang === 'java' &&
-      t.variants.length === 1 &&
-      INSTANCE_CONSTANT.test(t.variants[0])
-    )
-      emit(
-        'Singleton',
-        t,
-        0.95,
-        [role('Singleton', t)],
-        ['enum à constante unique INSTANCE'],
-        [`Accès : \`${t.name}.${t.variants[0]}\`.`],
-        'enum',
-      );
+  private emitStaticSingleton(t: TypeDecl): void {
     const st = t.fields.filter((f) => f.isStatic && head(f.type) === t.name);
 
-    if (t.kind !== 'class' || st.length !== 1) continue;
+    if (t.kind !== 'class' || st.length !== 1) return;
     const ctors = t.methods.filter((m) => m.kind === 'constructor' && m.name !== '<init>');
     const locked = ctors.length > 0 && ctors.every((c) => c.visibility === 'private');
 
-    const access =
-      t.methods.find(
-        (m) =>
-          m.isStatic &&
-          head(m.ret ?? '') === t.name &&
-          new RegExp(`\\b${st[0].name.replace('#', '')}\\b`).test(m.body),
-      ) ??
-      // Variante « holder » : l'accès passe par une classe interne.
-      undefined;
+    const access = findAccess(t, st);
 
-    if (!access && !(st[0].visibility === 'public' && st[0].readonly)) continue;
+    if (!access && !(st[0].visibility === 'public' && st[0].readonly)) return;
     const lazy = access && LAZY_INITIALIZATION.test(access.body);
 
     const sync =
@@ -331,11 +306,11 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       SYNCHRONIZED_OR_VOLATILE.test(access!.body + st[0].type) ||
       SYNCHRONIZED.test(access!.body);
 
-    emit(
+    this.emit(
       'Singleton',
       t,
       (locked ? 0.75 : 0.35) + (access ? 0.2 : 0.1),
-      [role('Singleton', t), ...(access ? [role("point d'accès", t, access)] : [])],
+      [this.role('Singleton', t), ...(access ? [this.role("point d'accès", t, access)] : [])],
       [
         `champ statique \`${st[0].name}\` de type ${t.name}`,
         ...(locked
@@ -354,76 +329,70 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
     );
   }
 
-  // Classe interne « Holder » (Java)
-  for (const t of types.filter((x) => x.lang === 'java' && x.kind === 'class')) {
-    const holder = ix.byPath
-      .get(t.file)!
-      .types.find(
-        (h) =>
-          h !== t &&
-          h.line > t.line &&
-          h.endLine < t.endLine &&
-          h.fields.some((f) => f.isStatic && head(f.type) === t.name),
-      );
+  private detectHolderSingletons(): void {
+    // Classe interne « Holder » (Java)
+    for (const t of this.types.filter((x) => x.lang === 'java' && x.kind === 'class')) {
+      const holder = this.ix.byPath
+        .get(t.file)!
+        .types.find(
+          (h) =>
+            h !== t &&
+            h.line > t.line &&
+            h.endLine < t.endLine &&
+            h.fields.some((f) => f.isStatic && head(f.type) === t.name),
+        );
 
-    const acc = holder && t.methods.find((m) => m.isStatic && m.body.includes(`${holder.name}.`));
+      const acc = holder && t.methods.find((m) => m.isStatic && m.body.includes(`${holder.name}.`));
 
-    if (holder && acc)
-      emit(
-        'Singleton',
-        t,
-        0.9,
-        [role('Singleton', t), role('holder', holder), role("point d'accès", t, acc)],
-        ['instance portée par une classe interne chargée à la demande'],
-        [`Accès : \`${t.name}.${acc.name}()\`. Paresseux et sûr entre threads.`],
-        'holder',
-      );
-  }
-
-  for (const f of ix.files.filter((x) => x.lang === 'rust'))
-    for (const s of f.statics) {
-      const m = RUST_LAZY_CELL.exec(s.type);
-      const t = m && ix.typeIn(m[2], { file: f.path });
-
-      if (t)
-        emit(
+      if (holder && acc)
+        this.emit(
           'Singleton',
           t,
-          0.8,
-          [
-            role('Singleton', t),
-            { role: "point d'accès", name: s.name, loc: { file: f.path, line: s.line } },
-          ],
-          [`static \`${s.name}: ${s.type}\``],
-          [
-            `Accès par le static \`${s.name}\`. Le constructeur reste appelable ailleurs : l’unicité est une convention.`,
-          ],
-          m![1],
+          0.9,
+          [this.role('Singleton', t), this.role('holder', holder), this.role("point d'accès", t, acc)],
+          ['instance portée par une classe interne chargée à la demande'],
+          [`Accès : \`${t.name}.${acc.name}()\`. Paresseux et sûr entre threads.`],
+          'holder',
         );
     }
+  }
 
-  for (const t of types) {
-    if (t.kind === 'interface' && t.lang === 'typescript') continue;
+  private detectRustSingletons(): void {
+    for (const f of this.ix.files.filter((x) => x.lang === 'rust'))
+      for (const s of f.statics) {
+        const m = RUST_LAZY_CELL.exec(s.type);
+        const t = m && this.ix.typeIn(m[2], { file: f.path });
 
-    const lombok = t.annotations.find(
-      (a) =>
-        a.name === 'Builder' ||
-        a.name === 'SuperBuilder' ||
-        (a.name === 'derive' && BUILDER_WORD.test(a.text)),
-    );
+        if (t)
+          this.emit(
+            'Singleton',
+            t,
+            0.8,
+            [
+              this.role('Singleton', t),
+              { role: "point d'accès", name: s.name, loc: { file: f.path, line: s.line } },
+            ],
+            [`static \`${s.name}: ${s.type}\``],
+            [
+              `Accès par le static \`${s.name}\`. Le constructeur reste appelable ailleurs : l’unicité est une convention.`,
+            ],
+            m![1],
+          );
+      }
+  }
 
-    if (lombok)
-      emit(
-        'Builder',
-        t,
-        0.9,
-        [role('Produit', t)],
-        [`généré par \`${lombok.text}\``],
-        [`\`${t.name}.builder()…build()\`.`],
-        'généré',
-      );
+  private detectBuilders(): void {
+    for (const t of this.types) {
+      this.detectBuilder(t);
+    }
+  }
 
-    const fluent = own(t).filter((m) => {
+  private detectBuilder(t: TypeDecl): void {
+    if (t.kind === 'interface' && t.lang === 'typescript') return;
+
+    this.detectGeneratedBuilder(t);
+
+    const fluent = this.own(t).filter((m) => {
       const r = head(m.ret ?? '');
 
       return (
@@ -432,33 +401,39 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       );
     });
 
-    const make = own(t).filter(
+    const make = this.own(t).filter(
       (m) =>
         BUILD_METHOD.test(m.name) &&
         !fluent.includes(m) &&
         !NO_RETURN.test(m.ret ?? (t.lang === 'typescript' ? '?' : '')),
     );
 
-    if (fluent.length < 2 || !make.length) continue;
+    if (fluent.length < 2 || !make.length) return;
+    this.emitBuilder(t, make, fluent);
+
+    this.take('Builder', t);
+  }
+
+  private emitBuilder(t: TypeDecl, make: Fn[], fluent: Fn[]): void {
     const named = BUILDER_NAME.test(t.name);
-    const product = ix.typeIn(make[0].ret, t) ?? ix.creates(make[0], t.file).map((c) => c.type)[0];
+    const product = this.ix.typeIn(make[0].ret, t) ?? this.ix.creates(make[0], t.file).map((c) => c.type)[0];
     const checks = VALIDATION.test(make[0].body + (make[0].ret ?? ''));
 
-    emit(
+    this.emit(
       'Builder',
       t,
       0.65 + (named ? 0.25 : 0) + (product ? 0.05 : 0),
       [
-        role('Builder', t),
-        ...(product && product !== t ? [role('Produit', product)] : []),
-        role('construction', t, make[0]),
+        this.role('Builder', t),
+        ...(product && product !== t ? [this.role('Produit', product)] : []),
+        this.role('construction', t, make[0]),
       ],
       [
         `${fluent.length} étapes fluides (${fluent
           .slice(0, 4)
           .map((m) => m.name)
           .join(', ')})`,
-        `méthode terminale \`${sig(make[0])}\``,
+        `méthode terminale \`${this.sig(make[0])}\``,
       ],
       [
         `Enchaîner ${fluent
@@ -470,680 +445,736 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
           : 'Aucune validation visible dans `' + make[0].name + '()` : un champ oublié passera inaperçu.',
       ],
     );
-
-    take('Builder', t);
   }
 
-  for (const t of types) {
-    const cl = own(t).find((m) => CLONE_METHOD.test(m.name) && m.params.length === 0);
-
-    if (!cl) continue;
-    const cloneable = t.implements.some((i) => CLONEABLE.test(head(i)));
-    const subs = ix.allSubs(t).filter((s) => own(s).some((m) => m.name === cl.name));
-
-    if (supers(t).some((s) => own(s).some((m) => m.name === cl.name))) continue;
-    if (!cloneable && !(t.isAbstract && subs.length)) continue;
-
-    emit(
-      'Prototype',
-      t,
-      0.65 + (subs.length ? 0.2 : 0),
-      [role('Prototype', t), ...subs.map((s) => role('Prototype concret', s))],
-      [`\`${sig(cl)}\` renvoie une copie`, ...(cloneable ? ['implémente Cloneable'] : [])],
-      [`Copier avec \`.${cl.name}()\` plutôt que de reconstruire.`],
+  private detectGeneratedBuilder(t: TypeDecl): void {
+    const lombok = t.annotations.find(
+      (a) =>
+        a.name === 'Builder' ||
+        a.name === 'SuperBuilder' ||
+        (a.name === 'derive' && BUILDER_WORD.test(a.text)),
     );
 
-    take('Prototype', t);
-  }
-
-  // ================================================================ Comportements à signature forte
-
-  const iters: { t: TypeDecl; r: string; ev: string; use: string }[] = [];
-
-  for (const t of types) {
-    const it = [...t.implements, ...t.extends].find((i) => ITERATOR_TYPE.test(head(i)));
-
-    const sym = t.methods.find((m) => ITERATOR_SYMBOL.test(m.name));
-
-    if (!it && !sym) continue;
-    if (it && head(it) === 'Stream' && t.lang !== 'rust') continue;
-    const item = it ? TYPE_ARGUMENT.exec(it)?.[1] : undefined;
-
-    iters.push({
-      t,
-      r: ITERABLE_TYPE.test(it ?? '') || sym ? 'Agrégat' : 'Itérateur',
-      ev: it ? `\`${t.name}\` implémente \`${it}\`` : `\`${t.name}\` définit [Symbol.iterator]`,
-      use:
-        t.lang === 'java'
-          ? `\`for (${item ?? 'var'} x : …)\`.`
-          : t.lang === 'rust'
-            ? '`for x in …` et adaptateurs (map, filter…).'
-            : '`for (const x of …)` ou `[...x]`.',
-    });
-
-    take('Iterator', t);
-  }
-
-  // Une bibliothèque en contient des dizaines : une seule fiche par module au-delà de deux.
-  for (const project of new Set(iters.map((i) => i.t.project))) {
-    const g = iters.filter((i) => i.t.project === project);
-
-    if (g.length > 2)
-      emit(
-        'Iterator',
-        g[0].t,
+    if (lombok)
+      this.emit(
+        'Builder',
+        t,
         0.9,
-        g.map((i) => role(i.r, i.t)),
-        [`${g.length} types parcourables`, ...g.slice(0, 3).map((i) => i.ev)],
-        [g[0].use],
-        `${g.length} types`,
+        [this.role('Produit', t)],
+        [`généré par \`${lombok.text}\``],
+        [`\`${t.name}.builder()…build()\`.`],
+        'généré',
       );
-    else for (const i of g) emit('Iterator', i.t, 0.9, [role(i.r, i.t)], [i.ev], [i.use]);
   }
 
-  for (const v of types.filter((t) => t.isAbstract || ix.subs(t).length)) {
-    const visits = pub(v).filter((m) => VISIT_METHOD.test(m.name) && m.params.length > 0);
+  private detectPrototypes(): void {
+    for (const t of this.types) {
+      const cl = this.own(t).find((m) => CLONE_METHOD.test(m.name) && m.params.length === 0);
 
-    if (visits.length < 2) continue;
+      if (!cl) continue;
+      const cloneable = t.implements.some((i) => CLONEABLE.test(head(i)));
+      const subs = this.ix.allSubs(t).filter((s) => this.own(s).some((m) => m.name === cl.name));
 
-    const elements = types.filter(
+      if (this.supers(t).some((s) => this.own(s).some((m) => m.name === cl.name))) continue;
+      if (!cloneable && !(t.isAbstract && subs.length)) continue;
+
+      this.emit(
+        'Prototype',
+        t,
+        0.65 + (subs.length ? 0.2 : 0),
+        [this.role('Prototype', t), ...subs.map((s) => this.role('Prototype concret', s))],
+        [`\`${this.sig(cl)}\` renvoie une copie`, ...(cloneable ? ['implémente Cloneable'] : [])],
+        [`Copier avec \`.${cl.name}()\` plutôt que de reconstruire.`],
+      );
+
+      this.take('Prototype', t);
+    }
+  }
+
+  private detectIterators(): void {
+    // ================================================================ Comportements à signature forte
+
+    const iters: { t: TypeDecl; r: string; ev: string; use: string }[] = [];
+
+    this.collectIterables(iters);
+
+    // Une bibliothèque en contient des dizaines : une seule fiche par module au-delà de deux.
+    for (const project of new Set(iters.map((i) => i.t.project))) {
+      const g = iters.filter((i) => i.t.project === project);
+
+      if (g.length > 2)
+        this.emit(
+          'Iterator',
+          g[0].t,
+          0.9,
+          g.map((i) => this.role(i.r, i.t)),
+          [`${g.length} types parcourables`, ...g.slice(0, 3).map((i) => i.ev)],
+          [g[0].use],
+          `${g.length} types`,
+        );
+      else for (const i of g) this.emit('Iterator', i.t, 0.9, [this.role(i.r, i.t)], [i.ev], [i.use]);
+    }
+  }
+
+  private collectIterables(iters: { t: TypeDecl; r: string; ev: string; use: string }[]): void {
+    for (const t of this.types) {
+      const it = [...t.implements, ...t.extends].find((i) => ITERATOR_TYPE.test(head(i)));
+
+      const sym = t.methods.find((m) => ITERATOR_SYMBOL.test(m.name));
+
+      if (!it && !sym) continue;
+      if (it && head(it) === 'Stream' && t.lang !== 'rust') continue;
+      const item = it ? TYPE_ARGUMENT.exec(it)?.[1] : undefined;
+
+      iters.push({
+        t,
+        r: ITERABLE_TYPE.test(it ?? '') || sym ? 'Agrégat' : 'Itérateur',
+        ev: it ? `\`${t.name}\` implémente \`${it}\`` : `\`${t.name}\` définit [Symbol.iterator]`,
+        use:
+          t.lang === 'java'
+            ? `\`for (${item ?? 'var'} x : …)\`.`
+            : t.lang === 'rust'
+              ? '`for x in …` et adaptateurs (map, filter…).'
+              : '`for (const x of …)` ou `[...x]`.',
+      });
+
+      this.take('Iterator', t);
+    }
+  }
+
+  private detectVisitors(): void {
+    for (const v of this.types.filter((t) => t.isAbstract || this.ix.subs(t).length)) {
+      this.detectVisitor(v);
+    }
+  }
+
+  private detectVisitor(v: TypeDecl): void {
+    const visits = this.pub(v).filter((m) => VISIT_METHOD.test(m.name) && m.params.length > 0);
+
+    if (visits.length < 2) return;
+
+    const elements = this.types.filter(
       (t) =>
         t !== v &&
-        pub(t).some((m) => ACCEPT_METHOD.test(m.name) && m.params.some((p) => ix.typeIn(p.type, t) === v)),
+        this.pub(t).some(
+          (m) => ACCEPT_METHOD.test(m.name) && m.params.some((p) => this.ix.typeIn(p.type, t) === v),
+        ),
     );
 
     const conc = elements.filter((e) => !e.isAbstract);
 
-    if (!conc.length) continue;
+    if (!conc.length) return;
     const root = elements.find((e) => e.isAbstract);
-    const vs = concrete(v);
+    const vs = this.concrete(v);
 
-    emit(
+    this.emit(
       'Visitor',
       v,
       0.8 + (vs.length ? 0.15 : 0),
       [
-        role('Visiteur', v),
-        ...vs.map((x) => role('Visiteur concret', x)),
-        ...(root ? [role('Élément', root)] : []),
-        ...conc.map((x) => role('Élément concret', x)),
+        this.role('Visiteur', v),
+        ...vs.map((x) => this.role('Visiteur concret', x)),
+        ...(root ? [this.role('Élément', root)] : []),
+        ...conc.map((x) => this.role('Élément concret', x)),
       ],
       [
         `${visits.length} méthodes visit* (${visits
           .slice(0, 3)
           .map((m) => m.name)
           .join(', ')})`,
-        `double dispatch par accept() dans ${names(conc)}`,
+        `double dispatch par accept() dans ${this.names(conc)}`,
       ],
       [
-        `Nouvelle opération : ${implVerb(v)} \`${v.name}\`, puis \`element.accept(visiteur)\`.`,
+        `Nouvelle opération : ${this.implVerb(v)} \`${v.name}\`, puis \`element.accept(visiteur)\`.`,
         `Nouvel élément : ajouter une méthode à \`${v.name}\` et l’implémenter dans ${vs.length} visiteur(s).`,
       ],
     );
 
-    take('Visitor', v, ...elements, ...vs);
+    this.take('Visitor', v, ...elements, ...vs);
   }
 
-  for (const t of types.filter((x) => x.isAbstract)) {
-    const m = pub(t).find((x) => INTERPRET_METHOD.test(x.name));
+  private detectInterpreters(): void {
+    for (const t of this.types.filter((x) => x.isAbstract)) {
+      const m = this.pub(t).find((x) => INTERPRET_METHOD.test(x.name));
 
-    if (!m) continue;
-    const subs = concrete(t);
+      if (!m) continue;
+      const subs = this.concrete(t);
 
-    const non = subs.filter((s) =>
-      fieldsOf(s).some(
-        (f) =>
-          f.type === t &&
-          s.methods.some((x) => x.name === m.name && callsOn(x, s, f.f.name).some((c) => c.name === m.name)),
-      ),
-    );
-
-    if (!non.length || non.length === subs.length) continue;
-
-    emit(
-      'Interpreter',
-      t,
-      0.85,
-      [
-        role('Expression', t),
-        ...non.map((s) => role('Expression composée', s)),
-        ...subs.filter((s) => !non.includes(s)).map((s) => role('Expression terminale', s)),
-      ],
-      [`\`${m.name}()\` récursif dans ${names(non)}`],
-      [
-        `Assembler l’arbre d’expressions puis appeler \`${m.name}(…)\` à la racine.`,
-        `Nouvelle règle : ${implVerb(t)} \`${t.name}\`.`,
-      ],
-    );
-
-    take('Interpreter', t, ...subs);
-  }
-
-  // ================================================================ Enveloppes : Composite, Chaîne, Decorator, Proxy
-
-  /** Ce que l'enveloppe ajoute : sans contrôle, transmettre ne suffit pas à faire un Proxy. */
-  const controls = (
-    d: TypeDecl,
-    deleg: Fn[],
-    field: string,
-    hint: string | undefined,
-    creates: boolean,
-  ): string | undefined => {
-    if (fieldsOf(d).some((f) => KEYED.test(f.f.type) && deleg.some((m) => callsOn(m, d, f.f.name).length)))
-      return 'cache';
-    if (hint)
-      return CACHE_HINT.test(hint)
-        ? 'cache'
-        : LAZY_HINT.test(hint)
-          ? 'chargement à la demande'
-          : REMOTE_HINT.test(hint)
-            ? 'accès distant'
-            : 'droits';
-    if (creates) return 'chargement à la demande';
-
-    return deleg.some((m) => m.flows.some((f) => f.kind === 'si') && callsOn(m, d, field).length)
-      ? 'condition avant de transmettre'
-      : undefined;
-  };
-
-  const wrap = new Map<
-    TypeDecl,
-    { deco: TypeDecl[]; proxy: { t: TypeDecl; why: string; control?: string }[]; ev: string[] }
-  >();
-
-  for (const d of types) {
-    for (const s of supers(d)) {
-      if (!own(s).length || taken.get(s.id) === 'Interpreter') continue;
-
-      const same = fieldsOf(d).filter(
-        (x) => x.type && (x.type === s || (ix.isSub(x.type, s) && x.type !== d)),
-      );
-
-      if (!same.length) continue;
-      // Composite : collection d'enfants du même type
-      const kidsField = same.find((x) => x.many && x.type === s);
-
-      if (kidsField) {
-        const rec = pub(d).filter(
-          (m) =>
-            own(s).some((o) => o.name === m.name) &&
-            callsOn(m, d, kidsField.f.name).some(
-              (c) => c.name === m.name && origin(c.recv ?? '', m, d)?.each !== false,
+      const non = subs.filter((s) =>
+        this.fieldsOf(s).some(
+          (f) =>
+            f.type === t &&
+            s.methods.some(
+              (x) => x.name === m.name && this.callsOn(x, s, f.f.name).some((c) => c.name === m.name),
             ),
-        );
-
-        const add = d.methods.find(
-          (m) => m.kind === 'method' && m.params.some((p) => ix.typeIn(p.type, d) === s),
-        );
-
-        if (rec.length) {
-          const leaves = concrete(s).filter((x) => x !== d);
-
-          emit(
-            'Composite',
-            s,
-            0.85 + (leaves.length ? 0.1 : 0),
-            [role('Composant', s), role('Composite', d), ...leaves.map((l) => role('Feuille', l))],
-            [
-              `\`${d.name}.${kidsField.f.name}\` : collection de ${s.name}`,
-              `\`${rec[0].name}()\` délègue à chaque enfant`,
-            ],
-            [
-              ...(add
-                ? [`Composer l’arbre avec \`${d.name}.${add.name}(…)\`.`]
-                : [`Fournir les enfants à la construction de \`${d.name}\`.`]),
-              `Appeler \`${rec[0].name}()\` à la racine : feuille et groupe s’utilisent de la même façon.`,
-            ],
-          );
-
-          take('Composite', s, d);
-        }
-
-        continue;
-      }
-
-      const one = same.find((x) => !x.many);
-
-      if (!one) continue;
-
-      const deleg = pub(d).filter(
-        (m) =>
-          own(s).some((o) => o.name === m.name) && callsOn(m, d, one.f.name).some((c) => c.name === m.name),
+        ),
       );
 
-      if (!deleg.length) continue;
+      if (!non.length || non.length === subs.length) continue;
 
-      if (NEXT_FIELD.test(one.f.name)) {
-        chain(s, d, one.f.name, deleg[0]);
-        continue;
-      }
-
-      const w = wrap.get(s) ?? wrap.set(s, { deco: [], proxy: [], ev: [] }).get(s)!;
-
-      const creates = d.methods.some((m) =>
-        ix.creates(m, d.file).some((c) => c.type !== d && (c.type === one.type || ix.isSub(c.type, s))),
+      this.emit(
+        'Interpreter',
+        t,
+        0.85,
+        [
+          this.role('Expression', t),
+          ...non.map((s) => this.role('Expression composée', s)),
+          ...subs.filter((s) => !non.includes(s)).map((s) => this.role('Expression terminale', s)),
+        ],
+        [`\`${m.name}()\` récursif dans ${this.names(non)}`],
+        [
+          `Assembler l’arbre d’expressions puis appeler \`${m.name}(…)\` à la racine.`,
+          `Nouvelle règle : ${this.implVerb(t)} \`${t.name}\`.`,
+        ],
       );
 
-      const hint = PROXY_NAME.exec(d.name)?.[1];
-
-      if (hint || creates || (!one.type!.isAbstract && one.type !== s))
-        w.proxy.push({
-          t: d,
-          control: controls(d, deleg, one.f.name, hint, creates),
-          why: hint
-            ? `nom « ${d.name} »`
-            : creates
-              ? 'instancie lui-même le sujet'
-              : `cible le type concret ${one.type!.name}`,
-        });
-      else w.deco.push(d);
-      w.ev.push(`\`${d.name}.${deleg[0].name}()\` délègue à \`${one.f.name}\` (${one.type!.name})`);
+      this.take('Interpreter', t, ...subs);
     }
   }
 
-  for (const [s, w] of wrap) {
-    const subjects = concrete(s).filter(
-      (x) => !w.deco.includes(x) && !w.proxy.some((p) => p.t === x) && !w.deco.some((d) => ix.isSub(x, d)),
+  private detectWrappers(): void {
+    for (const d of this.types) {
+      for (const s of this.supers(d)) {
+        this.detectWrapper(s, d);
+      }
+    }
+  }
+
+  private detectWrapper(s: TypeDecl, d: TypeDecl): void {
+    if (!this.own(s).length || this.taken.get(s.id) === 'Interpreter') return;
+
+    const same = this.fieldsOf(d).filter(
+      (x) => x.type && (x.type === s || (this.ix.isSub(x.type, s) && x.type !== d)),
     );
 
-    if (w.deco.length) {
-      const all = [...new Set(w.deco.flatMap((d) => [d, ...ix.allSubs(d)]))];
+    if (!same.length) return;
+    // Composite : collection d'enfants du même type
+    const kidsField = same.find((x) => x.many && x.type === s);
 
-      emit(
-        'Decorator',
-        s,
-        0.75 +
-          (subjects.length ? 0.1 : 0) +
-          (all.length > 1 || all.some((d) => DECORATOR_NAME.test(d.name)) ? 0.1 : 0),
-        [
-          role('Composant', s),
-          ...subjects.map((x) => role('Composant concret', x)),
-          ...all.map((d) => role(d.isAbstract ? 'Décorateur abstrait' : 'Décorateur', d)),
-        ],
-        w.ev.slice(0, 4),
-        [
-          `Envelopper à la construction : \`${all.find((d) => !d.isAbstract)?.name ?? all[0].name}(${subjects[0]?.name ?? s.name})\` ; le résultat reste un \`${s.name}\`.`,
-          `Nouveau décorateur : ${implVerb(s)} \`${s.name}\`, garder une référence et déléguer ${sigs(s, 2)}.`,
-        ],
-      );
+    if (kidsField) {
+      this.detectComposite(d, s, kidsField);
 
-      take('Decorator', s, ...all);
-    }
-
-    if (w.proxy.length) {
-      emit(
-        'Proxy',
-        s,
-        0.7 + (w.proxy.some((p) => p.why.startsWith('nom')) ? 0.2 : 0),
-        [
-          role('Sujet', s),
-          ...subjects.map((x) => role('Sujet réel', x)),
-          ...w.proxy.map((p) => role('Proxy', p.t)),
-        ],
-        [...w.proxy.map((p) => `${p.t.name} : ${p.control ?? p.why}`), ...w.ev.slice(0, 2)],
-        [
-          `Injecter \`${w.proxy[0].t.name}\` partout où \`${s.name}\` est attendu.`,
-          'Le contrôle (cache, droits, chargement) est invisible pour l’appelant.',
-        ],
-        w.proxy.some((p) => p.control === 'cache') ? 'cache' : undefined,
-        w.proxy.some((p) => p.control)
-          ? {}
-          : {
-              missing: [
-                `Un contrôle ajouté (droits, cache, chargement à la demande) : ${names(w.proxy.map((p) => p.t))} ne fait que transmettre.`,
-              ],
-            },
-      );
-
-      take('Proxy', s, ...w.proxy.map((p) => p.t));
-    }
-  }
-
-  function chain(s: TypeDecl, holder: TypeDecl, field: string, m: Fn) {
-    if (
-      out.some(
-        (p) => p.pattern === 'Chain of Responsibility' && p.subject === s.name && p.project === s.project,
-      )
-    )
       return;
-    const hs = concrete(s);
+    }
 
-    const setter = [...s.methods, ...holder.methods].find(
-      (x) =>
-        x.kind === 'method' && x.name !== m.name && x.params.some((p) => ix.typeIn(p.type, holder) === s),
-    );
+    const one = same.find((x) => !x.many);
 
-    emit(
-      'Chain of Responsibility',
-      s,
-      0.8 + (hs.length > 1 ? 0.15 : 0),
-      [
-        role('Traitant', s),
-        ...(holder !== s ? [role(holder.isAbstract ? 'Traitant de base' : 'Traitant concret', holder)] : []),
-        ...hs.filter((h) => h !== holder).map((h) => role('Traitant concret', h)),
-      ],
-      [`\`${holder.name}.${field}\` : maillon suivant`, `\`${m.name}()\` transmet au suivant`],
-      [
-        setter
-          ? `Chaîner avec \`${setter.name}(suivant)\`, puis appeler \`${m.name}(…)\` sur le premier maillon.`
-          : `Fournir le maillon suivant à la construction, puis appeler \`${m.name}(…)\` sur le premier.`,
-        `Nouveau maillon : ${implVerb(s)} \`${s.name}\`.`,
-      ],
-    );
+    if (!one) return;
 
-    take('Chain of Responsibility', s, holder, ...hs);
+    const deleg = this.pub(d).filter(this.isDelegated(s, d, one));
+
+    if (!deleg.length) return;
+
+    if (NEXT_FIELD.test(one.f.name)) {
+      this.chain(s, d, one.f.name, deleg[0]);
+
+      return;
+    }
+
+    this.recordWrapper(s, d, one, deleg);
   }
 
-  // Variante classique : le champ « suivant » est dans la classe abstraite elle-même.
-  for (const s of types.filter((t) => ix.subs(t).length)) {
-    const nf = fieldsOf(s).find((f) => f.type === s && !f.many);
+  private recordWrapper(s: TypeDecl, d: TypeDecl, one: RField, deleg: Fn[]): void {
+    const w = this.wrap.get(s) ?? this.wrap.set(s, { deco: [], proxy: [], ev: [] }).get(s)!;
 
-    if (!nf || taken.has(s.id)) continue;
+    const creates = d.methods.some((m) =>
+      this.ix
+        .creates(m, d.file)
+        .some((c) => c.type !== d && (c.type === one.type || this.ix.isSub(c.type, s))),
+    );
 
-    const m = [s, ...ix.allSubs(s)]
-      .flatMap((x) => pub(x).map((fn) => ({ x, fn })))
-      .find(
-        ({ x, fn }) =>
-          callsOn(fn, x, nf.f.name).some((c) => own(s).some((o) => o.name === c.name)) ||
-          (x !== s &&
-            fn.calls.some((c) => c.recv === 'super' && c.name === fn.name) &&
-            pub(s).some((b) => b.name === fn.name && callsOn(b, s, nf.f.name).length)),
+    const hint = PROXY_NAME.exec(d.name)?.[1];
+
+    if (hint || creates || (!one.type!.isAbstract && one.type !== s))
+      w.proxy.push({
+        t: d,
+        control: this.controls(d, deleg, one.f.name, hint, creates),
+        why: hint
+          ? `nom « ${d.name} »`
+          : creates
+            ? 'instancie lui-même le sujet'
+            : `cible le type concret ${one.type!.name}`,
+      });
+    else w.deco.push(d);
+    w.ev.push(`\`${d.name}.${deleg[0].name}()\` délègue à \`${one.f.name}\` (${one.type!.name})`);
+  }
+
+  private detectComposite(d: TypeDecl, s: TypeDecl, kidsField: RField): void {
+    const rec = this.pub(d).filter(
+      (m) =>
+        this.own(s).some((o) => o.name === m.name) &&
+        this.callsOn(m, d, kidsField.f.name).some(
+          (c) => c.name === m.name && this.origin(c.recv ?? '', m, d)?.each !== false,
+        ),
+    );
+
+    const add = d.methods.find(
+      (m) => m.kind === 'method' && m.params.some((p) => this.ix.typeIn(p.type, d) === s),
+    );
+
+    if (rec.length) {
+      this.emitComposite({ s, d, kidsField, rec, add });
+    }
+  }
+
+  private emitComposite({ s, d, kidsField, rec, add }: EmitCompositeInput): void {
+    const leaves = this.concrete(s).filter((x) => x !== d);
+
+    this.emit(
+      'Composite',
+      s,
+      0.85 + (leaves.length ? 0.1 : 0),
+      [this.role('Composant', s), this.role('Composite', d), ...leaves.map((l) => this.role('Feuille', l))],
+      [
+        `\`${d.name}.${kidsField.f.name}\` : collection de ${s.name}`,
+        `\`${rec[0].name}()\` délègue à chaque enfant`,
+      ],
+      [
+        ...(add
+          ? [`Composer l’arbre avec \`${d.name}.${add.name}(…)\`.`]
+          : [`Fournir les enfants à la construction de \`${d.name}\`.`]),
+        `Appeler \`${rec[0].name}()\` à la racine : feuille et groupe s’utilisent de la même façon.`,
+      ],
+    );
+
+    this.take('Composite', s, d);
+  }
+
+  private isDelegated(s: TypeDecl, d: TypeDecl, one: RField): (m: Fn) => boolean {
+    return (m) =>
+      this.own(s).some((o) => o.name === m.name) &&
+      this.callsOn(m, d, one.f.name).some((c) => c.name === m.name);
+  }
+
+  private reportWrappers(): void {
+    for (const [s, w] of this.wrap) {
+      const subjects = this.concrete(s).filter(
+        (x) =>
+          !w.deco.includes(x) && !w.proxy.some((p) => p.t === x) && !w.deco.some((d) => this.ix.isSub(x, d)),
       );
 
-    if (m && (SUCCESSOR_NAME.test(nf.f.name) || pub(s).some((x) => SET_NEXT_METHOD.test(x.name))))
-      chain(s, s, nf.f.name, m.fn);
+      if (w.deco.length) {
+        this.reportDecorator(w, s, subjects);
+      }
+
+      if (w.proxy.length) {
+        this.reportProxy(s, w, subjects);
+      }
+    }
   }
 
-  // ================================================================ Command, Observer, Memento, Mediator
+  private reportProxy(
+    s: TypeDecl,
+    w: { deco: TypeDecl[]; proxy: { t: TypeDecl; why: string; control?: string }[]; ev: string[] },
+    subjects: TypeDecl[],
+  ): void {
+    this.emit(
+      'Proxy',
+      s,
+      0.7 + (w.proxy.some((p) => p.why.startsWith('nom')) ? 0.2 : 0),
+      [
+        this.role('Sujet', s),
+        ...subjects.map((x) => this.role('Sujet réel', x)),
+        ...w.proxy.map((p) => this.role('Proxy', p.t)),
+      ],
+      [...w.proxy.map((p) => `${p.t.name} : ${p.control ?? p.why}`), ...w.ev.slice(0, 2)],
+      [
+        `Injecter \`${w.proxy[0].t.name}\` partout où \`${s.name}\` est attendu.`,
+        'Le contrôle (cache, droits, chargement) est invisible pour l’appelant.',
+      ],
+      w.proxy.some((p) => p.control === 'cache') ? 'cache' : undefined,
+      w.proxy.some((p) => p.control)
+        ? {}
+        : {
+            missing: [
+              `Un contrôle ajouté (droits, cache, chargement à la demande) : ${this.names(w.proxy.map((p) => p.t))} ne fait que transmettre.`,
+            ],
+          },
+    );
 
-  for (const t of types.filter((x) => x.isAbstract && own(x).length > 0 && own(x).length <= 5)) {
-    const ex = own(t).find((m) => COMMAND_METHOD.test(m.name));
+    this.take('Proxy', s, ...w.proxy.map((p) => p.t));
+  }
 
-    if (!ex || taken.has(t.id)) continue;
-    const undo = own(t).some((m) => UNDO_METHOD.test(m.name));
+  private reportDecorator(
+    w: { deco: TypeDecl[]; proxy: { t: TypeDecl; why: string; control?: string }[]; ev: string[] },
+    s: TypeDecl,
+    subjects: TypeDecl[],
+  ): void {
+    const all = [...new Set(w.deco.flatMap((d) => [d, ...this.ix.allSubs(d)]))];
+
+    this.emit(
+      'Decorator',
+      s,
+      0.75 +
+        (subjects.length ? 0.1 : 0) +
+        (all.length > 1 || all.some((d) => DECORATOR_NAME.test(d.name)) ? 0.1 : 0),
+      [
+        this.role('Composant', s),
+        ...subjects.map((x) => this.role('Composant concret', x)),
+        ...all.map((d) => this.role(d.isAbstract ? 'Décorateur abstrait' : 'Décorateur', d)),
+      ],
+      w.ev.slice(0, 4),
+      [
+        `Envelopper à la construction : \`${all.find((d) => !d.isAbstract)?.name ?? all[0].name}(${subjects[0]?.name ?? s.name})\` ; le résultat reste un \`${s.name}\`.`,
+        `Nouveau décorateur : ${this.implVerb(s)} \`${s.name}\`, garder une référence et déléguer ${this.sigs(s, 2)}.`,
+      ],
+    );
+
+    this.take('Decorator', s, ...all);
+  }
+
+  /** Variante classique : le champ « suivant » est dans la classe abstraite elle-même. */
+  private detectAbstractChains(): void {
+    // Variante classique : le champ « suivant » est dans la classe abstraite elle-même.
+    for (const s of this.types.filter((t) => this.ix.subs(t).length)) {
+      const nf = this.fieldsOf(s).find((f) => f.type === s && !f.many);
+
+      if (!nf || this.taken.has(s.id)) continue;
+
+      const m = [s, ...this.ix.allSubs(s)]
+        .flatMap((x) => this.pub(x).map((fn) => ({ x, fn })))
+        .find(
+          ({ x, fn }) =>
+            this.callsOn(fn, x, nf.f.name).some((c) => this.own(s).some((o) => o.name === c.name)) ||
+            (x !== s &&
+              fn.calls.some((c) => c.recv === 'super' && c.name === fn.name) &&
+              this.pub(s).some((b) => b.name === fn.name && this.callsOn(b, s, nf.f.name).length)),
+        );
+
+      if (m && (SUCCESSOR_NAME.test(nf.f.name) || this.pub(s).some((x) => SET_NEXT_METHOD.test(x.name))))
+        this.chain(s, s, nf.f.name, m.fn);
+    }
+  }
+
+  private detectCommands(): void {
+    // ================================================================ Command, Observer, Memento, Mediator
+
+    for (const t of this.types.filter(
+      (x) => x.isAbstract && this.own(x).length > 0 && this.own(x).length <= 5,
+    )) {
+      this.detectCommand(t);
+    }
+  }
+
+  private detectCommand(t: TypeDecl): void {
+    const ex = this.own(t).find((m) => COMMAND_METHOD.test(m.name));
+
+    if (!ex || this.taken.has(t.id)) return;
+    const undo = this.own(t).some((m) => UNDO_METHOD.test(m.name));
     const named = COMMAND_NAME.test(t.name);
-    const cs = concrete(t);
+    const cs = this.concrete(t);
 
-    if (!cs.length || !(undo || (named && ex.params.length <= 1))) continue;
+    if (!cs.length || !(undo || (named && ex.params.length <= 1))) return;
 
-    const inv = types.filter(
+    const inv = this.types.filter(
       (x) =>
         x !== t &&
         !cs.includes(x) &&
-        (fieldsOf(x).some((f) => f.type === t) ||
-          x.methods.some((m) => m.params.some((p) => ix.typeIn(p.type, x) === t))),
+        (this.fieldsOf(x).some((f) => f.type === t) ||
+          x.methods.some((m) => m.params.some((p) => this.ix.typeIn(p.type, x) === t))),
     );
 
     const caller = inv.filter((x) =>
       x.methods.some((m) => m.calls.some((c) => c.name === ex.name || UNDO_WORD.test(c.name))),
     );
 
-    if (!caller.length && !undo) continue;
+    if (!caller.length && !undo) return;
 
-    emit(
+    this.emit(
       'Command',
       t,
       0.6 + (undo ? 0.2 : 0) + (named ? 0.1 : 0) + (cs.length > 1 ? 0.08 : 0),
       [
-        role('Commande', t),
-        ...cs.map((c) => role('Commande concrète', c)),
-        ...caller.map((c) => role('Invocateur', c)),
+        this.role('Commande', t),
+        ...cs.map((c) => this.role('Commande concrète', c)),
+        ...caller.map((c) => this.role('Invocateur', c)),
       ],
-      [`\`${sig(ex)}\` implémenté par ${names(cs)}`, ...(undo ? ['annulation prise en charge'] : [])],
       [
-        `Nouvelle action : ${implVerb(t)} \`${t.name}\` (${sigs(t)}).`,
+        `\`${this.sig(ex)}\` implémenté par ${this.names(cs)}`,
+        ...(undo ? ['annulation prise en charge'] : []),
+      ],
+      [
+        `Nouvelle action : ${this.implVerb(t)} \`${t.name}\` (${this.sigs(t)}).`,
         ...(caller[0] ? [`La soumettre à \`${caller[0].name}\`.`] : []),
       ],
       undo ? 'avec annulation' : undefined,
     );
 
-    take('Command', t, ...cs);
+    this.take('Command', t, ...cs);
   }
 
-  for (const s of types) {
-    for (const f of fieldsOf(s)) {
-      if (!f.many) continue;
-      const o = f.type;
+  private detectObservers(): void {
+    for (const s of this.types) {
+      for (const f of this.fieldsOf(s)) {
+        if (!f.many) continue;
+        const o = f.type;
 
-      // `List<Listener>` où Listener est une interface du dépôt : des objets, pas des fonctions.
-      const cb =
-        ((!o || o.kind === 'alias') && CALLBACK.test(f.f.type)) ||
-        (o?.kind === 'alias' && CALLBACK.test(o.fields[0]?.type ?? ''));
+        // `List<Listener>` où Listener est une interface du dépôt : des objets, pas des fonctions.
+        const cb =
+          ((!o || o.kind === 'alias') && CALLBACK.test(f.f.type)) ||
+          (o?.kind === 'alias' && CALLBACK.test(o.fields[0]?.type ?? ''));
 
-      if (
-        o
-          ? o === s ||
-            ix.isSub(s, o) ||
-            ['Command', 'Composite'].includes(taken.get(o.id) ?? '') ||
-            !(o.isAbstract || cb)
-          : !cb
-      )
-        continue;
+        if (
+          o
+            ? o === s ||
+              this.ix.isSub(s, o) ||
+              ['Command', 'Composite'].includes(this.taken.get(o.id) ?? '') ||
+              !(o.isAbstract || cb)
+            : !cb
+        )
+          continue;
 
-      const adders = s.methods.filter(
-        (m) =>
-          (m.kind === 'method' &&
-            m.params.length &&
-            callsOn(m, s, f.f.name).some((c) => ADD_METHOD.test(c.name))) ||
-          m.assigns.some((a) => m.kind === 'method' && a.field === f.f.name && SPREAD.test(a.value)),
-      );
+        const { adders, notif } = this.findSubscriptions(s, f, o, cb);
 
-      const notif = s.methods.filter(
-        (m) =>
-          m.kind === 'method' &&
-          !adders.includes(m) &&
-          callsOn(m, s, f.f.name, true).some((c) =>
-            o && !cb
-              ? own(o).some((x) => x.name === c.name)
-              : !c.recv || CALLBACK_CALL.test(c.name) || OPENING_PARENTHESIS.test(c.recv ?? ''),
-          ),
-      );
+        if (!adders.length || !notif.length) continue;
 
-      if (!adders.length || !notif.length) continue;
+        const off =
+          s.methods.find((m) => REMOVE_METHOD.test(m.name)) ??
+          (RETURNS_FUNCTION.test(adders[0].body) ? adders[0] : undefined);
 
-      const off =
-        s.methods.find((m) => REMOVE_METHOD.test(m.name)) ??
-        (RETURNS_FUNCTION.test(adders[0].body) ? adders[0] : undefined);
+        const obs = o && !cb ? this.concrete(o) : [];
 
-      const obs = o && !cb ? concrete(o) : [];
+        const evt =
+          OBSERVER_NAME.test((o?.name ?? '') + f.f.name + f.f.type) ||
+          NOTIFY_METHOD.test(notif[0].name) ||
+          SUBSCRIBE_METHOD.test(adders[0].name);
 
-      const evt =
-        OBSERVER_NAME.test((o?.name ?? '') + f.f.name + f.f.type) ||
-        NOTIFY_METHOD.test(notif[0].name) ||
-        SUBSCRIBE_METHOD.test(adders[0].name);
+        this.emitObserver({ s, evt, obs, o, notif, f, adders, off, cb });
 
-      emit(
-        'Observer',
-        s,
-        0.6 + (evt ? 0.25 : 0) + (obs.length ? 0.1 : 0),
-        [
-          role('Sujet', s),
-          ...(o ? [role('Observateur', o)] : []),
-          ...obs.map((x) => role('Observateur concret', x)),
-          role('notification', s, notif[0]),
-        ],
-        [
-          `\`${s.name}.${f.f.name}\` conserve les abonnés`,
-          `\`${notif[0].name}()\` les parcourt et les appelle`,
-        ],
-        [
-          `S’abonner avec \`${sig(adders[0])}\` ; déclenché par \`${notif[0].name}()\`.`,
-          off
-            ? `Se désabonner avec \`${off.name}()\`${off === adders[0] ? ' (fonction renvoyée)' : ''}.`
-            : 'Aucun désabonnement trouvé : risque de fuite si les abonnés ont une durée de vie plus courte.',
-        ],
-        cb ? 'callbacks' : undefined,
-      );
-
-      if (o) take('Observer', o, ...obs);
-      break;
-    }
-
-    if (s.lang === 'typescript' && s.extends.some((e) => EVENT_EMITTER.test(head(e)))) {
-      const ev = [
-        ...new Set(
-          s.methods.flatMap((m) =>
-            m.calls.filter((c) => c.name === 'emit' && c.recv === 'this').map((c) => c.args[0]?.text ?? ''),
-          ),
-        ),
-      ].filter(Boolean);
-
-      if (ev.length)
-        emit(
-          'Observer',
-          s,
-          0.85,
-          [role('Sujet', s)],
-          [`étend EventEmitter et émet ${ev.slice(0, 5).join(', ')}`],
-          [`\`.on(${ev[0]}, callback)\` ; penser à \`.off(…)\`.`],
-          'EventEmitter',
-        );
-    }
-  }
-
-  // Événements applicatifs Spring : l'événement relie émetteurs et écouteurs.
-  const heard = new Map<TypeDecl, { t: TypeDecl; m: Fn }[]>();
-
-  for (const t of types.filter((x) => x.lang === 'java'))
-    for (const m of t.methods)
-      if (m.annotations.some((a) => EVENT_LISTENER_ANNOTATION.test(a.name))) {
-        const e = ix.typeIn(m.params[0]?.type, t);
-
-        if (e) (heard.get(e) ?? heard.set(e, []).get(e)!).push({ t, m });
+        if (o) this.take('Observer', o, ...obs);
+        break;
       }
 
-  for (const [e, ls] of heard) {
-    const pubs = types.filter((t) =>
-      t.methods.some(
-        (m) =>
-          m.calls.some((c) => c.name === 'publishEvent') && ix.creates(m, t.file).some((c) => c.type === e),
-      ),
-    );
-
-    emit(
-      'Observer',
-      e,
-      0.85,
-      [
-        role('Événement', e),
-        ...pubs.map((p) => role('Émetteur', p)),
-        ...ls.map((l) => role('Écouteur', l.t, l.m)),
-      ],
-      [`${ls.length} @EventListener sur ${e.name}`],
-      [
-        `Publier : \`applicationEventPublisher.publishEvent(new ${e.name}(…))\`.`,
-        `Écouter : méthode \`@EventListener\` recevant \`${e.name}\`. Synchrone par défaut, dans la transaction de l’émetteur.`,
-      ],
-      'événements Spring',
-    );
-  }
-
-  for (const o of types) {
-    if (!['class', 'struct'].includes(o.kind)) continue;
-
-    const pairs = own(o).flatMap((s) => {
-      const m = ix.typeIn(s.ret, o);
-
-      if (!m || m === o || s.params.length || !ix.creates(s, o.file).some((c) => c.type === m)) return [];
-
-      const r = own(o).find(
-        (x) =>
-          x !== s &&
-          x.params.length === 1 &&
-          ix.typeIn(x.params[0].type, o) === m &&
-          (x.assigns.length || RESTORE_METHOD.test(x.name)),
-      );
-
-      return r ? [{ s, r, m }] : [];
-    });
-
-    for (const { s, r, m } of pairs) {
-      const hint = MEMENTO_NAME.test(m.name) || SAVE_METHOD.test(s.name) || ROLLBACK_METHOD.test(r.name);
-
-      if (!hint) continue;
-      const care = types.filter((t) => t !== o && fieldsOf(t).some((f) => f.type === m));
-
-      emit(
-        'Memento',
-        o,
-        0.75 + (care.length ? 0.15 : 0),
-        [role('Créateur', o), role('Memento', m), ...care.map((c) => role('Gardien', c))],
-        [`\`${s.name}()\` crée ${m.name}, \`${r.name}()\` le relit`],
-        [`Sauver avec \`${s.name}()\`, restaurer avec \`${r.name}(…)\`.`],
-      );
-
-      take('Memento', m);
+      if (s.lang === 'typescript' && s.extends.some((e) => EVENT_EMITTER.test(head(e)))) {
+        this.detectEventEmitter(s);
+      }
     }
   }
 
-  for (const m of types.filter((t) => !t.isAbstract && t.kind !== 'enum')) {
-    if (taken.get(m.id)) continue;
-    const abs = [m, ...supers(m)];
-    const knows = fieldsOf(m).filter((f) => f.type && f.type !== m && !abs.includes(f.type));
+  private emitObserver({ s, evt, obs, o, notif, f, adders, off, cb }: EmitObserverInput): void {
+    this.emit(
+      'Observer',
+      s,
+      0.6 + (evt ? 0.25 : 0) + (obs.length ? 0.1 : 0),
+      [
+        this.role('Sujet', s),
+        ...(o ? [this.role('Observateur', o)] : []),
+        ...obs.map((x) => this.role('Observateur concret', x)),
+        this.role('notification', s, notif[0]),
+      ],
+      [
+        `\`${s.name}.${f.f.name}\` conserve les abonnés`,
+        `\`${notif[0].name}()\` les parcourt et les appelle`,
+      ],
+      [
+        `S’abonner avec \`${this.sig(adders[0])}\` ; déclenché par \`${notif[0].name}()\`.`,
+        off
+          ? `Se désabonner avec \`${off.name}()\`${off === adders[0] ? ' (fonction renvoyée)' : ''}.`
+          : 'Aucun désabonnement trouvé : risque de fuite si les abonnés ont une durée de vie plus courte.',
+      ],
+      cb ? 'callbacks' : undefined,
+    );
+  }
 
-    const col = [...new Set(knows.flatMap((f) => [f.type!, ...ix.allSubs(f.type!)]))].filter((c) =>
-      [c, ...supers(c)].some((x) => fieldsOf(x).some((f) => f.type && abs.includes(f.type))),
+  private findSubscriptions(s: TypeDecl, f: RField, o: TypeDecl | undefined, cb: boolean) {
+    const adders = s.methods.filter(
+      (m) =>
+        (m.kind === 'method' &&
+          m.params.length &&
+          this.callsOn(m, s, f.f.name).some((c) => ADD_METHOD.test(c.name))) ||
+        m.assigns.some((a) => m.kind === 'method' && a.field === f.f.name && SPREAD.test(a.value)),
+    );
+
+    const notif = s.methods.filter(
+      (m) =>
+        m.kind === 'method' &&
+        !adders.includes(m) &&
+        this.callsOn(m, s, f.f.name, true).some((c) =>
+          o && !cb
+            ? this.own(o).some((x) => x.name === c.name)
+            : !c.recv || CALLBACK_CALL.test(c.name) || OPENING_PARENTHESIS.test(c.recv ?? ''),
+        ),
+    );
+
+    return { adders, notif };
+  }
+
+  private detectEventEmitter(s: TypeDecl): void {
+    const ev = [
+      ...new Set(
+        s.methods.flatMap((m) =>
+          m.calls.filter((c) => c.name === 'emit' && c.recv === 'this').map((c) => c.args[0]?.text ?? ''),
+        ),
+      ),
+    ].filter(Boolean);
+
+    if (ev.length)
+      this.emit(
+        'Observer',
+        s,
+        0.85,
+        [this.role('Sujet', s)],
+        [`étend EventEmitter et émet ${ev.slice(0, 5).join(', ')}`],
+        [`\`.on(${ev[0]}, callback)\` ; penser à \`.off(…)\`.`],
+        'EventEmitter',
+      );
+  }
+
+  /** Événements applicatifs Spring : l'événement relie émetteurs et écouteurs. */
+  private detectSpringEvents(): void {
+    // Événements applicatifs Spring : l'événement relie émetteurs et écouteurs.
+    const heard = new Map<TypeDecl, { t: TypeDecl; m: Fn }[]>();
+
+    for (const t of this.types.filter((x) => x.lang === 'java'))
+      for (const m of t.methods)
+        if (m.annotations.some((a) => EVENT_LISTENER_ANNOTATION.test(a.name))) {
+          const e = this.ix.typeIn(m.params[0]?.type, t);
+
+          if (e) (heard.get(e) ?? heard.set(e, []).get(e)!).push({ t, m });
+        }
+
+    for (const [e, ls] of heard) {
+      const pubs = this.types.filter((t) =>
+        t.methods.some(
+          (m) =>
+            m.calls.some((c) => c.name === 'publishEvent') &&
+            this.ix.creates(m, t.file).some((c) => c.type === e),
+        ),
+      );
+
+      this.emit(
+        'Observer',
+        e,
+        0.85,
+        [
+          this.role('Événement', e),
+          ...pubs.map((p) => this.role('Émetteur', p)),
+          ...ls.map((l) => this.role('Écouteur', l.t, l.m)),
+        ],
+        [`${ls.length} @EventListener sur ${e.name}`],
+        [
+          `Publier : \`applicationEventPublisher.publishEvent(new ${e.name}(…))\`.`,
+          `Écouter : méthode \`@EventListener\` recevant \`${e.name}\`. Synchrone par défaut, dans la transaction de l’émetteur.`,
+        ],
+        'événements Spring',
+      );
+    }
+  }
+
+  private detectMementos(): void {
+    for (const o of this.types) {
+      if (!['class', 'struct'].includes(o.kind)) continue;
+
+      const pairs = this.own(o).flatMap((s) => {
+        const m = this.ix.typeIn(s.ret, o);
+
+        if (!m || m === o || s.params.length || !this.ix.creates(s, o.file).some((c) => c.type === m))
+          return [];
+
+        const r = this.own(o).find(
+          (x) =>
+            x !== s &&
+            x.params.length === 1 &&
+            this.ix.typeIn(x.params[0].type, o) === m &&
+            (x.assigns.length || RESTORE_METHOD.test(x.name)),
+        );
+
+        return r ? [{ s, r, m }] : [];
+      });
+
+      for (const { s, r, m } of pairs) {
+        const hint = MEMENTO_NAME.test(m.name) || SAVE_METHOD.test(s.name) || ROLLBACK_METHOD.test(r.name);
+
+        if (!hint) continue;
+        const care = this.types.filter((t) => t !== o && this.fieldsOf(t).some((f) => f.type === m));
+
+        this.emit(
+          'Memento',
+          o,
+          0.75 + (care.length ? 0.15 : 0),
+          [this.role('Créateur', o), this.role('Memento', m), ...care.map((c) => this.role('Gardien', c))],
+          [`\`${s.name}()\` crée ${m.name}, \`${r.name}()\` le relit`],
+          [`Sauver avec \`${s.name}()\`, restaurer avec \`${r.name}(…)\`.`],
+        );
+
+        this.take('Memento', m);
+      }
+    }
+  }
+
+  private detectMediators(): void {
+    for (const m of this.types.filter((t) => !t.isAbstract && t.kind !== 'enum')) {
+      this.detectMediator(m);
+    }
+  }
+
+  private detectMediator(m: TypeDecl): void {
+    if (this.taken.get(m.id)) return;
+    const abs = [m, ...this.supers(m)];
+    const knows = this.fieldsOf(m).filter((f) => f.type && f.type !== m && !abs.includes(f.type));
+
+    const col = [...new Set(knows.flatMap((f) => [f.type!, ...this.ix.allSubs(f.type!)]))].filter((c) =>
+      [c, ...this.supers(c)].some((x) => this.fieldsOf(x).some((f) => f.type && abs.includes(f.type))),
     );
 
     const back = col.filter((c) =>
       c.methods.some((x) =>
-        [c, ...supers(c)].some((h) =>
-          fieldsOf(h).some(
+        [c, ...this.supers(c)].some((h) =>
+          this.fieldsOf(h).some(
             (f) =>
               f.type &&
               abs.includes(f.type) &&
-              callsOn(x, h === c ? c : { ...c, fields: [...c.fields, ...h.fields] }, f.f.name).length,
+              this.callsOn(x, h === c ? c : { ...c, fields: [...c.fields, ...h.fields] }, f.f.name).length,
           ),
         ),
       ),
     );
 
-    if (new Set(col.filter((c) => !c.isAbstract)).size < 2 || !back.length) continue;
-    if (!m.methods.some((x) => knows.some((f) => callsOn(x, m, f.f.name).length))) continue;
-    const itf = supers(m).find((s) => col.some((c) => fieldsOf(c).some((f) => f.type === s)));
+    if (new Set(col.filter((c) => !c.isAbstract)).size < 2 || !back.length) return;
+    if (!m.methods.some((x) => knows.some((f) => this.callsOn(x, m, f.f.name).length))) return;
+    const itf = this.supers(m).find((s) => col.some((c) => this.fieldsOf(c).some((f) => f.type === s)));
 
-    emit(
+    this.emit(
       'Mediator',
       m,
       0.58 + (MEDIATOR_NAME.test(m.name) ? 0.25 : 0) + (itf ? 0.1 : 0),
       [
-        ...(itf ? [role('Médiateur', itf)] : []),
-        role('Médiateur concret', m),
-        ...col.map((c) => role('Collègue', c)),
+        ...(itf ? [this.role('Médiateur', itf)] : []),
+        this.role('Médiateur concret', m),
+        ...col.map((c) => this.role('Collègue', c)),
       ],
-      [`${names(col)} passent par ${m.name} et réciproquement`],
+      [`${this.names(col)} passent par ${m.name} et réciproquement`],
       [
         `Un collègue s’adresse au médiateur, jamais à un autre collègue.`,
         `Nouveau collègue : l’enregistrer auprès de \`${m.name}\`.`,
       ],
     );
 
-    take('Mediator', m, ...(itf ? [itf] : []), ...col);
+    this.take('Mediator', m, ...(itf ? [itf] : []), ...col);
   }
 
-  // ================================================================ Fabriques
+  private detectFactories(): void {
+    for (const t of this.types.filter(
+      (x) =>
+        x.isAbstract && !['Builder', 'Prototype', 'Iterator', 'Visitor'].includes(this.taken.get(x.id) ?? ''),
+    )) {
+      this.detectFactory(t);
+    }
+  }
 
-  const makes = (t: TypeDecl, m: Fn): TypeDecl | undefined => {
-    const p = ix.typeIn(m.ret, t);
+  private detectFactory(t: TypeDecl): void {
+    const subs = this.concrete(t);
 
-    return p && p !== t && p.isAbstract && !taken.has(m.ret!) ? p : undefined;
-  };
-
-  for (const t of types.filter(
-    (x) => x.isAbstract && !['Builder', 'Prototype', 'Iterator', 'Visitor'].includes(taken.get(x.id) ?? ''),
-  )) {
-    const subs = concrete(t);
-
-    const slots = pub(t)
+    const slots = this.pub(t)
       .filter((m) => m.isAbstract)
       .map((m) => {
-        const p = makes(t, m);
+        const p = this.makes(t, m);
 
         const by = subs.filter((s) =>
-          pub(s).some(
+          this.pub(s).some(
             (x) =>
               x.name === m.name &&
-              ix.creates(x, s.file).some((c) => !p || c.type === p || ix.isSub(c.type, p)),
+              this.ix.creates(x, s.file).some((c) => !p || c.type === p || this.ix.isSub(c.type, p)),
           ),
         );
 
@@ -1151,9 +1182,49 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       })
       .filter((x) => x.p && x.by.length);
 
-    if (!slots.length) continue;
+    if (!slots.length) return;
     const products = [...new Set(slots.map((s) => s.p!))];
 
+    const conc = this.collectProducts(slots);
+
+    if (products.length >= 2) {
+      this.detectAbstractFactory({ subs, t, products, conc, slots });
+    } else {
+      this.emitFactoryMethod(t, slots, products, conc);
+    }
+  }
+
+  private emitFactoryMethod(
+    t: TypeDecl,
+    slots: { m: Fn; p: TypeDecl | undefined; by: TypeDecl[] }[],
+    products: TypeDecl[],
+    conc: TypeDecl[],
+  ): void {
+    const uses = t.methods.find((m) => !m.isAbstract && m.calls.some((c) => c.name === slots[0].m.name));
+
+    this.emit(
+      'Factory Method',
+      t,
+      0.65 + (uses ? 0.2 : 0) + (slots[0].by.length > 1 ? 0.1 : 0) + (CREATOR_NAME.test(t.name) ? 0.05 : 0),
+      [
+        this.role('Créateur', t),
+        ...slots[0].by.map((s) => this.role('Créateur concret', s)),
+        ...products.map((p) => this.role('Produit', p)),
+        ...conc.map((p) => this.role('Produit concret', p)),
+      ],
+      [
+        `\`${this.sig(slots[0].m)}\` redéfinie par ${this.names(slots[0].by)}`,
+        ...(uses ? [`utilisée par \`${uses.name}()\``] : []),
+      ],
+      [
+        `Nouveau produit : ${this.implVerb(products[0])} \`${products[0].name}\`, puis un créateur qui redéfinit \`${slots[0].m.name}()\`.`,
+      ],
+    );
+
+    this.take('Factory Method', t, ...slots[0].by);
+  }
+
+  private collectProducts(slots: { m: Fn; p: TypeDecl | undefined; by: TypeDecl[] }[]): TypeDecl[] {
     const conc = [
       ...new Set(
         slots.flatMap((s) =>
@@ -1161,122 +1232,122 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
             b.methods
               .filter((x) => x.name === s.m.name)
               .flatMap((x) =>
-                ix
+                this.ix
                   .creates(x, b.file)
                   .map((c) => c.type)
-                  .filter((c) => ix.isSub(c, s.p!)),
+                  .filter((c) => this.ix.isSub(c, s.p!)),
               ),
           ),
         ),
       ),
     ];
 
-    if (products.length >= 2) {
-      const chooser = [...ix.units()].find(
-        (u) =>
-          !subs.includes(u.type!) &&
-          new Set(
-            ix
-              .creates(u.fn, u.file.path)
-              .map((c) => c.type)
-              .filter((c) => subs.includes(c)),
-          ).size > 1,
-      );
+    return conc;
+  }
 
-      const missing = [
-        ...(subs.length < 2 ? [`Une deuxième famille : seule ${names(subs)} réalise \`${t.name}\`.`] : []),
-        ...(chooser ? [] : ['L’endroit qui choisit la famille : aucun code vu ne crée l’une ou l’autre.']),
-      ];
+  private detectAbstractFactory({ subs, t, products, conc, slots }: DetectAbstractFactoryInput): void {
+    const chooser = [...this.ix.units()].find(
+      (u) =>
+        !subs.includes(u.type!) &&
+        new Set(
+          this.ix
+            .creates(u.fn, u.file.path)
+            .map((c) => c.type)
+            .filter((c) => subs.includes(c)),
+        ).size > 1,
+    );
 
-      emit(
-        'Abstract Factory',
-        t,
-        0.8 + (subs.length > 1 ? 0.15 : 0),
-        [
-          role('Fabrique abstraite', t),
-          ...subs.map((s) => role('Fabrique concrète', s)),
-          ...products.map((p) => role('Produit abstrait', p)),
-          ...conc.map((p) => role('Produit concret', p)),
-          ...(chooser
-            ? [
-                {
-                  role: 'Choix de la famille',
-                  typeId: chooser.type?.id,
-                  name: chooser.type ? `${chooser.type.name}.${chooser.fn.name}` : chooser.fn.name,
-                  loc: { file: chooser.file.path, line: chooser.fn.line },
-                },
-              ]
-            : []),
-        ],
-        [
-          `${slots.length} méthodes de création : ${slots.map((s) => `${s.m.name}() → ${s.p!.name}`).join(', ')}`,
-        ],
-        [
-          `Choisir une fabrique (${names(subs)}) au démarrage et l’injecter sous le type \`${t.name}\`.`,
-          `Nouvelle famille : ${implVerb(t)} \`${t.name}\` et fournir ${products.length} produits.`,
-        ],
-        undefined,
-        { missing },
-      );
+    this.emitAbstractFactory({ subs, t, chooser, products, conc, slots });
 
-      take('Abstract Factory', t, ...subs);
-    } else {
-      const uses = t.methods.find((m) => !m.isAbstract && m.calls.some((c) => c.name === slots[0].m.name));
+    this.take('Abstract Factory', t, ...subs);
+  }
 
-      emit(
-        'Factory Method',
-        t,
-        0.65 + (uses ? 0.2 : 0) + (slots[0].by.length > 1 ? 0.1 : 0) + (CREATOR_NAME.test(t.name) ? 0.05 : 0),
-        [
-          role('Créateur', t),
-          ...slots[0].by.map((s) => role('Créateur concret', s)),
-          ...products.map((p) => role('Produit', p)),
-          ...conc.map((p) => role('Produit concret', p)),
-        ],
-        [
-          `\`${sig(slots[0].m)}\` redéfinie par ${names(slots[0].by)}`,
-          ...(uses ? [`utilisée par \`${uses.name}()\``] : []),
-        ],
-        [
-          `Nouveau produit : ${implVerb(products[0])} \`${products[0].name}\`, puis un créateur qui redéfinit \`${slots[0].m.name}()\`.`,
-        ],
-      );
+  private emitAbstractFactory({ subs, t, chooser, products, conc, slots }: EmitAbstractFactoryInput): void {
+    const missing = this.missingFamilies(subs, t, chooser);
 
-      take('Factory Method', t, ...slots[0].by);
+    this.emit(
+      'Abstract Factory',
+      t,
+      0.8 + (subs.length > 1 ? 0.15 : 0),
+      [
+        this.role('Fabrique abstraite', t),
+        ...subs.map((s) => this.role('Fabrique concrète', s)),
+        ...products.map((p) => this.role('Produit abstrait', p)),
+        ...conc.map((p) => this.role('Produit concret', p)),
+        ...(chooser
+          ? [
+              {
+                role: 'Choix de la famille',
+                typeId: chooser.type?.id,
+                name: chooser.type ? `${chooser.type.name}.${chooser.fn.name}` : chooser.fn.name,
+                loc: { file: chooser.file.path, line: chooser.fn.line },
+              },
+            ]
+          : []),
+      ],
+      [
+        `${slots.length} méthodes de création : ${slots.map((s) => `${s.m.name}() → ${s.p!.name}`).join(', ')}`,
+      ],
+      [
+        `Choisir une fabrique (${this.names(subs)}) au démarrage et l’injecter sous le type \`${t.name}\`.`,
+        `Nouvelle famille : ${this.implVerb(t)} \`${t.name}\` et fournir ${products.length} produits.`,
+      ],
+      undefined,
+      { missing },
+    );
+  }
+
+  private missingFamilies(
+    subs: TypeDecl[],
+    t: TypeDecl,
+    chooser: { file: FileFacts; fn: Fn; type?: TypeDecl } | undefined,
+  ): string[] {
+    const missing = [
+      ...(subs.length < 2 ? [`Une deuxième famille : seule ${this.names(subs)} réalise \`${t.name}\`.`] : []),
+      ...(chooser ? [] : ['L’endroit qui choisit la famille : aucun code vu ne crée l’une ou l’autre.']),
+    ];
+
+    return missing;
+  }
+
+  /** Fabrique paramétrée : une fonction choisit parmi plusieurs classes concrètes. */
+  private detectParameterizedFactories(): void {
+    // Fabrique paramétrée : une fonction choisit parmi plusieurs classes concrètes.
+    const choosers: { name: string; fn: Fn; file: string; t?: TypeDecl }[] = [];
+
+    for (const u of this.ix.units())
+      if (u.fn.kind !== 'constructor' && u.fn.kind !== 'module' && u.fn.ret)
+        choosers.push({
+          name: u.type ? `${u.type.name}.${u.fn.name}` : u.fn.name,
+          fn: u.fn,
+          file: u.file.path,
+          t: u.type,
+        });
+
+    for (const c of choosers) {
+      this.detectParameterizedFactory(c);
     }
   }
 
-  // Fabrique paramétrée : une fonction choisit parmi plusieurs classes concrètes.
-  const choosers: { name: string; fn: Fn; file: string; t?: TypeDecl }[] = [];
-
-  for (const u of ix.units())
-    if (u.fn.kind !== 'constructor' && u.fn.kind !== 'module' && u.fn.ret)
-      choosers.push({
-        name: u.type ? `${u.type.name}.${u.fn.name}` : u.fn.name,
-        fn: u.fn,
-        file: u.file.path,
-        t: u.type,
-      });
-
-  for (const c of choosers) {
-    const p = ix.typeIn(c.fn.ret, c.t ?? { file: c.file });
+  private detectParameterizedFactory(c: { name: string; fn: Fn; file: string; t?: TypeDecl }): void {
+    const p = this.ix.typeIn(c.fn.ret, c.t ?? { file: c.file });
 
     if (
       !p?.isAbstract ||
-      (c.t && ['Abstract Factory', 'Factory Method', 'Builder'].includes(taken.get(c.t.id) ?? ''))
+      (c.t && ['Abstract Factory', 'Factory Method', 'Builder'].includes(this.taken.get(c.t.id) ?? ''))
     )
-      continue;
+      return;
 
     const made = [
       ...new Set(
-        ix
+        this.ix
           .creates(c.fn, c.file)
           .map((x) => x.type)
-          .filter((x) => ix.isSub(x, p)),
+          .filter((x) => this.ix.isSub(x, p)),
       ),
     ];
 
-    if (made.length < 2 || !BRANCHING.test(c.fn.body)) continue;
+    if (made.length < 2 || !BRANCHING.test(c.fn.body)) return;
 
     const holder: PatternRole = {
       role: 'Fabrique',
@@ -1285,49 +1356,43 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       loc: { file: c.file, line: c.fn.line },
     };
 
-    emit(
+    this.emit(
       'Factory Method',
       p,
       0.8 + (FACTORY_CALL.test(c.name) ? 0.1 : 0),
-      [holder, role('Produit', p), ...made.map((m) => role('Produit concret', m))],
-      [`\`${c.name}()\` choisit entre ${names(made)}`],
+      [holder, this.role('Produit', p), ...made.map((m) => this.role('Produit concret', m))],
+      [`\`${c.name}()\` choisit entre ${this.names(made)}`],
       [
         `Obtenir l’objet par \`${c.name}(${c.fn.params.map((x) => x.name).join(', ')})\`, jamais par \`new\`.`,
-        `Nouvelle variante : ${implVerb(p)} \`${p.name}\` et ajouter un cas dans \`${c.name}\`.`,
+        `Nouvelle variante : ${this.implVerb(p)} \`${p.name}\` et ajouter un cas dans \`${c.name}\`.`,
       ],
       'fabrique paramétrée',
     );
   }
 
-  // La même idée sans classes : des objets qui réunissent chacun une version de chaque pièce.
-  for (const k of shapes.kits()) {
+  /** La même idée que l'Abstract Factory, sans classes : des objets qui réunissent chacun une version de chaque pièce. */
+  private detectObjectFamilies(): void {
+    // La même idée sans classes : des objets qui réunissent chacun une version de chaque pièce.
+    for (const k of this.shapes.kits()) {
+      this.emitObjectFamily(k);
+    }
+  }
+
+  private emitObjectFamily(k: Kit): void {
     const contracts = k.families[0].parts.map((p) => p.contract);
     const s = k.subject;
 
-    emit(
+    this.emit(
       'Abstract Factory',
       s,
       0.85,
+      this.familyRoles(s, k, contracts),
       [
-        { role: 'Famille abstraite', typeId: s.id, name: s.name, loc: s.loc },
-        ...k.families.map((f) => ({ role: 'Famille', name: f.name, loc: f.loc })),
-        ...contracts.map((c) => role('Pièce', c)),
-        ...k.families.flatMap((f) =>
-          f.parts.map((p) => ({
-            role: 'Pièce concrète',
-            typeId: p.variant.typeId,
-            name: p.variant.name,
-            loc: p.variant.loc,
-          })),
-        ),
-        ...(k.chooser ? [{ role: 'Choix de la famille', ...k.chooser }] : []),
-      ],
-      [
-        `${k.families.length} familles (${k.families.map((f) => `\`${f.name}\``).join(', ')}) fournissent les mêmes ${contracts.length} pièces : ${names(contracts)}`,
+        `${k.families.length} familles (${k.families.map((f) => `\`${f.name}\``).join(', ')}) fournissent les mêmes ${contracts.length} pièces : ${this.names(contracts)}`,
         ...(k.chooser ? [`\`${k.chooser.name}()\` choisit la famille`] : []),
       ],
       [
-        `Nouvelle famille : fournir ${names(contracts)}, puis l’ajouter à côté des autres.`,
+        `Nouvelle famille : fournir ${this.names(contracts)}, puis l’ajouter à côté des autres.`,
         'Ne jamais mélanger les pièces de deux familles.',
       ],
       'objets',
@@ -1346,68 +1411,66 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       },
     );
 
-    take('Abstract Factory', ...contracts);
+    this.take('Abstract Factory', ...contracts);
   }
 
-  // ================================================================ State / Strategy / Bridge
+  private familyRoles(
+    s: { id?: string; name: string; project: string; loc: Loc },
+    k: Kit,
+    contracts: TypeDecl[],
+  ): { role: string; name: string; loc: Loc }[] {
+    return [
+      { role: 'Famille abstraite', typeId: s.id, name: s.name, loc: s.loc },
+      ...k.families.map((f) => ({ role: 'Famille', name: f.name, loc: f.loc })),
+      ...contracts.map((c) => this.role('Pièce', c)),
+      ...k.families.flatMap((f) =>
+        f.parts.map((p) => ({
+          role: 'Pièce concrète',
+          typeId: p.variant.typeId,
+          name: p.variant.name,
+          loc: p.variant.loc,
+        })),
+      ),
+      ...(k.chooser ? [{ role: 'Choix de la famille', ...k.chooser }] : []),
+    ];
+  }
 
-  for (const s of types.filter((x) => x.isAbstract || shapes.objectsOf(x).length > 1)) {
-    const impl = concrete(s);
-    const objects = shapes.objectsOf(s);
-    const busy = taken.get(s.id);
+  /** State, Bridge et Strategy : une abstraction qui a plusieurs réalisations, et ceux qui s'en servent. */
+  private detectAlternatives(): void {
+    // ================================================================ State / Strategy / Bridge
+
+    for (const s of this.types.filter((x) => x.isAbstract || this.shapes.objectsOf(x).length > 1)) {
+      this.detectAlternative(s);
+    }
+  }
+
+  private detectAlternative(s: TypeDecl): void {
+    const impl = this.concrete(s);
+    const objects = this.shapes.objectsOf(s);
+    const busy = this.taken.get(s.id);
 
     // Deux branches au moins : une chaîne d'héritage unique n'offre pas d'alternatives.
-    if (impl.length + objects.length < 2 || ix.subs(s).length + objects.length < 2 || !own(s).length || busy)
-      continue;
-    const ctx: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[] = [];
+    if (
+      impl.length + objects.length < 2 ||
+      this.ix.subs(s).length + objects.length < 2 ||
+      !this.own(s).length ||
+      busy
+    )
+      return;
+    const ctx = this.findContexts(s);
 
-    for (const t of types) {
-      if (t === s || ix.isSub(t, s)) continue;
-      const f = fieldsOf(t).find((x) => x.type === s);
+    const users = this.shapes.usersOf(s).filter((u) => !ctx.some((c) => c.t === u.type));
 
-      if (f) {
-        const all = [t, ...ix.allSubs(t)];
-
-        const call =
-          all
-            .flatMap((x) => x.methods)
-            .flatMap((m) => callsOn(m, { ...t }, f.f.name))
-            .find((c) => own(s).some((o) => o.name === c.name)) ??
-          // Map<Type, Strategy>.get(k).apply()
-          t.methods
-            .flatMap((m) => m.calls)
-            .find((c) => own(s).some((o) => o.name === c.name) && f.many && c.recv?.includes(f.f.name));
-
-        const reassign = t.methods.find(
-          (m) => m.kind === 'method' && m.assigns.some((a) => a.field === f.f.name),
-        );
-
-        if (call) ctx.push({ t, f, call: call.name, reassign, sub: ix.subs(t).length > 0 });
-      } else {
-        const m = t.methods.find((x) =>
-          x.params.some(
-            (p) =>
-              ix.typeIn(p.type, t) === s &&
-              x.calls.some((c) => c.recv === p.name && own(s).some((o) => o.name === c.name)),
-          ),
-        );
-
-        if (m) ctx.push({ t, call: m.name, sub: false });
-      }
-    }
-
-    const users = shapes.usersOf(s).filter((u) => !ctx.some((c) => c.t === u.type));
-
-    if (!ctx.length && !users.length) continue;
+    if (!ctx.length && !users.length) return;
 
     const back = impl.filter((i) =>
       i.methods.some(
         (m) =>
-          ix.typeIn(m.ret, i) === s ||
-          ix.creates(m, i.file).some((c) => impl.includes(c.type)) ||
+          this.ix.typeIn(m.ret, i) === s ||
+          this.ix.creates(m, i.file).some((c) => impl.includes(c.type)) ||
           m.params.some(
             (p) =>
-              ctx.some((c) => ix.typeIn(p.type, i) === c.t) &&
+              ctx.some((c) => this.ix.typeIn(p.type, i) === c.t) &&
               m.calls.some((c) => c.recv === p.name && TRANSITION_CALL.test(c.name)),
           ),
       ),
@@ -1416,48 +1479,27 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
     const st = ctx.find((c) => c.reassign && (back.length || STATE_NAME_OR_STATUS.test(s.name)));
 
     if (st) {
-      emit(
-        'State',
-        st.t,
-        0.65 + (STATE_NAME.test(s.name) ? 0.2 : 0) + (back.length ? 0.1 : 0),
-        [role('Contexte', st.t), role('État', s), ...impl.map((i) => role('État concret', i))],
-        [
-          `\`${st.reassign!.name}()\` remplace \`${st.f!.f.name}\``,
-          ...(back.length ? [`transitions décidées dans ${names(back)}`] : []),
-        ],
-        [
-          `Appeler \`${st.t.name}\` : il délègue à l’état courant.`,
-          `Nouvel état : ${implVerb(s)} \`${s.name}\` et revoir les transitions entrantes.`,
-        ],
-      );
+      this.emitState(st, s, back, impl);
 
-      take('State', s, ...impl);
-      continue;
+      this.take('State', s, ...impl);
+
+      return;
     }
 
     const br = ctx.find((c) => c.sub && c.f && !c.f.many && (c.t.isAbstract || c.t.kind === 'class'));
 
-    if (br && ix.subs(br.t).length && !taken.has(br.t.id)) {
-      const ref = ix.allSubs(br.t);
+    if (br && this.ix.subs(br.t).length && !this.taken.has(br.t.id)) {
+      this.emitBridge(br, s, impl);
 
-      emit(
-        'Bridge',
-        br.t,
-        0.6 + (ref.length > 1 ? 0.15 : 0) + (br.t.isAbstract ? 0.05 : 0),
-        [
-          role('Abstraction', br.t),
-          ...ref.map((r) => role('Abstraction raffinée', r)),
-          role('Implémentation', s),
-          ...impl.map((i) => role('Implémentation concrète', i)),
-        ],
-        [`\`${br.t.name}.${br.f!.f.name}\` relie deux hiérarchies (${ref.length} × ${impl.length})`],
-        [`Combiner librement une abstraction (${names(ref, 2)}) et une implémentation (${names(impl, 2)}).`],
-      );
+      this.take('Bridge', s, br.t);
 
-      take('Bridge', s, br.t);
-      continue;
+      return;
     }
 
+    this.emitAlternatives({ s, ctx, impl, objects, users });
+  }
+
+  private emitAlternatives({ s, ctx, impl, objects, users }: EmitAlternativesInput): void {
     const algo = STRATEGY_NAME.test(s.name);
 
     const port = PORT_NAME.test(s.name);
@@ -1465,27 +1507,25 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
     const real = [...impl.filter((i) => !isDouble(i)), ...objects];
 
     // Une seule vraie variante derrière un port : c'est un port, dit ailleurs. Rien à signaler ici.
-    if (real.length < 2 && port) continue;
+    if (real.length < 2 && port) return;
+    this.emitStrategy({ ctx, users, objects, s, algo, real, impl, reg });
+
+    this.take('Strategy', s, ...impl);
+  }
+
+  private emitStrategy({ ctx, users, objects, s, algo, real, impl, reg }: EmitStrategyInput): void {
     const first = ctx[0] ? { name: ctx[0].t.name, method: ctx[0].call } : users[0];
     const mixed = objects.length || users.some((u) => !u.type);
 
-    const uses = [
-      ...ctx.map((c) => role('Contexte', c.t)),
-      ...users.map((u): PatternRole => ({
-        role: 'Contexte',
-        typeId: u.type?.id,
-        name: u.type?.name ?? u.name,
-        loc: u.loc,
-      })),
-    ];
+    const uses = this.strategyUsers(ctx, users);
 
-    emit(
+    this.emit(
       'Strategy',
       s,
-      0.7 + (algo ? 0.15 : 0) + (own(s).length <= 2 ? 0.05 : 0) + (real.length > 2 ? 0.05 : 0),
+      0.7 + (algo ? 0.15 : 0) + (this.own(s).length <= 2 ? 0.05 : 0) + (real.length > 2 ? 0.05 : 0),
       [
-        role('Stratégie', s),
-        ...impl.map((i) => role(isDouble(i) ? 'Double de test' : 'Stratégie concrète', i)),
+        this.role('Stratégie', s),
+        ...impl.map((i) => this.role(isDouble(i) ? 'Double de test' : 'Stratégie concrète', i)),
         ...objects.map((o): PatternRole => ({ role: 'Stratégie concrète', name: o.name, loc: o.loc })),
         ...uses,
       ],
@@ -1494,7 +1534,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
         `\`${first.name}\` appelle \`${first.method}()\` via l’abstraction`,
       ],
       [
-        `Nouvelle variante : ${implVerb(s)} \`${s.name}\` (${sigs(s)}).`,
+        `Nouvelle variante : ${this.implVerb(s)} \`${s.name}\` (${this.sigs(s)}).`,
         reg
           ? KEYED.test(reg.f!.f.type)
             ? `L’enregistrer dans \`${reg.t.name}.${reg.f!.f.name}\`, où se fait le choix par clé.`
@@ -1502,41 +1542,155 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
           : `La fournir à \`${first.name}\`${ctx[0]?.f ? ' à la construction' : ''}.`,
       ],
       reg ? 'registre' : undefined,
-      {
-        ...(real.length < 2
-          ? {
-              missing: [
-                `Une deuxième vraie variante : ${names(impl.filter(isDouble))} ne sert qu’aux tests.`,
-              ],
-            }
-          : {}),
-        ...(mixed
-          ? {
-              relations: [
-                ...[...new Set(uses.map((u) => u.name))].map((from) => ({
-                  from,
-                  to: s.name,
-                  kind: 'utilise' as const,
-                })),
-                ...[...impl, ...objects].map((v) => ({ from: v.name, to: s.name, kind: 'réalise' as const })),
-              ],
-            }
-          : {}),
-      },
+      this.strategyDetails({ real, impl, mixed, uses, s, objects }),
     );
-
-    take('Strategy', s, ...impl);
   }
 
-  // ================================================================ Template Method, Adapter, Facade, Flyweight
+  private strategyDetails({ real, impl, mixed, uses, s, objects }: StrategyDetailsInput) {
+    return {
+      ...(real.length < 2
+        ? {
+            missing: [
+              `Une deuxième vraie variante : ${this.names(impl.filter(isDouble))} ne sert qu’aux tests.`,
+            ],
+          }
+        : {}),
+      ...(mixed
+        ? {
+            relations: [
+              ...[...new Set(uses.map((u) => u.name))].map((from) => ({
+                from,
+                to: s.name,
+                kind: 'utilise' as const,
+              })),
+              ...[...impl, ...objects].map((v) => ({ from: v.name, to: s.name, kind: 'réalise' as const })),
+            ],
+          }
+        : {}),
+    };
+  }
 
-  for (const t of types.filter(
-    (x) =>
-      x.isAbstract &&
-      (x.kind === 'class' || x.kind === 'trait' || (x.kind === 'interface' && x.lang === 'java')),
-  )) {
+  private strategyUsers(
+    ctx: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[],
+    users: User[],
+  ): PatternRole[] {
+    const uses = [
+      ...ctx.map((c) => this.role('Contexte', c.t)),
+      ...users.map((u): PatternRole => ({
+        role: 'Contexte',
+        typeId: u.type?.id,
+        name: u.type?.name ?? u.name,
+        loc: u.loc,
+      })),
+    ];
+
+    return uses;
+  }
+
+  private findContexts(
+    s: TypeDecl,
+  ): { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[] {
+    const ctx: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean }[] = [];
+
+    for (const t of this.types) {
+      if (t === s || this.ix.isSub(t, s)) continue;
+      const f = this.fieldsOf(t).find((x) => x.type === s);
+
+      if (f) {
+        const all = [t, ...this.ix.allSubs(t)];
+
+        const call =
+          all
+            .flatMap((x) => x.methods)
+            .flatMap((m) => this.callsOn(m, { ...t }, f.f.name))
+            .find((c) => this.own(s).some((o) => o.name === c.name)) ??
+          // Map<Type, Strategy>.get(k).apply()
+          t.methods
+            .flatMap((m) => m.calls)
+            .find((c) => this.own(s).some((o) => o.name === c.name) && f.many && c.recv?.includes(f.f.name));
+
+        const reassign = t.methods.find(
+          (m) => m.kind === 'method' && m.assigns.some((a) => a.field === f.f.name),
+        );
+
+        if (call) ctx.push({ t, f, call: call.name, reassign, sub: this.ix.subs(t).length > 0 });
+      } else {
+        const m = t.methods.find((x) =>
+          x.params.some(
+            (p) =>
+              this.ix.typeIn(p.type, t) === s &&
+              x.calls.some((c) => c.recv === p.name && this.own(s).some((o) => o.name === c.name)),
+          ),
+        );
+
+        if (m) ctx.push({ t, call: m.name, sub: false });
+      }
+    }
+
+    return ctx;
+  }
+
+  private emitBridge(
+    br: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean },
+    s: TypeDecl,
+    impl: TypeDecl[],
+  ): void {
+    const ref = this.ix.allSubs(br.t);
+
+    this.emit(
+      'Bridge',
+      br.t,
+      0.6 + (ref.length > 1 ? 0.15 : 0) + (br.t.isAbstract ? 0.05 : 0),
+      [
+        this.role('Abstraction', br.t),
+        ...ref.map((r) => this.role('Abstraction raffinée', r)),
+        this.role('Implémentation', s),
+        ...impl.map((i) => this.role('Implémentation concrète', i)),
+      ],
+      [`\`${br.t.name}.${br.f!.f.name}\` relie deux hiérarchies (${ref.length} × ${impl.length})`],
+      [
+        `Combiner librement une abstraction (${this.names(ref, 2)}) et une implémentation (${this.names(impl, 2)}).`,
+      ],
+    );
+  }
+
+  private emitState(
+    st: { t: TypeDecl; f?: RField; call?: string; reassign?: Fn; sub: boolean },
+    s: TypeDecl,
+    back: TypeDecl[],
+    impl: TypeDecl[],
+  ): void {
+    this.emit(
+      'State',
+      st.t,
+      0.65 + (STATE_NAME.test(s.name) ? 0.2 : 0) + (back.length ? 0.1 : 0),
+      [this.role('Contexte', st.t), this.role('État', s), ...impl.map((i) => this.role('État concret', i))],
+      [
+        `\`${st.reassign!.name}()\` remplace \`${st.f!.f.name}\``,
+        ...(back.length ? [`transitions décidées dans ${this.names(back)}`] : []),
+      ],
+      [
+        `Appeler \`${st.t.name}\` : il délègue à l’état courant.`,
+        `Nouvel état : ${this.implVerb(s)} \`${s.name}\` et revoir les transitions entrantes.`,
+      ],
+    );
+  }
+
+  private detectTemplateMethods(): void {
+    // ================================================================ Template Method, Adapter, Facade, Flyweight
+
+    for (const t of this.types.filter(
+      (x) =>
+        x.isAbstract &&
+        (x.kind === 'class' || x.kind === 'trait' || (x.kind === 'interface' && x.lang === 'java')),
+    )) {
+      this.detectTemplateMethod(t);
+    }
+  }
+
+  private detectTemplateMethod(t: TypeDecl): void {
     const hooks = new Set(t.methods.filter((m) => m.isAbstract && m.kind === 'method').map((m) => m.name));
-    const factory = taken.get(t.id) === 'Factory Method';
+    const factory = this.taken.get(t.id) === 'Factory Method';
 
     const tpl = t.methods
       .map((m) => ({
@@ -1554,68 +1708,70 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       .filter((x) => x.h.length)
       .sort((a, b) => b.h.length - a.h.length)[0];
 
-    const subs = concrete(t);
+    const subs = this.concrete(t);
 
     if (!tpl || !subs.length || (factory && tpl.h.length < 2) || (t.kind !== 'class' && tpl.h.length < 2))
-      continue;
+      return;
 
-    emit(
+    this.emit(
       'Template Method',
       t,
       0.7 + (tpl.h.length > 1 ? 0.15 : 0) + (subs.length > 1 ? 0.1 : 0),
-      [role('Modèle', t), role('squelette', t, tpl.m), ...subs.map((s) => role('Variante', s))],
+      [
+        this.role('Modèle', t),
+        this.role('squelette', t, tpl.m),
+        ...subs.map((s) => this.role('Variante', s)),
+      ],
       [`\`${tpl.m.name}()\` enchaîne ${tpl.h.map((h) => `\`${h}()\``).join(', ')}`],
       [
         `Appeler \`${tpl.m.name}(…)\` sur une variante.`,
-        `Nouvelle variante : ${implVerb(t)} \`${t.name}\` et fournir ${tpl.h.map((h) => `\`${h}()\``).join(', ')} sans toucher au squelette.`,
+        `Nouvelle variante : ${this.implVerb(t)} \`${t.name}\` et fournir ${tpl.h.map((h) => `\`${h}()\``).join(', ')} sans toucher au squelette.`,
       ],
     );
   }
 
-  const PRIM = VALUE_TYPE;
+  private detectAdapters(): void {
+    for (const a of this.types.filter((t) => !t.isAbstract && ['class', 'struct'].includes(t.kind))) {
+      this.detectAdapter(a);
+    }
+  }
 
-  for (const a of types.filter((t) => !t.isAbstract && ['class', 'struct'].includes(t.kind))) {
-    const target = supers(a).find((s) => s.isAbstract && own(s).length);
+  private detectAdapter(a: TypeDecl): void {
+    const target = this.supers(a).find((s) => s.isAbstract && this.own(s).length);
 
     if (
       !target ||
-      ['Decorator', 'Proxy', 'Composite', 'Chain of Responsibility'].includes(taken.get(a.id) ?? '')
+      ['Decorator', 'Proxy', 'Composite', 'Chain of Responsibility'].includes(this.taken.get(a.id) ?? '')
     )
-      continue;
+      return;
 
-    const fs = fieldsOf(a).filter(
-      (f) => !f.many && !f.f.isStatic && !PRIM.test(head(f.f.type)) && head(f.f.type),
+    const fs = this.fieldsOf(a).filter(
+      (f) => !f.many && !f.f.isStatic && !this.PRIM.test(head(f.f.type)) && head(f.f.type),
     );
 
-    const cand = fs
-      .map((f) => {
-        const ms = pub(a).filter(
-          (m) => own(target).some((o) => o.name === m.name) && callsOn(m, a, f.f.name).length,
-        );
-
-        return { f, ms, renamed: ms.some((m) => callsOn(m, a, f.f.name).some((c) => c.name !== m.name)) };
-      })
-      .filter(
-        (x) => x.ms.length && x.renamed && x.f.type !== target && !(x.f.type && ix.isSub(x.f.type, target)),
-      );
+    const cand = this.findDelegates(fs, a, target);
 
     const named = ADAPTER_NAME.test(a.name);
     const ext = cand[0] && !cand[0].f.type;
     const thin = cand[0] && cand[0].ms.every((m) => m.endLine - m.line < 12);
 
-    if (cand.length !== 1 && !(named && cand.length)) continue;
-    const tot = own(target).filter((o) => pub(a).some((m) => m.name === o.name)).length;
+    if (cand.length !== 1 && !(named && cand.length)) return;
+    this.emitAdapter({ target, a, cand, named, ext, thin });
+  }
+
+  private emitAdapter({ target, a, cand, named, ext, thin }: EmitAdapterInput): void {
+    const tot = this.own(target).filter((o) => this.pub(a).some((m) => m.name === o.name)).length;
     const full = cand[0].ms.length === tot;
 
-    emit(
+    this.emit(
       'Adapter',
       a,
       0.3 + (named ? 0.4 : 0) + (ext ? 0.12 : 0) + (full && thin ? 0.12 : 0),
       [
-        role('Cible', target),
-        role('Adaptateur', a),
+        this.role('Cible', target),
+        this.role('Adaptateur', a),
         ...(cand[0].f.type
-          ? [role('Adapté', cand[0].f.type)]
+          ? [this.role('Adapté', cand[0].f.type)]
           : [
               {
                 role: 'Adapté (externe)',
@@ -1633,56 +1789,91 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
     );
   }
 
-  const fronts = shapes.fronts();
+  private findDelegates(
+    fs: RField[],
+    a: TypeDecl,
+    target: TypeDecl,
+  ): { f: RField; ms: Fn[]; renamed: boolean }[] {
+    const cand = fs
+      .map((f) => {
+        const ms = this.pub(a).filter(
+          (m) => this.own(target).some((o) => o.name === m.name) && this.callsOn(m, a, f.f.name).length,
+        );
 
-  for (const f of fronts) {
-    const s = f.subject;
-    const callers = [...new Map(f.callers.map((c) => [c.name, c])).values()];
+        return {
+          f,
+          ms,
+          renamed: ms.some((m) => this.callsOn(m, a, f.f.name).some((c) => c.name !== m.name)),
+        };
+      })
+      .filter(
+        (x) =>
+          x.ms.length && x.renamed && x.f.type !== target && !(x.f.type && this.ix.isSub(x.f.type, target)),
+      );
 
-    emit(
-      'Facade',
-      s,
-      0.7 + (f.folders.length > 3 ? 0.1 : 0) + (callers.length > 1 ? 0.05 : 0),
-      [
-        { role: 'Façade', typeId: s.id, name: s.name, loc: s.loc },
-        ...f.folders.map((d) => ({ role: 'Sous-système', name: d.name, loc: d.loc })),
-        ...callers.slice(0, 8).map((c) => ({ role: 'Appelant', ...c })),
-      ],
-      [
-        `\`${s.name}\` coordonne ${f.folders.length} dossiers (${f.folders
-          .map((d) => d.name)
-          .slice(0, 5)
-          .join(', ')})`,
-        `${callers.length} appelant${callers.length > 1 ? 's' : ''} dans d’autres ${ix.projects.filter((p) => p.files).length > 1 ? 'modules' : 'dossiers'}`,
-      ],
-      [`Point d’entrée : \`${s.name}\`.`, 'Éviter d’appeler directement les dossiers qu’elle coordonne.'],
-      undefined,
-      {
-        ...(f.around.length
-          ? {
-              missing: [
-                `Des appelants qui s’en contentent : ils passent aussi directement par ${f.around.slice(0, 4).join(', ')}.`,
-              ],
-            }
-          : {}),
-        relations: [
-          ...callers.slice(0, 8).map((c) => ({ from: c.name, to: s.name, kind: 'utilise' as const })),
-          ...f.folders.map((d) => ({ from: s.name, to: d.name, kind: 'utilise' as const })),
-        ],
-      },
-    );
+    return cand;
   }
 
-  const fronting = new Set(fronts.map((f) => f.subject.id));
+  private detectFacades(): void {
+    const fronts = this.shapes.fronts();
 
-  for (const t of types.filter(
-    (x) =>
-      ['class', 'struct'].includes(x.kind) &&
-      !taken.has(x.id) &&
-      !fronting.has(x.id) &&
-      !x.annotations.some((a) => CONTROLLER_ANNOTATION.test(a.name)),
-  )) {
-    const sub = fieldsOf(t).filter(
+    this.reportFronts(fronts);
+
+    const fronting = new Set(fronts.map((f) => f.subject.id));
+
+    for (const t of this.types.filter(
+      (x) =>
+        ['class', 'struct'].includes(x.kind) &&
+        !this.taken.has(x.id) &&
+        !fronting.has(x.id) &&
+        !x.annotations.some((a) => CONTROLLER_ANNOTATION.test(a.name)),
+    )) {
+      this.detectFacade(t);
+    }
+  }
+
+  private reportFronts(fronts: Front[]): void {
+    for (const f of fronts) {
+      const s = f.subject;
+      const callers = [...new Map(f.callers.map((c) => [c.name, c])).values()];
+
+      this.emit(
+        'Facade',
+        s,
+        0.7 + (f.folders.length > 3 ? 0.1 : 0) + (callers.length > 1 ? 0.05 : 0),
+        [
+          { role: 'Façade', typeId: s.id, name: s.name, loc: s.loc },
+          ...f.folders.map((d) => ({ role: 'Sous-système', name: d.name, loc: d.loc })),
+          ...callers.slice(0, 8).map((c) => ({ role: 'Appelant', ...c })),
+        ],
+        [
+          `\`${s.name}\` coordonne ${f.folders.length} dossiers (${f.folders
+            .map((d) => d.name)
+            .slice(0, 5)
+            .join(', ')})`,
+          `${callers.length} appelant${callers.length > 1 ? 's' : ''} dans d’autres ${this.ix.projects.filter((p) => p.files).length > 1 ? 'modules' : 'dossiers'}`,
+        ],
+        [`Point d’entrée : \`${s.name}\`.`, 'Éviter d’appeler directement les dossiers qu’elle coordonne.'],
+        undefined,
+        {
+          ...(f.around.length
+            ? {
+                missing: [
+                  `Des appelants qui s’en contentent : ils passent aussi directement par ${f.around.slice(0, 4).join(', ')}.`,
+                ],
+              }
+            : {}),
+          relations: [
+            ...callers.slice(0, 8).map((c) => ({ from: c.name, to: s.name, kind: 'utilise' as const })),
+            ...f.folders.map((d) => ({ from: s.name, to: d.name, kind: 'utilise' as const })),
+          ],
+        },
+      );
+    }
+  }
+
+  private detectFacade(t: TypeDecl): void {
+    const sub = this.fieldsOf(t).filter(
       (f) =>
         f.type &&
         !f.many &&
@@ -1693,68 +1884,346 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
 
     const kinds = new Set(sub.map((f) => f.type));
 
-    const orch = own(t).filter(
-      (m) => new Set(sub.filter((f) => callsOn(m, t, f.f.name).length).map((f) => f.type)).size >= 2,
+    const orch = this.own(t).filter(
+      (m) => new Set(sub.filter((f) => this.callsOn(m, t, f.f.name).length).map((f) => f.type)).size >= 2,
     );
 
     const named = FACADE_NAME.test(t.name);
 
-    if (!orch.length || kinds.size < (named ? 2 : 4)) continue;
-    if (sub.some((f) => fieldsOf(f.type!).some((g) => g.type === t))) continue;
+    if (!orch.length || kinds.size < (named ? 2 : 4)) return;
+    if (sub.some((f) => this.fieldsOf(f.type!).some((g) => g.type === t))) return;
 
-    emit(
+    this.emit(
       'Facade',
       t,
       0.45 + (named ? 0.4 : 0) + (kinds.size >= 4 ? 0.07 : 0),
-      [role('Façade', t), ...[...kinds].map((k) => role('Sous-système', k!))],
+      [this.role('Façade', t), ...[...kinds].map((k) => this.role('Sous-système', k!))],
       [`\`${orch[0].name}()\` coordonne plusieurs des ${kinds.size} collaborateurs`],
-      [`Point d’entrée : ${sigs(t)}.`, 'Éviter d’appeler directement les sous-systèmes depuis l’extérieur.'],
+      [
+        `Point d’entrée : ${this.sigs(t)}.`,
+        'Éviter d’appeler directement les sous-systèmes depuis l’extérieur.',
+      ],
     );
   }
 
-  for (const t of types.filter((x) => ['class', 'struct'].includes(x.kind))) {
-    const cache = fieldsOf(t).find((f) => KEYED.test(f.f.type) && f.type && f.type !== t);
+  private detectFlyweights(): void {
+    for (const t of this.types.filter((x) => ['class', 'struct'].includes(x.kind))) {
+      const cache = this.fieldsOf(t).find((f) => KEYED.test(f.f.type) && f.type && f.type !== t);
 
-    if (!cache) continue;
+      if (!cache) continue;
 
-    const m = t.methods.find(
+      const m = t.methods.find(
+        (x) =>
+          x.params.length &&
+          this.ix.typeIn(x.ret, t) === cache.type &&
+          this.callsOn(x, t, cache.f.name).some((c) => CACHE_LOOKUP.test(c.name)) &&
+          this.ix.creates(x, t.file).some((c) => c.type === cache.type || this.ix.isSub(c.type, cache.type!)),
+      );
+
+      if (!m) continue;
+
+      const mutable = [cache.type!, ...this.ix.allSubs(cache.type!)].some((x) =>
+        x.methods.some((y) => SETTER.test(y.name)),
+      );
+
+      this.emit(
+        'Flyweight',
+        t,
+        0.7 + (FLYWEIGHT_NAME.test(t.name) ? 0.15 : 0) - (mutable ? 0.15 : 0),
+        [this.role('Fabrique de flyweights', t), this.role('Flyweight', cache.type!)],
+        [
+          `\`${m.name}()\` réutilise une instance de \`${cache.f.name}\` ou la crée`,
+          ...(mutable ? ['attention : l’objet partagé a des setters'] : []),
+        ],
+        [
+          `Toujours obtenir \`${cache.type!.name}\` par \`${t.name}.${m.name}(…)\`.`,
+          'Ne jamais modifier l’objet obtenu : il est partagé.',
+        ],
+      );
+    }
+  }
+
+  private pub(t: TypeDecl): Fn[] {
+    return t.methods.filter((m) => m.kind === 'method' && !m.isStatic);
+  }
+
+  private fieldsOf(t: TypeDecl): RField[] {
+    let r = this.fieldCache.get(t.id);
+
+    if (!r) {
+      r = t.fields
+        .filter((f) => f.name !== '=')
+        .map((f) => {
+          const many = MANY.test(f.type);
+
+          const all = idents(f.type)
+            .map((i) => this.ix.typeIn(i, t))
+            .filter((x): x is TypeDecl => !!x);
+
+          // Map<Clé, Valeur> : c'est la valeur qui porte le rôle.
+          return { f, many, type: many ? all[all.length - 1] : all[0] };
+        });
+
+      this.fieldCache.set(t.id, r);
+    }
+
+    return r;
+  }
+
+  /** D'où vient l'objet désigné par cette expression : champ, paramètre, élément d'une collection ? */
+  private origin(expr: string, fn: Fn, t: TypeDecl, depth = 0): Origin | undefined {
+    const e = expr.replace(WRAPPED_VALUE, '').replace(REFERENCE_SIGILS, '');
+    const m = OWN_FIELD.exec(e);
+
+    if (m) return { field: m[1], each: false };
+    const id = LEADING_IDENTIFIER.exec(e)?.[0];
+
+    if (!id || depth > 4) return undefined;
+
+    for (const l of fn.loops)
+      if (l.vars.includes(id) && l.over !== id) {
+        const o = this.origin(l.over, fn, t, depth + 1);
+
+        if (o) return { ...o, each: true };
+      }
+
+    if (fn.locals[id] && fn.locals[id].text !== expr) {
+      const o = this.origin(fn.locals[id].text, fn, t, depth + 1);
+
+      if (o) return o;
+    }
+
+    if (fn.params.some((p) => p.name === id)) return { param: id, each: false };
+    if (t.fields.some((f) => f.name === id)) return { field: id, each: false };
+
+    return undefined;
+  }
+
+  private callsOn(fn: Fn, t: TypeDecl, field: string, each?: boolean): Call[] {
+    return fn.calls.filter((c) => {
+      const o = this.origin(c.recv ?? c.name, fn, t);
+
+      return o?.field === field && (each === undefined || o.each === each);
+    });
+  }
+
+  private supers(t: TypeDecl): TypeDecl[] {
+    const seen = new Set<TypeDecl>();
+
+    const walk = (x: TypeDecl) =>
+      this.ix.supers(x).forEach((s) => {
+        if (s !== t && !seen.has(s)) {
+          seen.add(s);
+          walk(s);
+        }
+      });
+
+    walk(t);
+
+    return [...seen];
+  }
+
+  private concrete(t: TypeDecl): TypeDecl[] {
+    return this.ix.allSubs(t).filter((s) => !s.isAbstract);
+  }
+
+  private own(t: TypeDecl): Fn[] {
+    return this.pub(t).filter((m) => m.visibility !== 'private');
+  }
+
+  private sig(m: Fn): string {
+    return `${m.name}(${m.params.map((p) => p.type || p.name).join(', ')})${m.ret && !EMPTY_RETURN.test(m.ret) ? ` → ${m.ret}` : ''}`;
+  }
+
+  private sigs(t: TypeDecl, n = 3): string {
+    return this.own(t)
+      .slice(0, n)
+      .map((m) => `\`${this.sig(m)}\``)
+      .join(', ');
+  }
+
+  private role(r: string, t: TypeDecl, m?: Fn): PatternRole {
+    return {
+      role: r,
+      typeId: t.id,
+      name: m ? `${t.name}.${m.name}` : t.name,
+      loc: { file: t.file, line: m?.line ?? t.line },
+    };
+  }
+
+  private names(ts: TypeDecl[], n = 4): string {
+    return (
+      ts
+        .slice(0, n)
+        .map((t) => `\`${t.name}\``)
+        .join(', ') + (ts.length > n ? ` (+${ts.length - n})` : '')
+    );
+  }
+
+  private implVerb(t: TypeDecl): 'implémenter le trait' | 'implémenter' | 'étendre' {
+    return t.kind === 'trait' ? 'implémenter le trait' : t.kind === 'interface' ? 'implémenter' : 'étendre';
+  }
+
+  private emit(
+    pattern: string,
+    subject: Pick<TypeDecl, 'name' | 'project'> & { id?: string },
+    sure: number,
+    roles: PatternRole[],
+    evidence: string[],
+    usage: string[],
+    variant?: string,
+    more: Pick<PatternInstance, 'missing' | 'relations'> = {},
+  ): void {
+    const score = more.missing?.length ? Math.min(sure, 0.6) : sure;
+
+    if (score < 0.5) return;
+    const seen = new Set<string>();
+
+    const rs = roles.filter((r) => {
+      const k = r.role + r.name;
+
+      return !seen.has(k) && seen.add(k);
+    });
+
+    const sites = this.findUsageSites(rs, subject);
+
+    const s = Math.min(score, 0.98);
+
+    this.out.push({
+      key: `${pattern}|${subject.project}|${subject.name}`,
+      pattern,
+      variant,
+      project: subject.project,
+      subject: subject.name,
+      score: Math.round(s * 100) / 100,
+      confidence: s >= 0.8 ? 'haute' : s >= 0.65 ? 'moyenne' : 'faible',
+      roles: rs,
+      evidence,
+      usage,
+      ...lacking(pattern, s, more.missing),
+      ...(more.relations ? { relations: more.relations } : {}),
+      usageSites: sites.slice(0, 15),
+    });
+  }
+
+  private findUsageSites(
+    rs: PatternRole[],
+    subject: Pick<TypeDecl, 'name' | 'project'> & { id?: string },
+  ): (Loc & { what: string })[] {
+    const inside = new Set(rs.map((r) => r.typeId));
+    const sites: PatternInstance['usageSites'] = [];
+
+    for (const id of new Set(rs.map((r) => r.typeId).filter(Boolean) as string[]))
+      for (const c of this.creations.get(id) ?? [])
+        if (!c.owner || !inside.has(c.owner)) sites.push({ file: c.file, line: c.line, what: c.what });
+
+    for (const e of this.edges)
+      if (e.to === subject.id && !inside.has(e.from)) {
+        const from = this.ix.byId.get(e.from)!;
+
+        if (!sites.some((s) => s.file === from.file))
+          sites.push({
+            file: from.file,
+            line: from.line,
+            what: `${from.name} ${e.kind === 'holds' ? 'détient' : e.kind === 'creates' ? 'crée' : 'utilise'} ${subject.name}`,
+          });
+      }
+
+    return sites;
+  }
+
+  private take(p: string, ...ts: TypeDecl[]): void {
+    ts.forEach((t) => this.taken.has(t.id) || this.taken.set(t.id, p));
+  }
+
+  // ================================================================ Enveloppes : Composite, Chaîne, Decorator, Proxy
+
+  /** Ce que l'enveloppe ajoute : sans contrôle, transmettre ne suffit pas à faire un Proxy. */
+  private controls(
+    d: TypeDecl,
+    deleg: Fn[],
+    field: string,
+    hint: string | undefined,
+    creates: boolean,
+  ): string | undefined {
+    if (
+      this.fieldsOf(d).some(
+        (f) => KEYED.test(f.f.type) && deleg.some((m) => this.callsOn(m, d, f.f.name).length),
+      )
+    )
+      return 'cache';
+    if (hint)
+      return CACHE_HINT.test(hint)
+        ? 'cache'
+        : LAZY_HINT.test(hint)
+          ? 'chargement à la demande'
+          : REMOTE_HINT.test(hint)
+            ? 'accès distant'
+            : 'droits';
+    if (creates) return 'chargement à la demande';
+
+    return deleg.some((m) => m.flows.some((f) => f.kind === 'si') && this.callsOn(m, d, field).length)
+      ? 'condition avant de transmettre'
+      : undefined;
+  }
+
+  private chain(s: TypeDecl, holder: TypeDecl, field: string, m: Fn): void {
+    if (
+      this.out.some(
+        (p) => p.pattern === 'Chain of Responsibility' && p.subject === s.name && p.project === s.project,
+      )
+    )
+      return;
+    const hs = this.concrete(s);
+
+    const setter = [...s.methods, ...holder.methods].find(
       (x) =>
-        x.params.length &&
-        ix.typeIn(x.ret, t) === cache.type &&
-        callsOn(x, t, cache.f.name).some((c) => CACHE_LOOKUP.test(c.name)) &&
-        ix.creates(x, t.file).some((c) => c.type === cache.type || ix.isSub(c.type, cache.type!)),
+        x.kind === 'method' &&
+        x.name !== m.name &&
+        x.params.some((p) => this.ix.typeIn(p.type, holder) === s),
     );
 
-    if (!m) continue;
-
-    const mutable = [cache.type!, ...ix.allSubs(cache.type!)].some((x) =>
-      x.methods.some((y) => SETTER.test(y.name)),
-    );
-
-    emit(
-      'Flyweight',
-      t,
-      0.7 + (FLYWEIGHT_NAME.test(t.name) ? 0.15 : 0) - (mutable ? 0.15 : 0),
-      [role('Fabrique de flyweights', t), role('Flyweight', cache.type!)],
+    this.emit(
+      'Chain of Responsibility',
+      s,
+      0.8 + (hs.length > 1 ? 0.15 : 0),
       [
-        `\`${m.name}()\` réutilise une instance de \`${cache.f.name}\` ou la crée`,
-        ...(mutable ? ['attention : l’objet partagé a des setters'] : []),
+        this.role('Traitant', s),
+        ...(holder !== s
+          ? [this.role(holder.isAbstract ? 'Traitant de base' : 'Traitant concret', holder)]
+          : []),
+        ...hs.filter((h) => h !== holder).map((h) => this.role('Traitant concret', h)),
       ],
+      [`\`${holder.name}.${field}\` : maillon suivant`, `\`${m.name}()\` transmet au suivant`],
       [
-        `Toujours obtenir \`${cache.type!.name}\` par \`${t.name}.${m.name}(…)\`.`,
-        'Ne jamais modifier l’objet obtenu : il est partagé.',
+        setter
+          ? `Chaîner avec \`${setter.name}(suivant)\`, puis appeler \`${m.name}(…)\` sur le premier maillon.`
+          : `Fournir le maillon suivant à la construction, puis appeler \`${m.name}(…)\` sur le premier.`,
+        `Nouveau maillon : ${this.implVerb(s)} \`${s.name}\`.`,
       ],
     );
+
+    this.take('Chain of Responsibility', s, holder, ...hs);
   }
 
-  // Une même abstraction peut ressortir par deux chemins : on garde la détection la plus sûre.
-  const best = new Map<string, PatternInstance>();
+  // ================================================================ Fabriques
 
-  for (const p of out) {
-    const k = `${p.key}|${p.variant ?? ''}`;
+  private makes(t: TypeDecl, m: Fn): TypeDecl | undefined {
+    const p = this.ix.typeIn(m.ret, t);
 
-    if (!best.has(k) || best.get(k)!.score < p.score) best.set(k, p);
+    return p && p !== t && p.isAbstract && !this.taken.has(m.ret!) ? p : undefined;
   }
+}
 
-  return [...best.values()].sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+function findAccess(t: TypeDecl, st: Field[]): Fn | undefined {
+  return (
+    t.methods.find(
+      (m) =>
+        m.isStatic &&
+        head(m.ret ?? '') === t.name &&
+        new RegExp(`\\b${st[0].name.replace('#', '')}\\b`).test(m.body),
+    ) ??
+    // Variante « holder » : l'accès passe par une classe interne.
+    undefined
+  );
 }

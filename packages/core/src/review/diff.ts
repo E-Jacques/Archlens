@@ -142,166 +142,227 @@ export function review(
   config: Config = DEFAULTS,
   reference?: Diagram,
 ): Review {
-  const findings: Finding[] = [];
+  return new Reviewer(base, head, changes, config, reference).run();
+}
 
-  const name = (id: string) =>
-    head.projects.some((p) => p.id === id) ? projectName(head, id) : projectName(base, id);
+const bySeverity = (a: Finding, b: Finding): number =>
+  SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) ||
+  a.rule.localeCompare(b.rule) ||
+  a.title.localeCompare(b.title);
 
-  // ---- Modules et références
-  const pid = (s: Snapshot) => new Map(s.projects.map((p) => [p.id, p]));
-  const [bp, hp] = [pid(base), pid(head)];
-
-  const modules: Review['modules'] = {
-    added: head.projects.filter((p) => !bp.has(p.id)),
-    removed: base.projects.filter((p) => !hp.has(p.id)),
-    reparented: head.projects
-      .filter((p) => bp.has(p.id) && bp.get(p.id)!.parent !== p.parent)
-      .map((project) => ({ project, from: bp.get(project.id)!.parent })),
-  };
-
-  const real = (r: ModuleRef) => r.status !== 'structurelle';
-
-  const minus = <T>(a: T[], b: T[], k: (x: T) => string) => {
-    const s = new Set(b.map(k));
-    const seen = new Set<string>();
-
-    return a.filter((x) => !s.has(k(x)) && !seen.has(k(x)) && seen.add(k(x)));
-  };
-
-  const refs = {
-    added: minus(head.refs.filter(real), base.refs.filter(real), refKey),
-    removed: minus(base.refs.filter(real), head.refs.filter(real), refKey),
-  };
-
-  const links = {
-    added: minus(head.links, base.links, linkKey),
-    removed: minus(base.links, head.links, linkKey),
-  };
-
+class Reviewer {
+  private readonly head: Snapshot;
+  private readonly base: Snapshot;
+  private readonly config: Config;
+  private readonly reference: Diagram | undefined;
+  private readonly changes: RawChange[];
+  private patterns!: Review['patterns'];
+  // ---- Organisation du dépôt
+  private added!: TypeDecl[];
+  private ab!: KeyedFinding[];
+  private ah!: KeyedFinding[];
+  private kh!: Set<string>;
+  private kb!: Set<string>;
+  // ---- Tri des fichiers : à lire / à survoler
+  private files!: FileChange[];
+  private readonly findings: Finding[] = [];
+  private bp!: Map<string, Project>;
+  private hp!: Map<string, Project>;
+  private readonly modules: Review['modules'];
+  private refs!: { added: ModuleRef[]; removed: ModuleRef[] };
   // ---- Types
-  const types: TypeChange[] = [];
-  const bt = new Map(base.types.map((t) => [t.id, t]));
-  const ht = new Map(head.types.map((t) => [t.id, t]));
-  const usedBy = (s: Snapshot, t: TypeDecl) => s.metrics[t.id]?.fanIn ?? 0;
-  const gone = base.types.filter((t) => !ht.has(t.id));
-  const fresh = head.types.filter((t) => !bt.has(t.id));
-  const moved = new Set<TypeDecl>();
-
-  for (const t of fresh) {
-    const old = gone
-      .filter((g) => !moved.has(g) && g.name === t.name && g.lang === t.lang && similar(g, t) >= 0.5)
-      .sort((a, b) => similar(b, t) - similar(a, t))[0];
-
-    if (old) {
-      moved.add(old);
-      const here = (x: TypeDecl) => `${name(x.project)} › ${x.module}`;
-
-      types.push({
-        type: t,
-        old,
-        status: 'déplacé',
-        from: here(old) === here(t) ? old.file : here(old),
-        details: typeDetails(old, t),
-        dependents: usedBy(head, t),
-      });
-    } else types.push({ type: t, status: 'ajouté', details: [], dependents: usedBy(head, t) });
-  }
-
-  for (const t of gone)
-    if (!moved.has(t)) types.push({ type: t, status: 'supprimé', details: [], dependents: usedBy(base, t) });
-
-  for (const t of head.types) {
-    const o = bt.get(t.id);
-    const details = o ? typeDetails(o, t) : [];
-
-    if (details.length)
-      types.push({ type: t, old: o, status: 'modifié', details, dependents: usedBy(head, t) });
-  }
-
-  types.sort((a, b) => b.dependents - a.dependents || a.type.name.localeCompare(b.type.name));
-
+  private readonly types: TypeChange[] = [];
+  private readonly bt: Map<string, TypeDecl>;
+  private readonly ht: Map<string, TypeDecl>;
   // ---- Interfaces
-  const interfaces: InterfaceChange[] = [];
+  private readonly interfaces: InterfaceChange[] = [];
+  private readonly lostPoints: {
+    p: InterfacePoint;
+    twin?: InterfacePoint;
+    still: InterfacePoint[];
+    lost: string[];
+  }[] = [];
+  private bi!: Map<string, InterfacePoint>;
+  private hi!: Map<string, InterfacePoint>;
+  private bpt!: Map<string, PatternInstance>;
 
-  const lostPoints: { p: InterfacePoint; twin?: InterfacePoint; still: InterfacePoint[]; lost: string[] }[] =
-    [];
+  constructor(
+    base: Snapshot,
+    head: Snapshot,
+    changes: RawChange[],
+    config: Config = DEFAULTS,
+    reference?: Diagram,
+  ) {
+    this.head = head;
+    this.base = base;
+    this.config = config;
+    this.reference = reference;
+    this.changes = changes;
 
-  const consumers = (s: Snapshot, p: InterfacePoint): InterfacePoint[] =>
-    p.role === 'server'
-      ? s.interfaces.filter(
-          (c) =>
-            c.role === 'client' &&
-            c.kind === p.kind &&
-            c.project !== p.project &&
-            (p.kind === 'grpc'
-              ? c.label === p.label
-              : matchHttp(s.interfaces, s.projects, c).some((m) => m.server.key === p.key)),
-        )
-      : p.role === 'publish'
-        ? s.interfaces.filter(
-            (c) => c.role === 'subscribe' && c.project !== p.project && messageMatches(p, c),
-          )
-        : [];
+    this.bp = this.pid(this.base);
+    this.hp = this.pid(this.head);
 
-  const names = (ps: InterfacePoint[]) => [...new Set(ps.map((p) => name(p.project)))];
-  const bi = new Map(base.interfaces.map((p) => [p.key, p]));
-  const hi = new Map(head.interfaces.map((p) => [p.key, p]));
+    this.modules = {
+      added: this.head.projects.filter((p) => !this.bp.has(p.id)),
+      removed: this.base.projects.filter((p) => !this.hp.has(p.id)),
+      reparented: this.head.projects
+        .filter((p) => this.bp.has(p.id) && this.bp.get(p.id)!.parent !== p.parent)
+        .map((project) => ({ project, from: this.bp.get(project.id)!.parent })),
+    };
 
-  for (const p of head.interfaces)
-    if (!bi.has(p.key))
-      interfaces.push({
-        status: 'ajoutée',
-        point: p,
-        details: [`traité par ${p.handler}`],
-        breaking: false,
-        consumers: names(consumers(head, p)),
-      });
+    this.bt = new Map(this.base.types.map((t) => [t.id, t]));
+    this.ht = new Map(this.head.types.map((t) => [t.id, t]));
+  }
 
-  for (const p of base.interfaces) {
-    const n = hi.get(p.key);
+  run(): Review {
+    this.refs = {
+      added: this.minus(this.head.refs.filter(this.real), this.base.refs.filter(this.real), refKey),
+      removed: this.minus(this.base.refs.filter(this.real), this.head.refs.filter(this.real), refKey),
+    };
 
-    if (!n) {
-      const provider = p.role === 'server' || p.role === 'publish';
+    const links = {
+      added: this.minus(this.head.links, this.base.links, linkKey),
+      removed: this.minus(this.base.links, this.head.links, linkKey),
+    };
 
-      // Même traitement sous une autre adresse : c'est un renommage.
-      const twin = head.interfaces.find(
-        (x) =>
-          x.project === p.project &&
-          x.role === p.role &&
-          x.kind === p.kind &&
-          x.handler === p.handler &&
-          !bi.has(x.key),
-      );
+    this.compareTypes();
 
-      const before = consumers(base, p);
+    this.bi = new Map(this.base.interfaces.map((p) => [p.key, p]));
 
-      // Un consommateur migré dans le même diff n'est plus en danger.
-      const still = before.filter(
-        (c) =>
-          hi.has(c.key) &&
-          !(
-            p.kind === 'message' &&
-            head.interfaces.some((x) => x.role === 'publish' && messageMatches(x, hi.get(c.key)!))
-          ),
-      );
+    this.hi = new Map(this.head.interfaces.map((p) => [p.key, p]));
 
-      interfaces.push({
-        status: 'supprimée',
-        point: p,
-        details: twin ? [`remplacée par ${twin.label}`] : [],
-        breaking: provider && still.length > 0,
-        consumers: names(still),
-      });
+    this.compareInterfaces();
+    this.reportLostPoints();
+    this.bpt = new Map(this.sure(this.base).map((p) => [this.pk(p), p]));
 
-      if (!provider) continue;
-      const lost = twin ? Object.keys(p.shape).filter((k) => !(k in twin.shape)) : [];
+    this.comparePatterns();
+    this.reportModules();
+    this.reportTechs();
+    this.reviewAddedTypes();
+    this.addAuditFindings();
 
-      if (lost.length) interfaces.at(-1)!.details.push(`champs retirés : ${lost.join(', ')}`);
-      lostPoints.push({ p, twin, still, lost });
-      continue;
+    this.findings.sort(bySeverity);
+    this.classifyFiles();
+
+    return {
+      base: this.base,
+      head: this.head,
+      files: this.files,
+      modules: this.modules,
+      refs: this.refs,
+      links,
+      types: this.types,
+      interfaces: this.interfaces,
+      patterns: this.patterns,
+      findings: this.findings,
+      resolved: this.ab.filter((f) => !this.kh.has(f.key)).map(this.strip),
+      preexisting: this.ah.filter((f) => this.kb.has(f.key)).length,
+      verdict: this.verdict(),
+    };
+  }
+
+  private verdict(): Review['verdict'] {
+    const level = this.n('critique')
+      ? 'bloquant'
+      : this.n('haute') || this.n('moyenne')
+        ? 'à discuter'
+        : 'fluide';
+
+    const text =
+      level === 'bloquant'
+        ? `${this.n('critique')} rupture${this.n('critique') > 1 ? 's' : ''} à régler avant fusion.`
+        : level === 'à discuter'
+          ? `${this.n('haute') + this.n('moyenne')} point${this.n('haute') + this.n('moyenne') > 1 ? 's' : ''} d’architecture à trancher.`
+          : 'Aucun point d’architecture bloquant détecté.';
+
+    return { level, text };
+  }
+
+  private readonly strip = ({ key: _k, ...f }: KeyedFinding): Finding => f;
+
+  private readonly pk = (p: PatternInstance): string => `${p.key}|${p.variant ?? ''}`;
+
+  private readonly real = (r: ModuleRef): boolean => r.status !== 'structurelle';
+
+  private compareTypes(): void {
+    const gone = this.base.types.filter((t) => !this.ht.has(t.id));
+
+    const fresh = this.head.types.filter((t) => !this.bt.has(t.id));
+
+    const moved = new Set<TypeDecl>();
+
+    for (const t of fresh) {
+      const old = gone
+        .filter((g) => !moved.has(g) && g.name === t.name && g.lang === t.lang && similar(g, t) >= 0.5)
+        .sort((a, b) => similar(b, t) - similar(a, t))[0];
+
+      if (old) {
+        moved.add(old);
+        const here = (x: TypeDecl) => `${this.name(x.project)} › ${x.module}`;
+
+        this.types.push({
+          type: t,
+          old,
+          status: 'déplacé',
+          from: here(old) === here(t) ? old.file : here(old),
+          details: typeDetails(old, t),
+          dependents: this.usedBy(this.head, t),
+        });
+      } else
+        this.types.push({ type: t, status: 'ajouté', details: [], dependents: this.usedBy(this.head, t) });
     }
 
-    if (p.role === 'client') continue;
+    for (const t of gone)
+      if (!moved.has(t))
+        this.types.push({ type: t, status: 'supprimé', details: [], dependents: this.usedBy(this.base, t) });
+
+    for (const t of this.head.types) {
+      const o = this.bt.get(t.id);
+      const details = o ? typeDetails(o, t) : [];
+
+      if (details.length)
+        this.types.push({
+          type: t,
+          old: o,
+          status: 'modifié',
+          details,
+          dependents: this.usedBy(this.head, t),
+        });
+    }
+
+    this.types.sort((a, b) => b.dependents - a.dependents || a.type.name.localeCompare(b.type.name));
+  }
+
+  private compareInterfaces(): void {
+    for (const p of this.head.interfaces)
+      if (!this.bi.has(p.key))
+        this.interfaces.push({
+          status: 'ajoutée',
+          point: p,
+          details: [`traité par ${p.handler}`],
+          breaking: false,
+          consumers: this.names(this.consumers(this.head, p)),
+        });
+
+    for (const p of this.base.interfaces) {
+      this.compareInterface(p);
+    }
+  }
+
+  private compareInterface(p: InterfacePoint): void {
+    const n = this.hi.get(p.key);
+
+    if (!n) {
+      this.recordRemoved(p);
+
+      return;
+    }
+
+    this.compareContract(p, n);
+  }
+
+  private compareContract(p: InterfacePoint, n: InterfacePoint): void {
+    if (p.role === 'client') return;
     const details: string[] = [];
     let breaking = false;
 
@@ -321,250 +382,295 @@ export function review(
         if (k.startsWith('requête') && !OPTIONAL_TYPE.test(v)) breaking = true;
       }
 
-    if (!details.length) continue;
-    const cs = consumers(head, n);
+    if (!details.length) return;
+    const cs = this.consumers(this.head, n);
 
-    interfaces.push({ status: 'contrat modifié', point: n, details, breaking, consumers: names(cs) });
+    this.interfaces.push({
+      status: 'contrat modifié',
+      point: n,
+      details,
+      breaking,
+      consumers: this.names(cs),
+    });
+
     if (breaking)
-      findings.push({
+      this.findings.push({
         rule: 'CONTRAT-MODIFIE',
         severity: cs.length ? 'haute' : 'moyenne',
-        title: `Contrat modifié : ${n.label} (${name(n.project)})`,
-        detail: `${details.slice(0, 6).join(' · ')}.${cs.length ? ` Consommé par ${names(cs).join(', ')}.` : ''}`,
+        title: `Contrat modifié : ${n.label} (${this.name(n.project)})`,
+        detail: `${details.slice(0, 6).join(' · ')}.${cs.length ? ` Consommé par ${this.names(cs).join(', ')}.` : ''}`,
         locs: [n.loc, ...cs.map((c) => c.loc)].slice(0, 5),
         recommendation:
           'Vérifier que chaque consommateur tolère ce changement ; préférer un ajout optionnel à un retrait.',
       });
   }
 
-  // Un seul point par module et par nature : dix routes renommées sont une seule décision.
-  for (const kind of ['http', 'grpc', 'message'] as const)
-    for (const project of new Set(lostPoints.filter((x) => x.p.kind === kind).map((x) => x.p.project))) {
-      const g = lostPoints.filter((x) => x.p.kind === kind && x.p.project === project);
-      const broken = g.filter((x) => x.still.length);
-      const still = broken.flatMap((x) => x.still);
-      const what = kind === 'http' ? 'route' : kind === 'grpc' ? 'service gRPC' : 'canal';
+  private recordRemoved(p: InterfacePoint): void {
+    const provider = p.role === 'server' || p.role === 'publish';
 
-      const plural =
-        g.length > 1 ? (kind === 'message' ? 'canaux' : kind === 'grpc' ? 'services gRPC' : 'routes') : what;
+    // Même traitement sous une autre adresse : c'est un renommage.
+    const twin = this.head.interfaces.find(
+      (x) =>
+        x.project === p.project &&
+        x.role === p.role &&
+        x.kind === p.kind &&
+        x.handler === p.handler &&
+        !this.bi.has(x.key),
+    );
 
-      const renamed = g.every((x) => x.twin);
-      const lost = [...new Set(g.flatMap((x) => x.lost))];
+    const before = this.consumers(this.base, p);
 
-      findings.push({
-        rule: 'INTERFACE-SUPPRIMEE',
-        severity: still.length ? 'critique' : kind === 'message' ? 'moyenne' : 'haute',
-        title: `${name(project)} ${renamed ? 'déplace' : 'retire'} ${g.length} ${plural}${still.length ? ` encore utilisée${broken.length > 1 ? 's' : ''} par ${names(still).join(', ')}`.replace('utilisée', kind === 'http' ? 'utilisée' : 'utilisé') : ''}`,
-        detail: `${g
-          .slice(0, 8)
-          .map((x) => `${x.p.label}${x.twin ? ` → ${x.twin.label}` : ''}`)
-          .join(
-            ' ; ',
-          )}${g.length > 8 ? ` (+${g.length - 8})` : ''}.${lost.length ? ` Champs également retirés : ${lost.join(', ')}.` : ''} ${still.length ? `Appels restants : ${[...new Set(still.map((c) => `\`${c.handler}\``))].slice(0, 5).join(', ')}.` : 'Aucun consommateur restant dans ce dépôt ; des clients externes restent possibles.'}`,
-        locs: uniqLocs([...still.map((c) => c.loc), ...g.map((x) => x.twin?.loc ?? x.p.loc)]).slice(0, 6),
-        recommendation: still.length
-          ? 'Migrer les consommateurs dans la même livraison, ou garder les deux versions le temps de la transition.'
-          : 'Vérifier les journaux d’accès avant de retirer.',
+    // Un consommateur migré dans le même diff n'est plus en danger.
+    const still = before.filter(
+      (c) =>
+        this.hi.has(c.key) &&
+        !(
+          p.kind === 'message' &&
+          this.head.interfaces.some((x) => x.role === 'publish' && messageMatches(x, this.hi.get(c.key)!))
+        ),
+    );
+
+    this.interfaces.push({
+      status: 'supprimée',
+      point: p,
+      details: twin ? [`remplacée par ${twin.label}`] : [],
+      breaking: provider && still.length > 0,
+      consumers: this.names(still),
+    });
+
+    if (!provider) return;
+    const lost = twin ? Object.keys(p.shape).filter((k) => !(k in twin.shape)) : [];
+
+    if (lost.length) this.interfaces.at(-1)!.details.push(`champs retirés : ${lost.join(', ')}`);
+    this.lostPoints.push({ p, twin, still, lost });
+  }
+
+  private reportLostPoints(): void {
+    // Un seul point par module et par nature : dix routes renommées sont une seule décision.
+    for (const kind of ['http', 'grpc', 'message'] as const)
+      for (const project of new Set(
+        this.lostPoints.filter((x) => x.p.kind === kind).map((x) => x.p.project),
+      )) {
+        this.reportLostGroup(kind, project);
+      }
+  }
+
+  private reportLostGroup(kind: 'http' | 'message' | 'grpc', project: string): void {
+    const g = this.lostPoints.filter((x) => x.p.kind === kind && x.p.project === project);
+    const broken = g.filter((x) => x.still.length);
+    const still = broken.flatMap((x) => x.still);
+    const what = kind === 'http' ? 'route' : kind === 'grpc' ? 'service gRPC' : 'canal';
+
+    const plural =
+      g.length > 1 ? (kind === 'message' ? 'canaux' : kind === 'grpc' ? 'services gRPC' : 'routes') : what;
+
+    const renamed = g.every((x) => x.twin);
+    const lost = [...new Set(g.flatMap((x) => x.lost))];
+
+    this.findings.push({
+      rule: 'INTERFACE-SUPPRIMEE',
+      severity: still.length ? 'critique' : kind === 'message' ? 'moyenne' : 'haute',
+      title: `${this.name(project)} ${renamed ? 'déplace' : 'retire'} ${g.length} ${plural}${still.length ? ` encore utilisée${broken.length > 1 ? 's' : ''} par ${this.names(still).join(', ')}`.replace('utilisée', kind === 'http' ? 'utilisée' : 'utilisé') : ''}`,
+      detail: `${g
+        .slice(0, 8)
+        .map((x) => `${x.p.label}${x.twin ? ` → ${x.twin.label}` : ''}`)
+        .join(
+          ' ; ',
+        )}${g.length > 8 ? ` (+${g.length - 8})` : ''}.${lost.length ? ` Champs également retirés : ${lost.join(', ')}.` : ''} ${still.length ? `Appels restants : ${[...new Set(still.map((c) => `\`${c.handler}\``))].slice(0, 5).join(', ')}.` : 'Aucun consommateur restant dans ce dépôt ; des clients externes restent possibles.'}`,
+      locs: uniqLocs([...still.map((c) => c.loc), ...g.map((x) => x.twin?.loc ?? x.p.loc)]).slice(0, 6),
+      recommendation: still.length
+        ? 'Migrer les consommateurs dans la même livraison, ou garder les deux versions le temps de la transition.'
+        : 'Vérifier les journaux d’accès avant de retirer.',
+      decision: {
+        question: `Comment faire évoluer l’interface de ${this.name(project)} sans casser ses clients ?`,
+        options: [
+          {
+            name: 'Faire coexister les deux versions',
+            pros: ['Déploiements indépendants', 'Retour arrière simple'],
+            cons: ['Double maintenance jusqu’au retrait'],
+          },
+          {
+            name: 'Migrer tout d’un coup',
+            pros: ['Pas de code transitoire'],
+            cons: ['Déploiement coordonné', 'Indisponibilité si l’ordre est mauvais'],
+          },
+        ],
+      },
+    });
+  }
+
+  private comparePatterns(): void {
+    this.patterns = {
+      added: this.minus(this.sure(this.head), this.sure(this.base), this.pk),
+      removed: this.minus(this.sure(this.base), this.sure(this.head), this.pk),
+      changed: [],
+    };
+
+    for (const after of this.sure(this.head)) {
+      const before = this.bpt.get(this.pk(after));
+
+      if (!before) continue;
+      const r = (p: PatternInstance) => new Set(p.roles.map((x) => `${x.role} ${x.name}`));
+      const [x, y] = [r(before), r(after)];
+
+      const details = [
+        ...[...y].filter((v) => !x.has(v)).map((v) => `+ ${v}`),
+        ...[...x].filter((v) => !y.has(v)).map((v) => `− ${v}`),
+      ];
+
+      if (details.length) this.patterns.changed.push({ before, after, details });
+    }
+  }
+
+  private reportModules(): void {
+    for (const p of this.modules.added.filter((x) => x.files > 0))
+      this.findings.push({
+        rule: 'NOUVEAU-MODULE',
+        severity: 'info',
+        title: `Nouveau module ${p.build} : ${p.name}`,
+        detail: `${p.id} — ${p.files} fichier(s), ${p.types} type(s)${p.parent ? `, rattaché à ${this.name(p.parent)}` : ''}.`,
+        locs: p.manifest ? [{ file: p.manifest, line: 1 }] : [],
+        recommendation:
+          'Vérifier que son périmètre tient en une phrase et ne recoupe pas un module existant.',
         decision: {
-          question: `Comment faire évoluer l’interface de ${name(project)} sans casser ses clients ?`,
+          question: `${p.name} justifie-t-il un module à part ?`,
           options: [
-            {
-              name: 'Faire coexister les deux versions',
-              pros: ['Déploiements indépendants', 'Retour arrière simple'],
-              cons: ['Double maintenance jusqu’au retrait'],
-            },
-            {
-              name: 'Migrer tout d’un coup',
-              pros: ['Pas de code transitoire'],
-              cons: ['Déploiement coordonné', 'Indisponibilité si l’ordre est mauvais'],
-            },
+            this.opt(
+              'Module dédié',
+              ['Frontière explicite', 'Cycle de vie propre'],
+              ['Configuration et livraison supplémentaires'],
+            ),
+            this.opt(
+              'Package dans un module existant',
+              ['Moins de structure'],
+              ['Frontière plus facile à franchir'],
+            ),
           ],
         },
       });
-    }
 
-  // ---- Patterns
-  const pk = (p: PatternInstance) => `${p.key}|${p.variant ?? ''}`;
-  // Une piste n'est pas un pattern apparu ou disparu.
-  const sure = (s: Snapshot) => s.patterns.filter(isSure);
-  const bpt = new Map(sure(base).map((p) => [pk(p), p]));
-
-  const patterns: Review['patterns'] = {
-    added: minus(sure(head), sure(base), pk),
-    removed: minus(sure(base), sure(head), pk),
-    changed: [],
-  };
-
-  for (const after of sure(head)) {
-    const before = bpt.get(pk(after));
-
-    if (!before) continue;
-    const r = (p: PatternInstance) => new Set(p.roles.map((x) => `${x.role} ${x.name}`));
-    const [x, y] = [r(before), r(after)];
-
-    const details = [
-      ...[...y].filter((v) => !x.has(v)).map((v) => `+ ${v}`),
-      ...[...x].filter((v) => !y.has(v)).map((v) => `− ${v}`),
-    ];
-
-    if (details.length) patterns.changed.push({ before, after, details });
+    for (const r of this.refs.added.filter((x) => this.bp.has(x.from) && this.bp.has(x.to) && x.uses))
+      this.findings.push({
+        rule: 'NOUVELLE-DEPENDANCE',
+        severity: 'faible',
+        title: `Nouvelle dépendance : ${this.name(r.from)} → ${this.name(r.to)}`,
+        detail: `${r.uses} fichier(s) concerné(s), ${r.declared.length ? `déclarée via ${[...new Set(r.declared.map((d) => d.via))].join(', ')}` : 'non déclarée'}.`,
+        locs: r.declared.map((d) => ({ file: d.file, line: 1 })),
+        recommendation: 'S’assurer que le sens de la dépendance suit l’architecture voulue.',
+      });
   }
 
-  // ---- Constats propres au diff : nouveautés structurelles
-  const opt = (n: string, pros: string[], cons: string[]): DecisionOption => ({ name: n, pros, cons });
+  private reportTechs(): void {
+    for (const t of this.techs(this.head))
+      if (!this.techs(this.base).has(t)) {
+        this.reportTech(t);
+      }
+  }
 
-  for (const p of modules.added.filter((x) => x.files > 0))
-    findings.push({
-      rule: 'NOUVEAU-MODULE',
-      severity: 'info',
-      title: `Nouveau module ${p.build} : ${p.name}`,
-      detail: `${p.id} — ${p.files} fichier(s), ${p.types} type(s)${p.parent ? `, rattaché à ${name(p.parent)}` : ''}.`,
-      locs: p.manifest ? [{ file: p.manifest, line: 1 }] : [],
-      recommendation: 'Vérifier que son périmètre tient en une phrase et ne recoupe pas un module existant.',
+  private reportTech(t: string): void {
+    const at = this.head.interfaces.filter(
+      (i) => (i.kind === 'message' ? i.tech : i.kind === 'grpc' ? 'gRPC' : '') === t,
+    );
+
+    this.findings.push({
+      rule: 'NOUVELLE-TECHNO',
+      severity: 'moyenne',
+      title: `Nouveau moyen de communication : ${t}`,
+      detail: `Introduit par ${this.names(at).join(', ')} (${at
+        .slice(0, 3)
+        .map((i) => i.label)
+        .join(', ')}).`,
+      locs: at.slice(0, 3).map((i) => i.loc),
+      recommendation:
+        'Confirmer que les moyens déjà en place ne suffisent pas : une techno de plus à exploiter et surveiller.',
       decision: {
-        question: `${p.name} justifie-t-il un module à part ?`,
+        question: `Adopter ${t} ?`,
         options: [
-          opt(
-            'Module dédié',
-            ['Frontière explicite', 'Cycle de vie propre'],
-            ['Configuration et livraison supplémentaires'],
+          this.opt(
+            `Adopter ${t}`,
+            ['Répond au besoin exprimé'],
+            ['Exploitation, supervision et compétences à prévoir'],
           ),
-          opt(
-            'Package dans un module existant',
-            ['Moins de structure'],
-            ['Frontière plus facile à franchir'],
+          this.opt(
+            'Réutiliser l’existant',
+            ['Rien de nouveau à exploiter'],
+            ['Compromis fonctionnels possibles'],
           ),
         ],
       },
     });
-  for (const r of refs.added.filter((x) => bp.has(x.from) && bp.has(x.to) && x.uses))
-    findings.push({
-      rule: 'NOUVELLE-DEPENDANCE',
-      severity: 'faible',
-      title: `Nouvelle dépendance : ${name(r.from)} → ${name(r.to)}`,
-      detail: `${r.uses} fichier(s) concerné(s), ${r.declared.length ? `déclarée via ${[...new Set(r.declared.map((d) => d.via))].join(', ')}` : 'non déclarée'}.`,
-      locs: r.declared.map((d) => ({ file: d.file, line: 1 })),
-      recommendation: 'S’assurer que le sens de la dépendance suit l’architecture voulue.',
-    });
+  }
 
-  const techs = (s: Snapshot) =>
-    new Set(
-      s.interfaces.filter((i) => i.kind !== 'http').map((i) => (i.kind === 'message' ? i.tech : 'gRPC')),
+  private reviewAddedTypes(): void {
+    this.added = this.types.filter((t) => t.status === 'ajouté').map((t) => t.type);
+
+    for (const t of this.added) {
+      this.reviewAddedType(t);
+    }
+  }
+
+  private reviewAddedType(t: TypeDecl): void {
+    const nested = t.id.split('#')[1].includes('.') || t.id.includes('::');
+
+    if (!GENERIC.test(t.name) && !nested) {
+      this.reportDuplicate(t);
+    }
+
+    this.placement(t);
+
+    this.reportOrphan(t);
+  }
+
+  private reportDuplicate(t: TypeDecl): void {
+    const twins = this.head.types.filter(
+      (o) => o !== t && o.lang === t.lang && o.name === t.name && !(this.added.includes(o) && o.id < t.id),
     );
 
-  for (const t of techs(head))
-    if (!techs(base).has(t)) {
-      const at = head.interfaces.filter(
-        (i) => (i.kind === 'message' ? i.tech : i.kind === 'grpc' ? 'gRPC' : '') === t,
-      );
+    const same = twins.map((o) => ({ o, s: similar(o, t) })).sort((a, b) => b.s - a.s)[0];
 
-      findings.push({
-        rule: 'NOUVELLE-TECHNO',
-        severity: 'moyenne',
-        title: `Nouveau moyen de communication : ${t}`,
-        detail: `Introduit par ${names(at).join(', ')} (${at
-          .slice(0, 3)
-          .map((i) => i.label)
-          .join(', ')}).`,
-        locs: at.slice(0, 3).map((i) => i.loc),
-        recommendation:
-          'Confirmer que les moyens déjà en place ne suffisent pas : une techno de plus à exploiter et surveiller.',
+    if (same)
+      this.findings.push({
+        rule: 'DOUBLON',
+        severity: same.s >= 0.4 ? 'moyenne' : 'faible',
+        title: `${t.name} existe déjà dans ${this.name(same.o.project)}`,
+        detail: `Même nom, structure commune à ${Math.round(same.s * 100)} % : ${this.name(t.project)} › ${t.module} et ${this.name(same.o.project)} › ${same.o.module}.`,
+        locs: [
+          { file: t.file, line: t.line },
+          { file: same.o.file, line: same.o.line },
+        ],
+        recommendation: 'Réutiliser le type existant, ou renommer si les concepts diffèrent.',
         decision: {
-          question: `Adopter ${t} ?`,
+          question: `Un seul ${t.name} ou deux ?`,
           options: [
-            opt(
-              `Adopter ${t}`,
-              ['Répond au besoin exprimé'],
-              ['Exploitation, supervision et compétences à prévoir'],
-            ),
-            opt(
+            this.opt(
               'Réutiliser l’existant',
-              ['Rien de nouveau à exploiter'],
-              ['Compromis fonctionnels possibles'],
+              ['Une seule définition à faire évoluer'],
+              ['Dépendance vers son module'],
+            ),
+            this.opt(
+              'Garder deux types distincts',
+              ['Contextes indépendants'],
+              ['Conversions, et confusion si le nom reste identique'],
             ),
           ],
         },
       });
+    else {
+      this.reportCopy(t);
     }
+  }
 
-  // ---- Organisation du dépôt
-  const added = types.filter((t) => t.status === 'ajouté').map((t) => t.type);
-
-  for (const t of added) {
-    const nested = t.id.split('#')[1].includes('.') || t.id.includes('::');
-
-    if (!GENERIC.test(t.name) && !nested) {
-      const twins = head.types.filter(
-        (o) => o !== t && o.lang === t.lang && o.name === t.name && !(added.includes(o) && o.id < t.id),
-      );
-
-      const same = twins.map((o) => ({ o, s: similar(o, t) })).sort((a, b) => b.s - a.s)[0];
-
-      if (same)
-        findings.push({
-          rule: 'DOUBLON',
-          severity: same.s >= 0.4 ? 'moyenne' : 'faible',
-          title: `${t.name} existe déjà dans ${name(same.o.project)}`,
-          detail: `Même nom, structure commune à ${Math.round(same.s * 100)} % : ${name(t.project)} › ${t.module} et ${name(same.o.project)} › ${same.o.module}.`,
-          locs: [
-            { file: t.file, line: t.line },
-            { file: same.o.file, line: same.o.line },
-          ],
-          recommendation: 'Réutiliser le type existant, ou renommer si les concepts diffèrent.',
-          decision: {
-            question: `Un seul ${t.name} ou deux ?`,
-            options: [
-              opt(
-                'Réutiliser l’existant',
-                ['Une seule définition à faire évoluer'],
-                ['Dépendance vers son module'],
-              ),
-              opt(
-                'Garder deux types distincts',
-                ['Contextes indépendants'],
-                ['Conversions, et confusion si le nom reste identique'],
-              ),
-            ],
-          },
-        });
-      else {
-        const shape = (x: TypeDecl) =>
-          x.fields
-            .map((f) => `${f.name}:${f.type}`)
-            .sort()
-            .join();
-
-        const copy =
-          t.fields.length >= 4 &&
-          head.types.find((o) => o !== t && o.lang === t.lang && !added.includes(o) && shape(o) === shape(t));
-
-        if (copy)
-          findings.push({
-            rule: 'DOUBLON',
-            severity: 'faible',
-            title: `${t.name} a exactement les champs de ${copy.name}`,
-            detail: `${t.fields.length} champs identiques.`,
-            locs: [
-              { file: t.file, line: t.line },
-              { file: copy.file, line: copy.line },
-            ],
-            recommendation: 'Vérifier s’il s’agit du même concept.',
-          });
-      }
-    }
-
-    placement(t);
-
+  private reportOrphan(t: TypeDecl): void {
     const used =
-      usedBy(head, t) > 0 ||
-      head.files.some(
+      this.usedBy(this.head, t) > 0 ||
+      this.head.files.some(
         (f) =>
           f.path !== t.file &&
           [...f.functions, f.top, ...f.types.flatMap((x) => x.methods)].some(
             (fn) => fn.refs.includes(t.name) || fn.params.some((p) => p.type.includes(t.name)),
           ),
       ) ||
-      head.files
+      this.head.files
         .find((f) => f.path === t.file)!
         .functions.some(
           (fn) =>
@@ -580,26 +686,143 @@ export function review(
       t.kind === 'alias';
 
     if (!used && !wired && t.isExported)
-      findings.push({
+      this.findings.push({
         rule: 'TYPE-ORPHELIN',
         severity: 'faible',
         title: `${t.name} n’est utilisé nulle part`,
-        detail: `Ajouté dans ${name(t.project)} › ${t.module}, sans référence hors tests.`,
+        detail: `Ajouté dans ${this.name(t.project)} › ${t.module}, sans référence hors tests.`,
         locs: [{ file: t.file, line: t.line }],
         recommendation: 'Le brancher dans cette revue ou le retirer.',
       });
   }
 
-  function placement(t: TypeDecl) {
-    const mates = head.types.filter(
-      (o) => o.project === t.project && o !== t && !added.includes(o) && !o.isAbstract,
+  private reportCopy(t: TypeDecl): void {
+    const shape = (x: TypeDecl) =>
+      x.fields
+        .map((f) => `${f.name}:${f.type}`)
+        .sort()
+        .join();
+
+    const copy =
+      t.fields.length >= 4 &&
+      this.head.types.find(
+        (o) => o !== t && o.lang === t.lang && !this.added.includes(o) && shape(o) === shape(t),
+      );
+
+    if (copy)
+      this.findings.push({
+        rule: 'DOUBLON',
+        severity: 'faible',
+        title: `${t.name} a exactement les champs de ${copy.name}`,
+        detail: `${t.fields.length} champs identiques.`,
+        locs: [
+          { file: t.file, line: t.line },
+          { file: copy.file, line: copy.line },
+        ],
+        recommendation: 'Vérifier s’il s’agit du même concept.',
+      });
+  }
+
+  private addAuditFindings(): void {
+    [this.ab, this.ah] = [
+      audit(this.base, this.config, this.reference),
+      audit(this.head, this.config, this.reference),
+    ];
+
+    [this.kb, this.kh] = [new Set(this.ab.map((f) => f.key)), new Set(this.ah.map((f) => f.key))];
+
+    // L'appel cassé par un retrait de route est déjà couvert par INTERFACE-SUPPRIMEE.
+    const covered = new Set(
+      this.findings
+        .filter((f) => f.rule === 'INTERFACE-SUPPRIMEE')
+        .flatMap((f) => f.locs.map((l) => `${l.file}:${l.line}`)),
+    );
+
+    this.findings.push(
+      ...this.ah
+        .filter(
+          (f) =>
+            !this.kb.has(f.key) &&
+            !(f.rule === 'APPEL-SANS-ROUTE' && covered.has(`${f.locs[0].file}:${f.locs[0].line}`)),
+        )
+        .map(this.strip),
+    );
+  }
+
+  private classifyFiles(): void {
+    this.files = this.changes.map((c): FileChange => this.classify(c));
+
+    this.files.sort((a, b) => b.weight - a.weight || a.path.localeCompare(b.path));
+  }
+
+  private name(id: string): string {
+    return this.head.projects.some((p) => p.id === id)
+      ? projectName(this.head, id)
+      : projectName(this.base, id);
+  }
+
+  private pid(s: Snapshot): Map<string, Project> {
+    return new Map(s.projects.map((p) => [p.id, p]));
+  }
+
+  private minus<T>(a: T[], b: T[], k: (x: T) => string): T[] {
+    const s = new Set(b.map(k));
+    const seen = new Set<string>();
+
+    return a.filter((x) => !s.has(k(x)) && !seen.has(k(x)) && seen.add(k(x)));
+  }
+
+  private usedBy(s: Snapshot, t: TypeDecl): number {
+    return s.metrics[t.id]?.fanIn ?? 0;
+  }
+
+  private consumers(s: Snapshot, p: InterfacePoint): InterfacePoint[] {
+    return p.role === 'server'
+      ? s.interfaces.filter(
+          (c) =>
+            c.role === 'client' &&
+            c.kind === p.kind &&
+            c.project !== p.project &&
+            (p.kind === 'grpc'
+              ? c.label === p.label
+              : matchHttp(s.interfaces, s.projects, c).some((m) => m.server.key === p.key)),
+        )
+      : p.role === 'publish'
+        ? s.interfaces.filter(
+            (c) => c.role === 'subscribe' && c.project !== p.project && messageMatches(p, c),
+          )
+        : [];
+  }
+
+  private names(ps: InterfacePoint[]): string[] {
+    return [...new Set(ps.map((p) => this.name(p.project)))];
+  }
+
+  // Une piste n'est pas un pattern apparu ou disparu.
+  private sure(s: Snapshot): PatternInstance[] {
+    return s.patterns.filter(isSure);
+  }
+
+  private opt(n: string, pros: string[], cons: string[]): DecisionOption {
+    return { name: n, pros, cons };
+  }
+
+  private techs(s: Snapshot): Set<string> {
+    return new Set(
+      s.interfaces.filter((i) => i.kind !== 'http').map((i) => (i.kind === 'message' ? i.tech : 'gRPC')),
+    );
+  }
+
+  private placement(t: TypeDecl): void {
+    const mates = this.head.types.filter(
+      (o) => o.project === t.project && o !== t && !this.added.includes(o) && !o.isAbstract,
     );
 
     const abs = [...t.implements, ...t.extends].map((x) => headOf(x));
 
     const sib = mates.filter((o) =>
       [...o.implements, ...o.extends].some(
-        (x) => abs.includes(headOf(x)) && head.types.some((a) => a.name === headOf(x)),
+        (x) => abs.includes(headOf(x)) && this.head.types.some((a) => a.name === headOf(x)),
       ),
     );
 
@@ -620,7 +843,7 @@ export function review(
     const target = home(sib, 1) ?? home(fam, 3);
 
     if (target)
-      findings.push({
+      this.findings.push({
         rule: 'RANGEMENT',
         severity: 'faible',
         title: `${t.name} semble mal rangé`,
@@ -633,42 +856,8 @@ export function review(
       });
   }
 
-  // ---- Constats d'audit apparus ou résolus
-  const [ab, ah]: KeyedFinding[][] = [audit(base, config, reference), audit(head, config, reference)];
-  const [kb, kh] = [new Set(ab.map((f) => f.key)), new Set(ah.map((f) => f.key))];
-  const strip = ({ key: _k, ...f }: KeyedFinding): Finding => f;
-
-  // L'appel cassé par un retrait de route est déjà couvert par INTERFACE-SUPPRIMEE.
-  const covered = new Set(
-    findings
-      .filter((f) => f.rule === 'INTERFACE-SUPPRIMEE')
-      .flatMap((f) => f.locs.map((l) => `${l.file}:${l.line}`)),
-  );
-
-  findings.push(
-    ...ah
-      .filter(
-        (f) =>
-          !kb.has(f.key) &&
-          !(f.rule === 'APPEL-SANS-ROUTE' && covered.has(`${f.locs[0].file}:${f.locs[0].line}`)),
-      )
-      .map(strip),
-  );
-
-  findings.sort(
-    (a, b) =>
-      SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) ||
-      a.rule.localeCompare(b.rule) ||
-      a.title.localeCompare(b.title),
-  );
-
-  // ---- Tri des fichiers : à lire / à survoler
-  const files = changes.map((c): FileChange => classify(c));
-
-  files.sort((a, b) => b.weight - a.weight || a.path.localeCompare(b.path));
-
-  function classify(c: RawChange[][number]): FileChange {
-    const proj = [...head.projects, ...base.projects]
+  private classify(c: RawChange[][number]): FileChange {
+    const proj = [...this.head.projects, ...this.base.projects]
       .sort((a, b) => depth(b.id) - depth(a.id))
       .find((p) => p.id === '.' || c.path.startsWith(p.id + '/'))!;
 
@@ -680,12 +869,13 @@ export function review(
         f.weight = 3;
 
         const mine = [
-          ...refs.added.map((r) => ['+', r] as const),
-          ...refs.removed.map((r) => ['−', r] as const),
+          ...this.refs.added.map((r) => ['+', r] as const),
+          ...this.refs.removed.map((r) => ['−', r] as const),
         ].filter(([, r]) => r.from === proj.id);
 
-        f.reasons = mine.map(([s, r]) => `${s} référence vers ${name(r.to)}`);
-        if (modules.added.some((m) => m.manifest === c.path)) f.reasons.push('déclare un nouveau module');
+        f.reasons = mine.map(([s, r]) => `${s} référence vers ${this.name(r.to)}`);
+        if (this.modules.added.some((m) => m.manifest === c.path))
+          f.reasons.push('déclare un nouveau module');
         f.weight += f.reasons.length;
       }
 
@@ -695,21 +885,21 @@ export function review(
     if (isTest(c.path)) return { ...f, impact: 'test' };
     const at = (p: string) => p === c.path || p === c.from;
 
-    for (const i of interfaces)
-      if (at(i.point.loc.file)) {
-        f.reasons.push(`interface ${i.status} : ${i.point.label}`);
-        f.weight += i.breaking ? 10 : 5;
-      }
+    this.explainContent(at, f);
 
-    for (const t of types)
-      if (at(t.type.file)) {
-        f.reasons.push(
-          `${t.type.kind} ${t.type.name} ${t.status}${t.details.length ? ` (${t.details.slice(0, 3).join(', ')}${t.details.length > 3 ? '…' : ''})` : ''}`,
-        );
+    this.explainFunctions(c, f);
 
-        f.weight += 2 + Math.min(t.dependents, 10) / 2;
-      }
+    this.explainImports(c, f);
 
+    for (const x of this.findings)
+      if (x.severity !== 'info' && x.locs.some((l) => l.file === c.path))
+        f.weight += 5 - SEVERITIES.indexOf(x.severity);
+    f.impact = f.reasons.length || c.status !== 'modifié' ? 'structure' : 'interne';
+
+    return f;
+  }
+
+  private explainFunctions(c: RawChange[][number], f: FileChange): void {
     const fn = (s: Snapshot, p: string) =>
       new Set(
         s.files
@@ -718,7 +908,7 @@ export function review(
           .map(msig) ?? [],
       );
 
-    const [fa, fb] = [fn(base, c.from ?? c.path), fn(head, c.path)];
+    const [fa, fb] = [fn(this.base, c.from ?? c.path), fn(this.head, c.path)];
 
     for (const x of fb)
       if (!fa.has(x)) {
@@ -731,49 +921,39 @@ export function review(
         f.reasons.push(`− fonction exportée ${x}`);
         f.weight += 1;
       }
+  }
 
+  private explainContent(at: (p: string) => boolean, f: FileChange): void {
+    for (const i of this.interfaces)
+      if (at(i.point.loc.file)) {
+        f.reasons.push(`interface ${i.status} : ${i.point.label}`);
+        f.weight += i.breaking ? 10 : 5;
+      }
+
+    for (const t of this.types)
+      if (at(t.type.file)) {
+        f.reasons.push(
+          `${t.type.kind} ${t.type.name} ${t.status}${t.details.length ? ` (${t.details.slice(0, 3).join(', ')}${t.details.length > 3 ? '…' : ''})` : ''}`,
+        );
+
+        f.weight += 2 + Math.min(t.dependents, 10) / 2;
+      }
+  }
+
+  private explainImports(c: RawChange[][number], f: FileChange): void {
     const deps = (s: Snapshot, p: string) =>
       new Set(s.files.find((x) => x.path === p)?.imports.map((i) => i.source) ?? []);
 
-    const [da, db] = [deps(base, c.from ?? c.path), deps(head, c.path)];
+    const [da, db] = [deps(this.base, c.from ?? c.path), deps(this.head, c.path)];
     const nd = c.status === 'ajouté' ? [] : [...db].filter((x) => !da.has(x));
 
     if (nd.length) {
       f.reasons.push(`nouveaux imports : ${nd.slice(0, 3).join(', ')}${nd.length > 3 ? '…' : ''}`);
       f.weight += 1;
     }
-
-    for (const x of findings)
-      if (x.severity !== 'info' && x.locs.some((l) => l.file === c.path))
-        f.weight += 5 - SEVERITIES.indexOf(x.severity);
-    f.impact = f.reasons.length || c.status !== 'modifié' ? 'structure' : 'interne';
-
-    return f;
   }
 
-  const n = (s: Severity) => findings.filter((f) => f.severity === s).length;
-  const level = n('critique') ? 'bloquant' : n('haute') || n('moyenne') ? 'à discuter' : 'fluide';
-
-  const text =
-    level === 'bloquant'
-      ? `${n('critique')} rupture${n('critique') > 1 ? 's' : ''} à régler avant fusion.`
-      : level === 'à discuter'
-        ? `${n('haute') + n('moyenne')} point${n('haute') + n('moyenne') > 1 ? 's' : ''} d’architecture à trancher.`
-        : 'Aucun point d’architecture bloquant détecté.';
-
-  return {
-    base,
-    head,
-    files,
-    modules,
-    refs,
-    links,
-    types,
-    interfaces,
-    patterns,
-    findings,
-    resolved: ab.filter((f) => !kh.has(f.key)).map(strip),
-    preexisting: ah.filter((f) => kb.has(f.key)).length,
-    verdict: { level, text },
-  };
+  private n(s: Severity): number {
+    return this.findings.filter((f) => f.severity === s).length;
+  }
 }

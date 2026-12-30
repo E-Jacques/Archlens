@@ -1,7 +1,7 @@
 import { roleOf } from '../analysis/roles.ts';
-import type { EdgeKind, Fn, InterfacePoint, Snapshot, TypeDecl } from '../model.ts';
+import type { EdgeKind, Fn, InterfacePoint, Snapshot, TypeDecl, FileFacts, BuildSystem } from '../model.ts';
 import { isSource, isTest } from '../extract/index.ts';
-import { msig, type Review } from './diff.ts';
+import { msig, type Review, type FileChange } from './diff.ts';
 import { projectName } from './audit.ts';
 
 const SELF_PREFIX = /^(this|self)\./;
@@ -221,20 +221,7 @@ function typeParts(a: TypeDecl, b: TypeDecl): TypeParts {
   lists('hérite de', a.extends, b.extends, out);
   lists('réalise', a.implements, b.implements, out);
   methods.push(...functions(realMethods(a), realMethods(b)).map(fnPart));
-  const was = new Map(a.fields.map((f) => [f.name, f]));
-
-  for (const f of b.fields) {
-    const o = was.get(f.name);
-
-    was.delete(f.name);
-    if (!o) fields.push({ status: 'ajouté', text: show(f) });
-    else if (o.type !== f.type)
-      fields.push({ status: 'modifié', text: show(f), notes: [`était ${show(o)}`] });
-    else if (o.init !== f.init)
-      fields.push({ status: 'modifié', text: show(f), notes: ['valeur initiale différente'] });
-  }
-
-  for (const f of was.values()) fields.push({ status: 'retiré', text: show(f) });
+  compareFields(a, b, fields);
   lists('valeur', a.variants, b.variants, values);
   const ann = (t: TypeDecl) => t.annotations.map((x) => (x.text.length > 80 ? `${x.name}(…)` : x.text));
   const [x, y] = [a, b].map((t) => t.annotations.map((n) => n.text).join('\n'));
@@ -264,6 +251,23 @@ function typeParts(a: TypeDecl, b: TypeDecl): TypeParts {
     out.push({ status: 'modifié', text: 'déclaration' });
 
   return { marks: out, methods, fields, values };
+}
+
+function compareFields(a: TypeDecl, b: TypeDecl, fields: Part[]): void {
+  const was = new Map(a.fields.map((f) => [f.name, f]));
+
+  for (const f of b.fields) {
+    const o = was.get(f.name);
+
+    was.delete(f.name);
+    if (!o) fields.push({ status: 'ajouté', text: show(f) });
+    else if (o.type !== f.type)
+      fields.push({ status: 'modifié', text: show(f), notes: [`était ${show(o)}`] });
+    else if (o.init !== f.init)
+      fields.push({ status: 'modifié', text: show(f), notes: ['valeur initiale différente'] });
+  }
+
+  for (const f of was.values()) fields.push({ status: 'retiré', text: show(f) });
 }
 
 /** Une classe ajoutée ou retirée montre tout ce qu'elle contient ; une classe modifiée, seulement ce qui bouge. */
@@ -303,25 +307,441 @@ const kindOf = (f: Fn, path: string) =>
 const POINT = { server: 'route', client: 'appel', publish: 'message émis', subscribe: 'message écouté' };
 
 export function delta(r: Review): Delta {
-  const { base, head } = r;
-  const touches: Touch[] = [];
-  const quiet: Delta['quiet'] = [];
-  const name = (id: string) => projectName(head.projects.some((p) => p.id === id) ? head : base, id);
-  const fan = (s: Snapshot, t: TypeDecl) => s.metrics[t.id]?.fanIn ?? 0;
-  const [bf, hf] = [base, head].map((s) => new Map(s.files.map((f) => [f.path, f])));
+  return new DeltaBuilder(r).run();
+}
 
+class DeltaBuilder {
+  private readonly r: Review;
+  private bt!: Map<string, TypeDecl>;
+  private edges!: { from: string; to: string; kind: string; status: 'ajouté' | 'retiré' }[];
+  private classes!: { nodes: ClassNode[]; relations: Relation[] };
+  private head!: Snapshot;
+  private base!: Snapshot;
+  private readonly touches: Touch[] = [];
+  private readonly quiet: Delta['quiet'] = [];
+  private bf!: Map<string, FileFacts>;
+  private hf!: Map<string, FileFacts>;
   // ---- Types : les ajouts, retraits et déplacements viennent de la revue ; les autres se comparent ici, corps compris.
-  const moved = new Map<string, string>();
-  const known = new Set<string>();
-  const nodes = new Map<string, ClassNode>();
+  private readonly moved = new Map<string, string>();
+  private readonly known = new Set<string>();
+  private readonly nodes = new Map<string, ClassNode>();
+  // ---- Fonctions, constantes et fichiers
+  private readonly lost: Bit[] = [];
+  private readonly fresh: Bit[] = [];
+  private files!: FileChange[];
+  // ---- Liens entre modules
+  private readonly links = new Map<string, TouchedLink>();
 
-  const type = (t: TypeDecl, status: Status, p?: TypeParts, from?: string) => {
+  constructor(r: Review) {
+    this.r = r;
+  }
+
+  run(): Delta {
+    ({ head: this.head, base: this.base } = this.r);
+
+    [this.bf, this.hf] = [this.base, this.head].map((s) => new Map(s.files.map((f) => [f.path, f])));
+
+    this.readTypes();
+
+    this.files = this.r.files.filter((c) => {
+      const why = whyQuiet(c.path);
+
+      if (why) this.quiet.push({ path: c.path, why });
+
+      return !why;
+    });
+
+    this.readFiles();
+    this.matchMoved();
+    this.readInterfaces();
+
+    this.readLinks();
+    this.compareEdges();
+    this.drawRelations();
+    const modules = this.touchedModules();
+
+    this.sortTouches();
+
+    return {
+      modules,
+      touches: this.touches,
+      links: [...this.links.values()],
+      edges: this.edges,
+      classes: this.classes,
+      quiet: this.quiet,
+    };
+  }
+
+  private touchedModules(): TouchedModule[] {
+    // ---- Modules : ceux qui portent un élément touché, et les bouts de liens qui changent
+    const added = new Set(this.r.modules.added.map((p) => p.id));
+
+    const removed = new Set(this.r.modules.removed.map((p) => p.id));
+
+    const touched = new Set([
+      ...this.touches.map((t) => t.project),
+      ...this.r.modules.added.filter((p) => p.files).map((p) => p.id),
+      ...this.r.modules.removed.filter((p) => p.files).map((p) => p.id),
+    ]);
+
+    const all = new Set([...touched, ...[...this.links.values()].flatMap((l) => [l.from, l.to])]);
+
+    return [...all]
+      .map((id): TouchedModule => ({
+        id,
+        name: this.name(id),
+        build: this.build(id),
+        status: added.has(id)
+          ? 'ajouté'
+          : removed.has(id)
+            ? 'retiré'
+            : touched.has(id)
+              ? 'modifié'
+              : undefined,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  private readonly key = (e: { from: string; to: string; kind: string }): string =>
+    `${this.now(e.from)}\n${this.now(e.to)}\n${e.kind}`;
+
+  private readTypes(): void {
+    for (const c of this.r.types) {
+      if (c.status === 'ajouté') this.type(c.type, 'ajouté');
+      else if (c.status === 'supprimé') this.type(c.type, 'retiré');
+      else {
+        this.moved.set(c.old!.id, c.type.id);
+        this.type(c.type, 'modifié', typeParts(c.old!, c.type), c.from);
+      }
+    }
+
+    this.bt = new Map(this.base.types.map((t) => [t.id, t]));
+
+    for (const t of this.head.types) {
+      const o = this.bt.get(t.id);
+
+      if (o && !this.known.has(t.id)) {
+        const parts = typeParts(o, t);
+
+        if (flat(parts).length) this.type(t, 'modifié', parts);
+      }
+    }
+  }
+
+  private readFiles(): void {
+    for (const c of this.files) {
+      this.readFile(c);
+    }
+  }
+
+  private readFile(c: FileChange): void {
+    if (!isSource(c.path) && !(c.from && isSource(c.from))) {
+      this.recordPlainFile(c);
+
+      return;
+    }
+
+    const before = this.touches.length + this.lost.length + this.fresh.length;
+    const [a, b] = [this.bf.get(c.from ?? c.path), this.hf.get(c.path)];
+
+    for (const p of functions(a?.functions ?? [], b?.functions ?? [])) {
+      if (p.a && p.b) {
+        const part = fnPart(p);
+
+        this.put(c.path, this.head, p.b, kindOf(p.b, c.path), 'modifié', [
+          { ...part, notes: part.notes?.length ? part.notes : undefined },
+        ]);
+      } else if (p.a) this.lost.push({ fn: p.a, path: a!.path });
+      else this.fresh.push({ fn: p.b!, path: b!.path });
+    }
+
+    this.readStatics(a, b, c);
+
+    this.recordRest(c, a, b, before);
+  }
+
+  private recordRest(c: FileChange, a: any, b: any, before: number): void {
+    const annotated = this.touches.some(
+      (t) => t.file === c.path && t.parts.some((p) => p.text.startsWith('annotation')),
+    );
+
+    if (a && b && a.code !== b.code && !annotated)
+      this.put(
+        c.path,
+        this.head,
+        { name: c.path.split('/').pop()!, line: 1, endLine: 0 },
+        'fichier',
+        'modifié',
+        [{ status: 'modifié', text: 'code hors des fonctions et des classes' }],
+      );
+    if (
+      this.touches.length + this.lost.length + this.fresh.length === before &&
+      !this.touches.some((t) => t.file === c.path || t.file === c.from)
+    )
+      this.quiet.push({
+        path: c.path,
+        why:
+          !a && !b
+            ? 'non analysé'
+            : c.status === 'déplacé'
+              ? 'déplacé tel quel'
+              : c.status === 'modifié'
+                ? 'commentaires, imports ou mise en forme'
+                : 'imports et réexports seulement',
+      });
+  }
+
+  private recordPlainFile(c: FileChange): void {
+    const status: Status = c.status === 'ajouté' ? 'ajouté' : c.status === 'supprimé' ? 'retiré' : 'modifié';
+
+    if (c.status === 'déplacé' && !c.added && !c.removed) {
+      this.quiet.push({ path: c.path, why: 'déplacé tel quel' });
+
+      return;
+    }
+
+    this.touches.push({
+      id: `${c.path}#fichier`,
+      name: c.path.split('/').pop()!,
+      kind: c.impact === 'build' ? 'configuration' : 'fichier',
+      status,
+      project: c.project,
+      file: c.path,
+      line: 1,
+      endLine: 1,
+      from: c.from,
+      parts: c.reasons.map((x) => ({
+        status: x.startsWith('+') ? 'ajouté' : x.startsWith('−') ? 'retiré' : undefined,
+        text: x.replace(ADDED_OR_REMOVED_MARK, ''),
+      })),
+      dependents: 0,
+    });
+  }
+
+  private readStatics(a: FileFacts | undefined, b: FileFacts | undefined, c: FileChange): void {
+    const was = new Map((a?.statics ?? []).map((s) => [s.name, s]));
+
+    for (const s of b?.statics ?? []) {
+      const o = was.get(s.name);
+
+      was.delete(s.name);
+      if (!o) this.put(c.path, this.head, s, 'constante', 'ajouté', []);
+      else if (o.code !== s.code)
+        this.put(c.path, this.head, s, 'constante', 'modifié', [{ status: 'modifié', text: 'valeur' }]);
+    }
+
+    for (const s of was.values()) this.put(a!.path, this.base, s, 'constante', 'retiré', []);
+  }
+
+  private matchMoved(): void {
+    // Une fonction de même nom et de même code, ailleurs : elle a déménagé.
+    for (const { fn, path } of this.fresh) {
+      const i = this.lost.findIndex(
+        (l) =>
+          l.fn.name === fn.name &&
+          (l.fn.code === fn.code || msig(l.fn) === msig(fn)) &&
+          fn.name !== 'default',
+      );
+
+      if (i < 0) {
+        this.put(path, this.head, fn, kindOf(fn, path), 'ajouté', []);
+        continue;
+      }
+
+      const [old] = this.lost.splice(i, 1);
+
+      this.put(
+        path,
+        this.head,
+        fn,
+        kindOf(fn, path),
+        'modifié',
+        old.fn.code === fn.code ? [] : [fnPart({ a: old.fn, b: fn })],
+        old.path,
+      );
+    }
+
+    for (const { fn, path } of this.lost) this.put(path, this.base, fn, kindOf(fn, path), 'retiré', []);
+  }
+
+  private readInterfaces(): void {
+    for (const i of this.r.interfaces) {
+      const p = i.point;
+      const gone = i.status === 'supprimée';
+
+      // Un appel vers un module du dépôt se voit déjà comme un lien.
+      if (p.role === 'client' && this.linked(p, gone ? this.base : this.head)) continue;
+
+      const text = i.details.map((d): Part => ({
+        status: d.startsWith('+')
+          ? 'ajouté'
+          : d.startsWith('−')
+            ? 'retiré'
+            : d.startsWith('~')
+              ? 'modifié'
+              : undefined,
+        text: d.replace(CHANGE_MARK, ''),
+      }));
+
+      this.touches.push({
+        id: `${p.key}${gone ? ':retiré' : ''}`,
+        name: p.label,
+        kind: POINT[p.role],
+        status: gone ? 'retiré' : i.status === 'ajoutée' ? 'ajouté' : 'modifié',
+        project: p.project,
+        file: p.loc.file,
+        line: p.loc.line,
+        endLine: p.loc.line,
+        parts: text,
+        dependents: i.consumers.length,
+        alert: i.breaking && i.consumers.length ? `Encore utilisé par ${i.consumers.join(', ')}` : undefined,
+      });
+    }
+  }
+
+  private readLinks(): void {
+    for (const x of this.r.refs.added)
+      this.link(x.from, x.to, 'ajouté', 'code', x.uses ? 'utilise' : 'déclare');
+
+    for (const x of this.r.refs.removed)
+      this.link(x.from, x.to, 'retiré', 'code', x.uses ? 'utilisait' : 'déclarait');
+
+    const cut = new Set(
+      this.r.interfaces.filter((i) => i.status === 'supprimée' && i.breaking).map((i) => i.point.key),
+    );
+
+    for (const l of this.r.links.added)
+      if (l.kind !== 'library') this.link(l.from, l.to, 'ajouté', l.kind, l.label);
+
+    for (const l of this.r.links.removed)
+      if (l.kind !== 'library')
+        this.link(
+          l.from,
+          l.to,
+          'retiré',
+          l.kind,
+          l.label,
+          cut.has(l.target ?? '') ||
+            (l.kind === 'message' &&
+              this.r.interfaces.some(
+                (i) =>
+                  i.breaking &&
+                  i.status === 'supprimée' &&
+                  i.point.role === 'publish' &&
+                  i.point.project === l.from &&
+                  i.point.label === l.label,
+              )),
+        );
+
+    const contracts = new Set(
+      this.r.interfaces.filter((i) => i.status === 'contrat modifié').map((i) => i.point.key),
+    );
+
+    for (const l of this.head.links)
+      if (l.kind !== 'library' && contracts.has(l.target ?? ''))
+        this.link(l.from, l.to, 'modifié', l.kind, l.label);
+  }
+
+  private compareEdges(): void {
+    // ---- Liens entre éléments touchés
+    const ids = new Set(this.touches.map((t) => t.id));
+
+    const [be, he] = [new Set(this.base.typeEdges.map(this.key)), new Set(this.head.typeEdges.map(this.key))];
+
+    this.edges = [
+      ...[...he].filter((k) => !be.has(k)).map((k) => [k, 'ajouté'] as const),
+      ...[...be].filter((k) => !he.has(k)).map((k) => [k, 'retiré'] as const),
+    ]
+      .map(([k, status]) => {
+        const [from, to, kind] = k.split('\n');
+
+        return { from, to, kind, status };
+      })
+      .filter((e) => e.from !== e.to && ids.has(e.from) && ids.has(e.to));
+  }
+
+  private drawRelations(): void {
+    const [br, hr] = [this.byPair(this.base), this.byPair(this.head)];
+
+    const ht = new Map(this.head.types.map((t) => [t.id, t]));
+
+    const relations: Relation[] = [];
+
+    for (const k of new Set([...hr.keys(), ...br.keys()])) {
+      const [from, to] = k.split('\n');
+      const [was, is] = [br.get(k), hr.get(k)];
+      const both = this.nodes.get(from)?.status && this.nodes.get(to)?.status;
+
+      if (was === is ? !both : !this.nodes.get(from)?.status && !this.nodes.get(to)?.status) continue;
+
+      relations.push({
+        from,
+        to,
+        kind: (is ?? was)!,
+        status: was === is ? undefined : !was ? 'ajouté' : !is ? 'retiré' : 'modifié',
+        was: was && is && was !== is ? was : undefined,
+      });
+
+      for (const id of [from, to]) {
+        const t = ht.get(id) ?? this.bt.get(id);
+
+        if (t && !this.nodes.has(id)) this.nodes.set(id, classNode(t));
+      }
+    }
+
+    this.dropDrawnParents(relations);
+
+    this.classes = {
+      nodes: [...this.nodes.values()],
+      relations: relations.filter((x) => this.nodes.has(x.from) && this.nodes.has(x.to)),
+    };
+  }
+
+  /** Un parent du dépôt se lit déjà sur le trait. */
+  private dropDrawnParents(relations: Relation[]): void {
+    const drawn = new Set(
+      relations
+        .filter(
+          (x) =>
+            x.status &&
+            (x.kind === 'extends' ||
+              x.kind === 'implements' ||
+              x.was === 'extends' ||
+              x.was === 'implements'),
+        )
+        .map((x) => `${x.from}\n${this.nodes.get(x.to)?.name}`),
+    );
+
+    for (const c of this.nodes.values())
+      c.marks = c.marks.filter((m) => {
+        const p = INHERITED_TYPE.exec(m.text)?.[1].split('.').pop();
+
+        return !p || !drawn.has(`${c.id}\n${p}`);
+      });
+  }
+
+  private sortTouches(): void {
+    this.touches.sort(
+      (a, b) =>
+        a.project.localeCompare(b.project) || this.weight(b) - this.weight(a) || a.name.localeCompare(b.name),
+    );
+  }
+
+  private name(id: string): string {
+    return projectName(this.head.projects.some((p) => p.id === id) ? this.head : this.base, id);
+  }
+
+  private fan(s: Snapshot, t: TypeDecl): number {
+    return s.metrics[t.id]?.fanIn ?? 0;
+  }
+
+  private type(t: TypeDecl, status: Status, p?: TypeParts, from?: string): void {
     const parts = p ? flat(p) : [];
 
-    known.add(t.id);
-    nodes.set(t.id, classNode(t, status, p));
+    this.known.add(t.id);
+    this.nodes.set(t.id, classNode(t, status, p));
 
-    touches.push({
+    this.touches.push({
       id: t.id,
       name: t.name,
       kind: t.ui ? 'composant' : t.kind,
@@ -334,39 +754,16 @@ export function delta(r: Review): Delta {
       endLine: t.endLine,
       from,
       parts,
-      dependents: fan(status === 'retiré' ? base : head, t),
+      dependents: this.fan(status === 'retiré' ? this.base : this.head, t),
       hasType: status !== 'retiré' || undefined,
     });
-  };
-
-  for (const c of r.types) {
-    if (c.status === 'ajouté') type(c.type, 'ajouté');
-    else if (c.status === 'supprimé') type(c.type, 'retiré');
-    else {
-      moved.set(c.old!.id, c.type.id);
-      type(c.type, 'modifié', typeParts(c.old!, c.type), c.from);
-    }
   }
 
-  const bt = new Map(base.types.map((t) => [t.id, t]));
-
-  for (const t of head.types) {
-    const o = bt.get(t.id);
-
-    if (o && !known.has(t.id)) {
-      const parts = typeParts(o, t);
-
-      if (flat(parts).length) type(t, 'modifié', parts);
-    }
+  private module(path: string, side: Snapshot): FileFacts | undefined {
+    return side.files.find((f) => f.path === path);
   }
 
-  // ---- Fonctions, constantes et fichiers
-  type Bit = { fn: Fn; path: string };
-  const lost: Bit[] = [];
-  const fresh: Bit[] = [];
-  const module = (path: string, side: Snapshot) => side.files.find((f) => f.path === path);
-
-  const put = (
+  private put(
     path: string,
     side: Snapshot,
     x: { name: string; line: number; endLine?: number },
@@ -374,10 +771,10 @@ export function delta(r: Review): Delta {
     status: Status,
     parts: Part[],
     from?: string,
-  ) => {
-    const f = module(path, side);
+  ): void {
+    const f = this.module(path, side);
 
-    touches.push({
+    this.touches.push({
       id: `${path}#${kind}:${x.name}${status === 'retiré' ? ':retiré' : ''}`,
       name: x.name,
       kind,
@@ -391,324 +788,61 @@ export function delta(r: Review): Delta {
       parts,
       dependents: 0,
     });
-  };
-
-  const files = r.files.filter((c) => {
-    const why = whyQuiet(c.path);
-
-    if (why) quiet.push({ path: c.path, why });
-
-    return !why;
-  });
-
-  for (const c of files) {
-    if (!isSource(c.path) && !(c.from && isSource(c.from))) {
-      const status: Status =
-        c.status === 'ajouté' ? 'ajouté' : c.status === 'supprimé' ? 'retiré' : 'modifié';
-
-      if (c.status === 'déplacé' && !c.added && !c.removed) {
-        quiet.push({ path: c.path, why: 'déplacé tel quel' });
-        continue;
-      }
-
-      touches.push({
-        id: `${c.path}#fichier`,
-        name: c.path.split('/').pop()!,
-        kind: c.impact === 'build' ? 'configuration' : 'fichier',
-        status,
-        project: c.project,
-        file: c.path,
-        line: 1,
-        endLine: 1,
-        from: c.from,
-        parts: c.reasons.map((x) => ({
-          status: x.startsWith('+') ? 'ajouté' : x.startsWith('−') ? 'retiré' : undefined,
-          text: x.replace(ADDED_OR_REMOVED_MARK, ''),
-        })),
-        dependents: 0,
-      });
-
-      continue;
-    }
-
-    const before = touches.length + lost.length + fresh.length;
-    const [a, b] = [bf.get(c.from ?? c.path), hf.get(c.path)];
-
-    for (const p of functions(a?.functions ?? [], b?.functions ?? [])) {
-      if (p.a && p.b) {
-        const part = fnPart(p);
-
-        put(c.path, head, p.b, kindOf(p.b, c.path), 'modifié', [
-          { ...part, notes: part.notes?.length ? part.notes : undefined },
-        ]);
-      } else if (p.a) lost.push({ fn: p.a, path: a!.path });
-      else fresh.push({ fn: p.b!, path: b!.path });
-    }
-
-    const was = new Map((a?.statics ?? []).map((s) => [s.name, s]));
-
-    for (const s of b?.statics ?? []) {
-      const o = was.get(s.name);
-
-      was.delete(s.name);
-      if (!o) put(c.path, head, s, 'constante', 'ajouté', []);
-      else if (o.code !== s.code)
-        put(c.path, head, s, 'constante', 'modifié', [{ status: 'modifié', text: 'valeur' }]);
-    }
-
-    for (const s of was.values()) put(a!.path, base, s, 'constante', 'retiré', []);
-
-    const annotated = touches.some(
-      (t) => t.file === c.path && t.parts.some((p) => p.text.startsWith('annotation')),
-    );
-
-    if (a && b && a.code !== b.code && !annotated)
-      put(c.path, head, { name: c.path.split('/').pop()!, line: 1, endLine: 0 }, 'fichier', 'modifié', [
-        { status: 'modifié', text: 'code hors des fonctions et des classes' },
-      ]);
-    if (
-      touches.length + lost.length + fresh.length === before &&
-      !touches.some((t) => t.file === c.path || t.file === c.from)
-    )
-      quiet.push({
-        path: c.path,
-        why:
-          !a && !b
-            ? 'non analysé'
-            : c.status === 'déplacé'
-              ? 'déplacé tel quel'
-              : c.status === 'modifié'
-                ? 'commentaires, imports ou mise en forme'
-                : 'imports et réexports seulement',
-      });
   }
 
-  // Une fonction de même nom et de même code, ailleurs : elle a déménagé.
-  for (const { fn, path } of fresh) {
-    const i = lost.findIndex(
-      (l) =>
-        l.fn.name === fn.name && (l.fn.code === fn.code || msig(l.fn) === msig(fn)) && fn.name !== 'default',
-    );
-
-    if (i < 0) {
-      put(path, head, fn, kindOf(fn, path), 'ajouté', []);
-      continue;
-    }
-
-    const [old] = lost.splice(i, 1);
-
-    put(
-      path,
-      head,
-      fn,
-      kindOf(fn, path),
-      'modifié',
-      old.fn.code === fn.code ? [] : [fnPart({ a: old.fn, b: fn })],
-      old.path,
-    );
-  }
-
-  for (const { fn, path } of lost) put(path, base, fn, kindOf(fn, path), 'retiré', []);
-
-  // ---- Routes et messages
-  const linked = (p: InterfacePoint, s: Snapshot) =>
-    s.links.some(
+  private linked(p: InterfacePoint, s: Snapshot): boolean {
+    return s.links.some(
       (l) =>
         l.from === p.project &&
         l.kind === p.kind &&
         l.evidence.some((e) => e.file === p.loc.file && e.line === p.loc.line),
     );
-
-  for (const i of r.interfaces) {
-    const p = i.point;
-    const gone = i.status === 'supprimée';
-
-    // Un appel vers un module du dépôt se voit déjà comme un lien.
-    if (p.role === 'client' && linked(p, gone ? base : head)) continue;
-
-    const text = i.details.map((d): Part => ({
-      status: d.startsWith('+')
-        ? 'ajouté'
-        : d.startsWith('−')
-          ? 'retiré'
-          : d.startsWith('~')
-            ? 'modifié'
-            : undefined,
-      text: d.replace(CHANGE_MARK, ''),
-    }));
-
-    touches.push({
-      id: `${p.key}${gone ? ':retiré' : ''}`,
-      name: p.label,
-      kind: POINT[p.role],
-      status: gone ? 'retiré' : i.status === 'ajoutée' ? 'ajouté' : 'modifié',
-      project: p.project,
-      file: p.loc.file,
-      line: p.loc.line,
-      endLine: p.loc.line,
-      parts: text,
-      dependents: i.consumers.length,
-      alert: i.breaking && i.consumers.length ? `Encore utilisé par ${i.consumers.join(', ')}` : undefined,
-    });
   }
 
-  // ---- Liens entre modules
-  const links = new Map<string, TouchedLink>();
-
-  const link = (
+  private link(
     from: string,
     to: string,
     status: Status,
     kind: TouchedLink['kind'],
     text: string,
     broken = false,
-  ) => {
+  ): void {
     if (from === to) return;
     const k = [from, to, status, kind].join('\n');
-    const l = links.get(k) ?? links.set(k, { from, to, status, kind, labels: [] }).get(k)!;
+    const l = this.links.get(k) ?? this.links.set(k, { from, to, status, kind, labels: [] }).get(k)!;
 
     if (!l.labels.includes(text)) l.labels.push(text);
     if (broken) l.broken = true;
-  };
-
-  for (const x of r.refs.added) link(x.from, x.to, 'ajouté', 'code', x.uses ? 'utilise' : 'déclare');
-  for (const x of r.refs.removed) link(x.from, x.to, 'retiré', 'code', x.uses ? 'utilisait' : 'déclarait');
-
-  const cut = new Set(
-    r.interfaces.filter((i) => i.status === 'supprimée' && i.breaking).map((i) => i.point.key),
-  );
-
-  for (const l of r.links.added) if (l.kind !== 'library') link(l.from, l.to, 'ajouté', l.kind, l.label);
-  for (const l of r.links.removed)
-    if (l.kind !== 'library')
-      link(
-        l.from,
-        l.to,
-        'retiré',
-        l.kind,
-        l.label,
-        cut.has(l.target ?? '') ||
-          (l.kind === 'message' &&
-            r.interfaces.some(
-              (i) =>
-                i.breaking &&
-                i.status === 'supprimée' &&
-                i.point.role === 'publish' &&
-                i.point.project === l.from &&
-                i.point.label === l.label,
-            )),
-      );
-
-  const contracts = new Set(
-    r.interfaces.filter((i) => i.status === 'contrat modifié').map((i) => i.point.key),
-  );
-
-  for (const l of head.links)
-    if (l.kind !== 'library' && contracts.has(l.target ?? '')) link(l.from, l.to, 'modifié', l.kind, l.label);
-
-  // ---- Liens entre éléments touchés
-  const ids = new Set(touches.map((t) => t.id));
-  const now = (id: string) => moved.get(id) ?? id;
-  const key = (e: { from: string; to: string; kind: string }) => `${now(e.from)}\n${now(e.to)}\n${e.kind}`;
-  const [be, he] = [new Set(base.typeEdges.map(key)), new Set(head.typeEdges.map(key))];
-
-  const edges = [
-    ...[...he].filter((k) => !be.has(k)).map((k) => [k, 'ajouté'] as const),
-    ...[...be].filter((k) => !he.has(k)).map((k) => [k, 'retiré'] as const),
-  ]
-    .map(([k, status]) => {
-      const [from, to, kind] = k.split('\n');
-
-      return { from, to, kind, status };
-    })
-    .filter((e) => e.from !== e.to && ids.has(e.from) && ids.has(e.to));
-
-  // ---- Diagramme de classes : les voisines inchangées seulement si leur relation change
-  const byPair = (s: Snapshot) =>
-    new Map(s.typeEdges.filter((e) => e.from !== e.to).map((e) => [`${now(e.from)}\n${now(e.to)}`, e.kind]));
-
-  const [br, hr] = [byPair(base), byPair(head)];
-  const ht = new Map(head.types.map((t) => [t.id, t]));
-  const relations: Relation[] = [];
-
-  for (const k of new Set([...hr.keys(), ...br.keys()])) {
-    const [from, to] = k.split('\n');
-    const [was, is] = [br.get(k), hr.get(k)];
-    const both = nodes.get(from)?.status && nodes.get(to)?.status;
-
-    if (was === is ? !both : !nodes.get(from)?.status && !nodes.get(to)?.status) continue;
-
-    relations.push({
-      from,
-      to,
-      kind: (is ?? was)!,
-      status: was === is ? undefined : !was ? 'ajouté' : !is ? 'retiré' : 'modifié',
-      was: was && is && was !== is ? was : undefined,
-    });
-
-    for (const id of [from, to]) {
-      const t = ht.get(id) ?? bt.get(id);
-
-      if (t && !nodes.has(id)) nodes.set(id, classNode(t));
-    }
   }
 
-  // Un parent du dépôt se lit déjà sur le trait.
-  const drawn = new Set(
-    relations
-      .filter(
-        (x) =>
-          x.status &&
-          (x.kind === 'extends' || x.kind === 'implements' || x.was === 'extends' || x.was === 'implements'),
-      )
-      .map((x) => `${x.from}\n${nodes.get(x.to)?.name}`),
-  );
+  private now(id: string): string {
+    return this.moved.get(id) ?? id;
+  }
 
-  for (const c of nodes.values())
-    c.marks = c.marks.filter((m) => {
-      const p = INHERITED_TYPE.exec(m.text)?.[1].split('.').pop();
+  private byPair(s: Snapshot): Map<string, EdgeKind> {
+    return new Map(
+      s.typeEdges
+        .filter((e) => e.from !== e.to)
+        .map((e) => [`${this.now(e.from)}\n${this.now(e.to)}`, e.kind]),
+    );
+  }
 
-      return !p || !drawn.has(`${c.id}\n${p}`);
-    });
+  private build(id: string): BuildSystem {
+    return (this.head.projects.find((p) => p.id === id) ?? this.base.projects.find((p) => p.id === id))!
+      .build;
+  }
 
-  const classes = {
-    nodes: [...nodes.values()],
-    relations: relations.filter((x) => nodes.has(x.from) && nodes.has(x.to)),
-  };
+  private weight(t: Touch): number {
+    return (
+      (t.alert ? 100 : 0) +
+      Math.min(t.dependents, 20) +
+      (t.kind === 'route' || t.kind.startsWith('message') ? 5 : 0) -
+      (t.kind === 'constante' || t.kind === 'fichier' || t.kind === 'configuration' ? 5 : 0)
+    );
+  }
+}
 
-  // ---- Modules : ceux qui portent un élément touché, et les bouts de liens qui changent
-  const added = new Set(r.modules.added.map((p) => p.id));
-  const removed = new Set(r.modules.removed.map((p) => p.id));
-
-  const touched = new Set([
-    ...touches.map((t) => t.project),
-    ...r.modules.added.filter((p) => p.files).map((p) => p.id),
-    ...r.modules.removed.filter((p) => p.files).map((p) => p.id),
-  ]);
-
-  const all = new Set([...touched, ...[...links.values()].flatMap((l) => [l.from, l.to])]);
-
-  const build = (id: string) =>
-    (head.projects.find((p) => p.id === id) ?? base.projects.find((p) => p.id === id))!.build;
-
-  const modules = [...all]
-    .map((id): TouchedModule => ({
-      id,
-      name: name(id),
-      build: build(id),
-      status: added.has(id) ? 'ajouté' : removed.has(id) ? 'retiré' : touched.has(id) ? 'modifié' : undefined,
-    }))
-    .sort((a, b) => a.id.localeCompare(b.id));
-
-  const weight = (t: Touch) =>
-    (t.alert ? 100 : 0) +
-    Math.min(t.dependents, 20) +
-    (t.kind === 'route' || t.kind.startsWith('message') ? 5 : 0) -
-    (t.kind === 'constante' || t.kind === 'fichier' || t.kind === 'configuration' ? 5 : 0);
-
-  touches.sort(
-    (a, b) => a.project.localeCompare(b.project) || weight(b) - weight(a) || a.name.localeCompare(b.name),
-  );
-
-  return { modules, touches, links: [...links.values()], edges, classes, quiet };
+interface Bit {
+  fn: Fn;
+  path: string;
 }

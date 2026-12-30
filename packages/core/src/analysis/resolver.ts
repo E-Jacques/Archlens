@@ -138,6 +138,33 @@ function generics(text: string): string[] {
   return [...out, cur].map((s) => s.trim()).filter(Boolean);
 }
 
+interface NameInScopeInput {
+  fn: Fn;
+  id: string;
+  at: Target;
+  depth: number;
+  owner: TypeDecl | undefined;
+  file: FileFacts;
+}
+
+const NEW_PREFIX = 'new ';
+
+/** Début d'une expression : sa valeur, et l'indice du dernier segment consommé. */
+interface Start {
+  v: Val | undefined;
+  i: number;
+}
+
+const start = (t: TypeDecl | undefined): Start => ({ v: t && { t }, i: 0 });
+
+interface CallOnSelfInput {
+  at: Target;
+  c: Pick<Call, 'name' | 'recv' | 'isNew'> & { args: Arg[] };
+  argc: number;
+  owner: TypeDecl | undefined;
+  file: FileFacts;
+}
+
 export class Resolver {
   readonly #ix: Index;
   constructor(ix: Index) {
@@ -335,21 +362,7 @@ export class Resolver {
   /** Classe d'une variable, d'un champ ou du résultat d'une suite d'appels. */
   value(text: string, at: Target, depth = 0): Val | undefined {
     if (depth > 8) return undefined;
-    let s = text.trim();
-    let free = false;
-
-    for (let was = ''; was !== s;) {
-      was = s;
-
-      s = s
-        .replace(UNARY_PREFIX, () => {
-          free = true;
-
-          return '';
-        })
-        .replace(TRANSPARENT_SUFFIX, '')
-        .trim();
-    }
+    const { s, free } = stripWrappers(text);
 
     const as = TYPE_CAST.exec(s);
 
@@ -360,91 +373,93 @@ export class Resolver {
 
     // `new a.b.Foo()` : le nom qualifié ne fait qu'un.
     if (made) segs.splice(0, made[1].split('.').length, `new ${made[1].split('.').pop()}`);
-    let v: Val | undefined;
-    let i = 0;
-    const file = at.file;
-    const owner = at.owner;
-    const self = at.self ?? owner;
     const first = segs[0] ?? '';
-    const id = LEADING_NAME.exec(first)?.[0] ?? '';
+    let { v, i } = this.#start(segs, at, depth);
 
-    if (first.startsWith('new ')) {
-      const t = this.#ix.resolve(first.slice(4), file.path);
-
-      v = t && { t };
-    } else if (ANGULAR_INJECT.test(first)) v = this.type(FIRST_ARGUMENT.exec(first)![1], file.path);
-    else if (OPENING_PARENTHESIS.test(first))
-      v = this.value(first.replace(OUTER_PARENTHESES, ''), at, depth + 1);
-    else if (id === 'this' || id === 'self') {
-      v = self && { t: self };
-
-      if (id === first && segs[1] && !segs[1].includes('(') && self) {
-        v = this.#field(self, segs[1].replace(INDEX_SUFFIX, ''));
-        i = 1;
-        if (OPENING_BRACKET.test(segs[1]) && v) v = { t: v.t };
-      }
-    } else if (id === 'super') {
-      const t = owner && this.#ix.supers(owner)[0];
-
-      v = t && { t };
-    }
-    // `useCart.getState().clear()` : un magasin Zustand, hors d'un composant.
-    else if (GET_STATE_CALL.test(segs[1] ?? '') && this.#ix.resolve(id, file.path)) {
-      v = { t: this.#ix.resolve(id, file.path)! };
-      i = 1;
-    } else if (first.includes('(')) {
-      const r = this.call({ name: id, args: [] }, at, depth + 1);
-
-      v = r && this.result(r, depth + 1);
-    } else v = this.#name(id, at, depth);
-
-    if (!v && file.lang === 'rust' && segs.length > 1 && LOWERCASE_START.test(first) && s.includes('::')) {
-      // `pricing::total(…)`, `orders::Order::new(…)`
-      const k = segs.findIndex((x) => UPPERCASE_START.test(x));
-
-      if (k > 0) {
-        const t = this.#ix.resolve(LEADING_WORD.exec(segs[k])![0], file.path);
-
-        v = t && { t };
-        i = k;
-      } else {
-        const c = segs.findIndex((x) => x.includes('('));
-
-        const r =
-          c > 0
-            ? this.#function(LEADING_WORD.exec(segs[c])?.[0] ?? '', file, segs.slice(0, c).join('::'))
-            : undefined;
-
-        v = r && this.result(r, depth + 1);
-        i = c;
-      }
-    }
+    if (!v && at.file.lang === 'rust' && segs.length > 1 && LOWERCASE_START.test(first) && s.includes('::'))
+      ({ v, i } = this.#rustPath(segs, at.file, depth));
 
     if (INDEX_ACCESS.test(first) && v && i === 0) v = { t: v.t };
 
     for (const seg of segs.slice(i + 1)) {
       if (!v) return undefined;
-      const name = LEADING_NAME.exec(seg)?.[0] ?? '';
-
-      if (seg.includes('(')) {
-        if (v.box) {
-          if (UNBOX.test(name)) v = { t: v.t };
-          continue;
-        }
-
-        if (UPPERCASE_START.test(name)) return undefined;
-        const m = this.method(v.t, name);
-
-        // En Rust, `Foo::new(…)` et `Foo::default()` rendent un Foo, même par dérivation.
-        if (m) v = this.result(m, depth + 1);
-        else if (!(file.lang === 'rust' && TRANSPARENT_CALL.test(name)) && !UNBOX.test(name))
-          return undefined;
-      } else v = this.#field(v.t, name);
-      if (INDEX_ACCESS.test(seg) && v) v = { t: v.t };
+      v = this.#member(v, seg, at.file, depth);
     }
 
     return v && free && !v.box ? { t: v.t } : v;
   }
+
+  /** Ce que désigne le premier segment, et l'indice du dernier segment qu'il a consommé. */
+  #start(segs: string[], at: Target, depth: number): Start {
+    const { file, owner } = at;
+    const first = segs[0] ?? '';
+    const id = LEADING_NAME.exec(first)?.[0] ?? '';
+
+    if (first.startsWith(NEW_PREFIX))
+      return start(this.#ix.resolve(first.slice(NEW_PREFIX.length), file.path));
+
+    if (ANGULAR_INJECT.test(first)) return { v: this.type(FIRST_ARGUMENT.exec(first)![1], file.path), i: 0 };
+
+    if (OPENING_PARENTHESIS.test(first))
+      return { v: this.value(first.replace(OUTER_PARENTHESES, ''), at, depth + 1), i: 0 };
+
+    if (id === 'this' || id === 'self') return this.#startOnSelf(segs, at.self ?? owner, id);
+    if (id === 'super') return start(owner && this.#ix.supers(owner)[0]);
+
+    // `useCart.getState().clear()` : un magasin Zustand, hors d'un composant.
+    const store = GET_STATE_CALL.test(segs[1] ?? '') && this.#ix.resolve(id, file.path);
+
+    if (store) return { v: { t: store }, i: 1 };
+
+    if (first.includes('(')) {
+      const r = this.call({ name: id, args: [] }, at, depth + 1);
+
+      return { v: r && this.result(r, depth + 1), i: 0 };
+    }
+
+    return { v: this.#name(id, at, depth), i: 0 };
+  }
+
+  #startOnSelf(segs: string[], self: TypeDecl | undefined, id: string): Start {
+    if (id !== segs[0] || !segs[1] || segs[1].includes('(') || !self) return start(self);
+    const v = this.#field(self, segs[1].replace(INDEX_SUFFIX, ''));
+
+    return { v: OPENING_BRACKET.test(segs[1]) && v ? { t: v.t } : v, i: 1 };
+  }
+
+  /** `pricing::total(…)`, `orders::Order::new(…)` */
+  #rustPath(segs: string[], file: FileFacts, depth: number): Start {
+    const k = segs.findIndex((x) => UPPERCASE_START.test(x));
+
+    if (k > 0) return { ...start(this.#ix.resolve(LEADING_WORD.exec(segs[k])![0], file.path)), i: k };
+    const c = segs.findIndex((x) => x.includes('('));
+
+    const r =
+      c > 0
+        ? this.#function(LEADING_WORD.exec(segs[c])?.[0] ?? '', file, segs.slice(0, c).join('::'))
+        : undefined;
+
+    return { v: r && this.result(r, depth + 1), i: c };
+  }
+
+  /** La valeur après un segment de plus : champ, appel, accès indexé. */
+  #member(v: Val, seg: string, file: FileFacts, depth: number): Val | undefined {
+    const name = LEADING_NAME.exec(seg)?.[0] ?? '';
+    let next: Val | undefined = v;
+
+    if (seg.includes('(')) {
+      if (v.box) return UNBOX.test(name) ? { t: v.t } : v;
+      if (UPPERCASE_START.test(name)) return undefined;
+      const m = this.method(v.t, name);
+
+      // En Rust, `Foo::new(…)` et `Foo::default()` rendent un Foo, même par dérivation.
+      if (m) next = this.result(m, depth + 1);
+      else if (!(file.lang === 'rust' && TRANSPARENT_CALL.test(name)) && !UNBOX.test(name)) return undefined;
+    } else next = this.#field(v.t, name);
+
+    return INDEX_ACCESS.test(seg) && next ? { t: next.t } : next;
+  }
+
   #field(t: TypeDecl, name: string, seen = new Set<string>()): Val | undefined {
     if (seen.has(t.id)) return undefined;
     seen.add(t.id);
@@ -513,6 +528,10 @@ export class Resolver {
       );
     }
 
+    return this.nameInScope({ fn, id, at, depth, owner, file });
+  }
+
+  private nameInScope({ fn, id, at, depth, owner, file }: NameInScopeInput): Val | undefined {
     const loop = fn.loops.find((x) => x.vars.includes(id));
 
     if (loop) {
@@ -574,23 +593,7 @@ export class Resolver {
 
     if (c.recv === undefined) {
       if (file.lang === 'java') {
-        const own = at.self && this.method(at.self, c.name, argc);
-
-        if (own) return own;
-        const outer = owner && OWNER_IN_ID.exec(owner.id)?.[1];
-        const out = outer && this.#ix.byId.get(`${owner!.file}#${outer}`);
-        const near = out && this.method(out, c.name, argc);
-
-        if (near) return near;
-        const i = file.imports.find((x) => x.local === c.name);
-
-        const t =
-          i &&
-          this.#ix.types.find(
-            (x) => x.lang === 'java' && `${this.#ix.byPath.get(x.file)!.pkg}.${x.name}` === i.source,
-          );
-
-        return t && this.method(t, c.name, argc);
+        return this.callOnSelf({ at, c, argc, owner, file });
       }
 
       return at.fn.locals[c.name] || at.fn.params.some((p) => p.name === c.name)
@@ -623,6 +626,26 @@ export class Resolver {
 
     return v && !v.box ? this.method(v.t, c.name, argc) : undefined;
   }
+
+  private callOnSelf({ at, c, argc, owner, file }: CallOnSelfInput): Target | undefined {
+    const own = at.self && this.method(at.self, c.name, argc);
+
+    if (own) return own;
+    const outer = owner && OWNER_IN_ID.exec(owner.id)?.[1];
+    const out = outer && this.#ix.byId.get(`${owner!.file}#${outer}`);
+    const near = out && this.method(out, c.name, argc);
+
+    if (near) return near;
+    const i = file.imports.find((x) => x.local === c.name);
+
+    const t =
+      i &&
+      this.#ix.types.find(
+        (x) => x.lang === 'java' && `${this.#ix.byPath.get(x.file)!.pkg}.${x.name}` === i.source,
+      );
+
+    return t && this.method(t, c.name, argc);
+  }
   /** Une fonction désignée sans être appelée : `controller.create`, `toDto`, `this.mapper.toDto`. */
   ref(text: string, at: Target): Target | undefined {
     if (!isRef(text)) return undefined;
@@ -630,4 +653,25 @@ export class Resolver {
 
     return this.call({ name: m ? m[2] : text, recv: m?.[1], args: [] }, at);
   }
+}
+
+/** L'expression sans `await`, `!` ni parenthèses de confort, et si un préfixe unaire a été ôté. */
+function stripWrappers(text: string) {
+  let s = text.trim();
+  let free = false;
+
+  for (let was = ''; was !== s;) {
+    was = s;
+
+    s = s
+      .replace(UNARY_PREFIX, () => {
+        free = true;
+
+        return '';
+      })
+      .replace(TRANSPARENT_SUFFIX, '')
+      .trim();
+  }
+
+  return { s, free };
 }

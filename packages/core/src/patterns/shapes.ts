@@ -158,29 +158,7 @@ export class Shapes {
 
     for (const file of this.#ix.files)
       for (const [table, o] of Object.entries(file.objects ?? {})) {
-        const visit = (a: Arg, depth: number) => {
-          const parts = Object.values(a.props ?? {}).flatMap((p) => this.#part(p, file));
-          const contracts = [...new Set(parts.map((p) => p.contract.id))].sort();
-
-          if (contracts.length > 1 && contracts.length === parts.length) {
-            const k = contracts.join('|');
-
-            (groups.get(k) ?? groups.set(k, []).get(k)!).push({
-              name:
-                common(parts.map((p) => p.variant.name)) ??
-                (a === o.value ? table : `${table} (${parts[0].variant.name})`),
-              parts,
-              loc: { file: file.path, line: o.line },
-              table,
-              file: file.path,
-            });
-          }
-
-          if (depth < 3)
-            for (const x of [...(a.items ?? []), ...Object.values(a.props ?? {})]) visit(x, depth + 1);
-        };
-
-        visit(o.value, 0);
+        this.collectFamilies(file, groups, o, table);
       }
 
     const out: Kit[] = [];
@@ -215,6 +193,37 @@ export class Shapes {
     }
 
     return out;
+  }
+
+  private collectFamilies(
+    file: FileFacts,
+    groups: Map<string, Family[]>,
+    o: { type: string; value: Arg; line: number },
+    table: string,
+  ): void {
+    const visit = (a: Arg, depth: number) => {
+      const parts = Object.values(a.props ?? {}).flatMap((p) => this.#part(p, file));
+      const contracts = [...new Set(parts.map((p) => p.contract.id))].sort();
+
+      if (contracts.length > 1 && contracts.length === parts.length) {
+        const k = contracts.join('|');
+
+        (groups.get(k) ?? groups.set(k, []).get(k)!).push({
+          name:
+            common(parts.map((p) => p.variant.name)) ??
+            (a === o.value ? table : `${table} (${parts[0].variant.name})`),
+          parts,
+          loc: { file: file.path, line: o.line },
+          table,
+          file: file.path,
+        });
+      }
+
+      if (depth < 3)
+        for (const x of [...(a.items ?? []), ...Object.values(a.props ?? {})]) visit(x, depth + 1);
+    };
+
+    visit(o.value, 0);
   }
   #part(a: Arg, file: FileFacts): { contract: TypeDecl; variant: Variant }[] {
     const made = NEW_TYPE.exec(a.text)?.[1];
@@ -267,21 +276,7 @@ export class Shapes {
     const callers = new Map<Fn, Unit[]>();
 
     for (const u of this.#ix.units()) {
-      const to = new Map<Fn, FileFacts>();
-
-      for (const c of u.fn.calls) {
-        const r = this.#reach(c, u);
-
-        // Se servir d'un contrat reçu en paramètre n'est pas coordonner le dossier où il est écrit.
-        if (r && r.fn !== u.fn && !r.fn.isAbstract && !r.via) to.set(r.fn, r.file);
-      }
-
-      reached.set(
-        u,
-        [...to].map(([fn, file]) => ({ fn, file })),
-      );
-
-      for (const fn of to.keys()) (callers.get(fn) ?? callers.set(fn, []).get(fn)!).push(u);
+      this.recordDependencies(u, reached, callers);
     }
 
     const byFile = new Map<string, Set<string>>();
@@ -295,61 +290,108 @@ export class Shapes {
     const out = new Map<string, Front>();
 
     for (const [u, to] of reached) {
-      if (
-        u.fn.visibility !== 'public' ||
-        u.fn.kind === 'module' ||
-        u.fn.kind === 'constructor' ||
-        u.type?.ui ||
-        u.type?.annotations.some((a) => FRAMEWORK_ENTRY.test(a.name))
-      )
-        continue;
-      const home = dirOf(u.file.path);
-      const dirs = new Map<string, Fn[]>();
-      const first = new Map<string, Loc>();
-
-      for (const x of to) {
-        const d = dirOf(x.file.path);
-
-        if (d === home || x.file.project !== u.file.project) continue;
-        (dirs.get(d) ?? dirs.set(d, []).get(d)!).push(x.fn);
-        if (!first.has(d)) first.set(d, { file: x.file.path, line: x.fn.line });
-      }
-
-      if (dirs.size < 3) continue;
-
-      const from = (callers.get(u.fn) ?? []).filter((c) =>
-        single
-          ? dirOf(c.file.path) !== home && !dirs.has(dirOf(c.file.path))
-          : c.file.project !== u.file.project,
-      );
-
-      if (!from.length) continue;
-      const names = shorten([...dirs.keys()]);
-
-      const around = [...dirs.keys()]
-        .filter((d) => from.some((c) => byFile.get(c.file.path)?.has(d)))
-        .map((d) => names.get(d)!);
-
-      const key = u.type?.id ?? `${u.file.path}|${u.fn.name}`;
-
-      const front: Front = {
-        subject: { id: u.type?.id, name: u.type?.name ?? u.fn.name, project: u.file.project, loc: at(u) },
-        around,
-        folders: [...dirs].map(([d, fns]) => ({
-          name: names.get(d)!,
-          calls: fns.map((f) => f.name),
-          loc: first.get(d)!,
-        })),
-        callers: from.map((c) => ({ name: label(c), loc: at(c) })),
-      };
-
-      const old = out.get(key);
-
-      if (!old || old.folders.length < front.folders.length) out.set(key, front);
+      recordFront({ u, to, callers, single, byFile, out });
     }
 
     return [...out.values()];
   }
+
+  private recordDependencies(
+    u: { file: FileFacts; fn: Fn; type?: TypeDecl },
+    reached: Map<Unit, { fn: Fn; file: FileFacts }[]>,
+    callers: Map<Fn, Unit[]>,
+  ): void {
+    const to = new Map<Fn, FileFacts>();
+
+    for (const c of u.fn.calls) {
+      const r = this.#reach(c, u);
+
+      // Se servir d'un contrat reçu en paramètre n'est pas coordonner le dossier où il est écrit.
+      if (r && r.fn !== u.fn && !r.fn.isAbstract && !r.via) to.set(r.fn, r.file);
+    }
+
+    reached.set(
+      u,
+      [...to].map(([fn, file]) => ({ fn, file })),
+    );
+
+    for (const fn of to.keys()) (callers.get(fn) ?? callers.set(fn, []).get(fn)!).push(u);
+  }
+}
+
+interface RecordFrontInput {
+  u: Unit;
+  to: { fn: Fn; file: FileFacts }[];
+  callers: Map<Fn, Unit[]>;
+  single: boolean;
+  byFile: Map<string, Set<string>>;
+  out: Map<string, Front>;
+}
+
+function recordFront({ u, to, callers, single, byFile, out }: RecordFrontInput): void {
+  if (
+    u.fn.visibility !== 'public' ||
+    u.fn.kind === 'module' ||
+    u.fn.kind === 'constructor' ||
+    u.type?.ui ||
+    u.type?.annotations.some((a) => FRAMEWORK_ENTRY.test(a.name))
+  )
+    return;
+  const home = dirOf(u.file.path);
+  const dirs = new Map<string, Fn[]>();
+  const first = new Map<string, Loc>();
+
+  for (const x of to) {
+    const d = dirOf(x.file.path);
+
+    if (d === home || x.file.project !== u.file.project) continue;
+    (dirs.get(d) ?? dirs.set(d, []).get(d)!).push(x.fn);
+    if (!first.has(d)) first.set(d, { file: x.file.path, line: x.fn.line });
+  }
+
+  if (dirs.size < 3) return;
+
+  const from = (callers.get(u.fn) ?? []).filter((c) =>
+    single ? dirOf(c.file.path) !== home && !dirs.has(dirOf(c.file.path)) : c.file.project !== u.file.project,
+  );
+
+  if (!from.length) return;
+  const { key, front } = frontOf({ dirs, from, byFile, u, first });
+
+  const old = out.get(key);
+
+  if (!old || old.folders.length < front.folders.length) out.set(key, front);
+}
+
+interface FrontOfInput {
+  dirs: Map<string, Fn[]>;
+  from: Unit[];
+  byFile: Map<string, Set<string>>;
+  u: Unit;
+  first: Map<string, Loc>;
+}
+
+function frontOf({ dirs, from, byFile, u, first }: FrontOfInput) {
+  const names = shorten([...dirs.keys()]);
+
+  const around = [...dirs.keys()]
+    .filter((d) => from.some((c) => byFile.get(c.file.path)?.has(d)))
+    .map((d) => names.get(d)!);
+
+  const key = u.type?.id ?? `${u.file.path}|${u.fn.name}`;
+
+  const front: Front = {
+    subject: { id: u.type?.id, name: u.type?.name ?? u.fn.name, project: u.file.project, loc: at(u) },
+    around,
+    folders: [...dirs].map(([d, fns]) => ({
+      name: names.get(d)!,
+      calls: fns.map((f) => f.name),
+      loc: first.get(d)!,
+    })),
+    callers: from.map((c) => ({ name: label(c), loc: at(c) })),
+  };
+
+  return { key, front };
 }
 
 /** `angularRouter`, `angularView` → `angular`. */

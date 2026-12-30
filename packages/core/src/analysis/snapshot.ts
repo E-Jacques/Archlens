@@ -8,6 +8,7 @@ import type {
   Snapshot,
   TypeEdge,
   TypeMetrics,
+  ProjectLink,
 } from '../model.ts';
 import { extract, isSource, isTest, langOf } from '../extract/index.ts';
 import { detectArchitecture } from '../patterns/architecture.ts';
@@ -81,21 +82,25 @@ export function cycles(nodes: Iterable<string>, edges: { from: string; to: strin
       if (parent) low.set(parent, Math.min(low.get(parent)!, low.get(v)!));
 
       if (low.get(v) === idx.get(v)) {
-        const c: string[] = [];
-        let w: string;
-
-        do {
-          w = st.pop()!;
-          on.delete(w);
-          c.push(w);
-        } while (w !== v);
-
-        if (c.length > 1) out.push(c.sort());
+        popComponent(st, on, v, out);
       }
     }
   }
 
   return out.sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+function popComponent(st: string[], on: Set<string>, v: string, out: string[][]): void {
+  const c: string[] = [];
+  let w: string;
+
+  do {
+    w = st.pop()!;
+    on.delete(w);
+    c.push(w);
+  } while (w !== v);
+
+  if (c.length > 1) out.push(c.sort());
 }
 
 export interface FileEdge {
@@ -119,24 +124,7 @@ function fileEdges(ix: Index): FileEdge[] {
       out.push({ from: f, to, project });
     };
 
-    const refs = new Set<string>();
-
-    for (const t of f.types) {
-      for (const s of [
-        ...t.extends,
-        ...t.implements,
-        ...t.fields.map((x) => x.type),
-        ...Object.values(t.typeParams),
-      ])
-        idents(s).forEach((i) => refs.add(i));
-      for (const m of t.methods)
-        for (const s of [m.ret, ...m.params.map((p) => p.type), ...m.refs])
-          idents(s).forEach((i) => refs.add(i));
-    }
-
-    for (const m of [...f.functions, f.top])
-      for (const s of [m.ret, ...m.params.map((p) => p.type), ...m.refs])
-        idents(s).forEach((i) => refs.add(i));
+    const refs = namesUsedBy(f);
 
     for (const r of refs) {
       const t = ix.resolve(r, f.path);
@@ -144,37 +132,67 @@ function fileEdges(ix: Index): FileEdge[] {
       if (t) add(ix.byPath.get(t.file), t.project);
     }
 
-    for (const i of [...f.imports, ...f.reexports]) {
-      if (!i.source) continue;
-
-      if (f.lang === 'typescript') {
-        const r = ix.resolveTsImport(i.source, f.path);
-
-        if (r) add(r.file, r.project);
-      } else if (f.lang === 'java') {
-        const t = i.name === '*' ? undefined : ix.resolve(i.name, f.path);
-
-        if (t) add(ix.byPath.get(t.file), t.project);
-      } else {
-        const seg = i.source.split('::');
-        const ext = ix.projects.find((p) => p.build === 'cargo' && p.name.replace(DASHES, '_') === seg[0]);
-        const project = seg[0] === 'crate' ? f.project : ext?.id;
-
-        if (project === undefined) continue;
-        // Module le plus précis : crate::a::b::f → a::b, sinon a.
-        const path = [...seg.slice(1), i.name];
-        let to: FileFacts | undefined;
-
-        for (let n = path.length; n > 0 && !to; n--)
-          to = ix.files.find(
-            (g) => g.project === project && g.lang === 'rust' && g.module === path.slice(0, n).join('::'),
-          );
-        if (to || ext) add(to, project);
-      }
-    }
+    addImports(f, ix, add);
   }
 
   return out;
+}
+
+function addImports(
+  f: FileFacts,
+  ix: Index,
+  add: (to: FileFacts | undefined, project: string) => void,
+): void {
+  for (const i of [...f.imports, ...f.reexports]) {
+    if (!i.source) continue;
+
+    if (f.lang === 'typescript') {
+      const r = ix.resolveTsImport(i.source, f.path);
+
+      if (r) add(r.file, r.project);
+    } else if (f.lang === 'java') {
+      const t = i.name === '*' ? undefined : ix.resolve(i.name, f.path);
+
+      if (t) add(ix.byPath.get(t.file), t.project);
+    } else {
+      const seg = i.source.split('::');
+      const ext = ix.projects.find((p) => p.build === 'cargo' && p.name.replace(DASHES, '_') === seg[0]);
+      const project = seg[0] === 'crate' ? f.project : ext?.id;
+
+      if (project === undefined) continue;
+      // Module le plus précis : crate::a::b::f → a::b, sinon a.
+      const path = [...seg.slice(1), i.name];
+      let to: FileFacts | undefined;
+
+      for (let n = path.length; n > 0 && !to; n--)
+        to = ix.files.find(
+          (g) => g.project === project && g.lang === 'rust' && g.module === path.slice(0, n).join('::'),
+        );
+      if (to || ext) add(to, project);
+    }
+  }
+}
+
+function namesUsedBy(f: FileFacts): Set<string> {
+  const refs = new Set<string>();
+
+  for (const t of f.types) {
+    for (const s of [
+      ...t.extends,
+      ...t.implements,
+      ...t.fields.map((x) => x.type),
+      ...Object.values(t.typeParams),
+    ])
+      idents(s).forEach((i) => refs.add(i));
+    for (const m of t.methods)
+      for (const s of [m.ret, ...m.params.map((p) => p.type), ...m.refs])
+        idents(s).forEach((i) => refs.add(i));
+  }
+
+  for (const m of [...f.functions, f.top])
+    for (const s of [m.ret, ...m.params.map((p) => p.type), ...m.refs]) idents(s).forEach((i) => refs.add(i));
+
+  return refs;
 }
 
 function moduleRefs(ws: Workspace, edges: ReturnType<typeof fileEdges>): ModuleRef[] {
@@ -228,23 +246,66 @@ function moduleRefs(ws: Workspace, edges: ReturnType<typeof fileEdges>): ModuleR
   };
 
   for (const r of map.values()) {
-    const real = r.declared.filter((d) => !structural(d));
-    const from = byId.get(r.from)!;
-
-    if (r.uses) {
-      if (real.length) r.status = 'utilisée';
-      // Nx déduit le graphe des imports : l'absence de déclaration y est normale.
-      else if (from.nx && (from.build === 'nx' || from.build === 'npm')) r.status = 'inférée';
-      else r.status = reachable(r.from, r.to) ? 'transitive' : 'non déclarée';
-    } else if (!real.length) r.status = 'structurelle';
-    else
-      r.status =
-        real.every(tooling) || !from.files || !byId.get(r.to)!.files
-          ? 'test/outillage'
-          : 'déclarée non utilisée';
+    setStatus({ r, structural, byId, reachable, tooling });
   }
 
   return [...map.values()].sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
+}
+
+interface SetStatusInput {
+  r: ModuleRef;
+  structural: (d: ModuleRef['declared'][number]) => boolean;
+  byId: Map<string, Project>;
+  reachable: (a: string, b: string) => boolean;
+  tooling: (d: ModuleRef['declared'][number]) => boolean;
+}
+
+function setStatus({ r, structural, byId, reachable, tooling }: SetStatusInput): void {
+  const real = r.declared.filter((d) => !structural(d));
+  const from = byId.get(r.from)!;
+
+  if (r.uses) {
+    if (real.length) r.status = 'utilisée';
+    // Nx déduit le graphe des imports : l'absence de déclaration y est normale.
+    else if (from.nx && (from.build === 'nx' || from.build === 'npm')) r.status = 'inférée';
+    else r.status = reachable(r.from, r.to) ? 'transitive' : 'non déclarée';
+  } else if (!real.length) r.status = 'structurelle';
+  else
+    r.status =
+      real.every(tooling) || !from.files || !byId.get(r.to)!.files
+        ? 'test/outillage'
+        : 'déclarée non utilisée';
+}
+
+/** Le projet porte-t-il cette étiquette, joker et expression régulière compris ? */
+function hasTag(p: Project, tag: string): boolean {
+  if (tag === '*') return true;
+
+  const re = REGEX_TAG.test(tag)
+    ? new RegExp(tag.slice(1, -1))
+    : tag.includes('*')
+      ? new RegExp(`^${tag.replace(REGEX_SPECIAL, '\\$&').replace(STARS, '.*')}$`)
+      : null;
+
+  return p.tags.some((t) => (re ? re.test(t) : t === tag));
+}
+
+/** Le projet et tout ce qu’il atteint par ses références. */
+function closure(id: string, used: ModuleRef[]): string[] {
+  const seen = new Set([id]);
+  const q = [id];
+
+  while (q.length) {
+    const n = q.pop()!;
+
+    for (const r of used)
+      if (r.from === n && !seen.has(r.to)) {
+        seen.add(r.to);
+        q.push(r.to);
+      }
+  }
+
+  return [...seen];
 }
 
 /** Contraintes de tags Nx (`@nx/enforce-module-boundaries`), même sémantique que le plugin. */
@@ -256,36 +317,7 @@ export function checkBoundaries(
   if (!constraints.length) return [];
   const byId = new Map(projects.map((p) => [p.id, p]));
 
-  const has = (p: Project, tag: string) => {
-    if (tag === '*') return true;
-
-    const re = REGEX_TAG.test(tag)
-      ? new RegExp(tag.slice(1, -1))
-      : tag.includes('*')
-        ? new RegExp(`^${tag.replace(REGEX_SPECIAL, '\\$&').replace(STARS, '.*')}$`)
-        : null;
-
-    return p.tags.some((t) => (re ? re.test(t) : t === tag));
-  };
-
   const used = refs.filter((r) => r.uses > 0);
-
-  const closure = (id: string) => {
-    const seen = new Set([id]);
-    const q = [id];
-
-    while (q.length) {
-      const n = q.pop()!;
-
-      for (const r of used)
-        if (r.from === n && !seen.has(r.to)) {
-          seen.add(r.to);
-          q.push(r.to);
-        }
-    }
-
-    return [...seen];
-  };
 
   const out: BoundaryViolation[] = [];
 
@@ -295,7 +327,7 @@ export function checkBoundaries(
     if (!a.nx || !b.nx) continue;
 
     const mine = constraints.filter((c) =>
-      c.allSourceTags ? c.allSourceTags.every((t) => has(a, t)) : has(a, c.sourceTag ?? ''),
+      c.allSourceTags ? c.allSourceTags.every((t) => hasTag(a, t)) : hasTag(a, c.sourceTag ?? ''),
     );
 
     if (!mine.length)
@@ -306,66 +338,112 @@ export function checkBoundaries(
       });
 
     for (const c of mine) {
-      const src = c.allSourceTags?.join(' + ') ?? c.sourceTag;
-
-      if (c.onlyDependOnLibsWithTags && !c.onlyDependOnLibsWithTags.some((t) => has(b, t)))
-        out.push({
-          from: a.id,
-          to: b.id,
-          message: `un projet « ${src} » ne peut dépendre que de : ${c.onlyDependOnLibsWithTags.join(', ') || 'rien'} (« ${b.name} » porte : ${b.tags.filter((t) => !t.startsWith('npm:')).join(', ') || 'aucun tag'})`,
-        });
-
-      for (const t of c.notDependOnLibsWithTags ?? []) {
-        const hit = closure(b.id)
-          .map((x) => byId.get(x)!)
-          .find((p) => has(p, t));
-
-        if (hit)
-          out.push({
-            from: a.id,
-            to: b.id,
-            message: `un projet « ${src} » ne peut pas dépendre de « ${t} »${hit === b ? '' : ` (atteint via « ${hit.name} »)`}`,
-          });
-      }
+      checkConstraint({ c, b, out, a, used, byId });
     }
   }
 
   return out;
 }
 
+interface CheckConstraintInput {
+  c: DepConstraint;
+  b: Project;
+  out: BoundaryViolation[];
+  a: Project;
+  used: ModuleRef[];
+  byId: Map<string, Project>;
+}
+
+function checkConstraint({ c, b, out, a, used, byId }: CheckConstraintInput): void {
+  const src = c.allSourceTags?.join(' + ') ?? c.sourceTag;
+
+  if (c.onlyDependOnLibsWithTags && !c.onlyDependOnLibsWithTags.some((t) => hasTag(b, t)))
+    out.push({
+      from: a.id,
+      to: b.id,
+      message: `un projet « ${src} » ne peut dépendre que de : ${c.onlyDependOnLibsWithTags.join(', ') || 'rien'} (« ${b.name} » porte : ${b.tags.filter((t) => !t.startsWith('npm:')).join(', ') || 'aucun tag'})`,
+    });
+
+  for (const t of c.notDependOnLibsWithTags ?? []) {
+    const hit = closure(b.id, used)
+      .map((x) => byId.get(x)!)
+      .find((p) => hasTag(p, t));
+
+    if (hit)
+      out.push({
+        from: a.id,
+        to: b.id,
+        message: `un projet « ${src} » ne peut pas dépendre de « ${t} »${hit === b ? '' : ` (atteint via « ${hit.name} »)`}`,
+      });
+  }
+}
+
+const byId = (a: Project, b: Project): number => a.id.localeCompare(b.id);
+
 export async function analyze(tree: SourceTree, opts: AnalyzeOptions = {}): Promise<Snapshot> {
   const warnings: string[] = [];
   const all = tree.list().filter((f) => !opts.exclude?.some((r) => r.test(f)));
   const ws = detectWorkspace(tree, all, warnings);
+  const files = await readFiles({ all, opts, tree, warnings, ws });
+
+  const ix = new Index(files, ws);
+  const typeEdges = ix.typeEdges();
+  const fe = fileEdges(ix);
+  const refs = moduleRefs(ws, fe);
+  const sites: PointSite[] = [];
+  const interfaces = findInterfaces(ix, tree, all, sites);
+  const links = linkProjects(interfaces, ws.projects);
+
+  addLibraryLinks(refs, links);
+
+  const rs = new Resolver(ix);
+  const screens = front(ix, rs, tree, all, interfaces, sites);
+  const { modules, moduleEdges } = moduleGraph(ix, fe);
+
+  const projects = [...ws.projects].sort(byId);
+
+  const projectIds = projects.map((p) => p.id);
+
+  // La racine sans manifeste ni code n'apporte rien au lecteur… sauf si elle est le parent des autres.
+  return {
+    label: tree.label,
+    root: tree.root,
+    projects,
+    refs,
+    files,
+    types: ix.types,
+    typeEdges,
+    metrics: typeMetrics(ix, typeEdges),
+    modules,
+    moduleEdges,
+    interfaces,
+    links,
+    boundaryViolations: checkBoundaries(ws.projects, refs, ws.constraints),
+    moduleCycles: packageGraph({ modules, ws, files, fe, moduleEdges })(),
+    // Une page qui appelle le serveur qui la livre n'est pas un cycle : elle ne dépend pas de son code.
+    projectCycles: cycles(projectIds, cyclicLinks(links, refs)),
+    patterns: [...detectArchitecture(ix, fe, interfaces, links), ...detectPatterns(ix, typeEdges)],
+    sequences: sequencer(ix, rs, interfaces, sites).all(findCommands(ix, tree)),
+    screens,
+    warnings,
+  };
+}
+
+interface ReadFilesInput {
+  all: string[];
+  opts: AnalyzeOptions;
+  tree: SourceTree;
+  warnings: string[];
+  ws: Workspace;
+}
+
+async function readFiles({ all, opts, tree, warnings, ws }: ReadFilesInput): Promise<FileFacts[]> {
   const sources = all.filter((f) => isSource(f) && (opts.includeTests || !isTest(f)));
 
   opts.onProgress?.(`${tree.label} : ${sources.length} fichiers source`);
 
   const contents = tree.readAll(sources);
-  const files: FileFacts[] = [];
-
-  for (const [path, src] of contents) {
-    let f: FileFacts;
-
-    try {
-      f = await extract(path, src);
-    } catch (e) {
-      warnings.push(`${path} : analyse impossible (${(e as Error).message})`);
-      continue;
-    }
-
-    const p = projectOf(ws.projects, path);
-
-    f.project = p.id;
-    f.module = moduleName(f, p);
-    p.files++;
-    p.lines += f.lines;
-    p.types += f.types.length;
-    const l = langOf(path)!;
-
-    if (!p.langs.includes(l)) p.langs.push(l);
-    files.push(f);
-  }
+  const files = await extractAll(contents, warnings, ws);
 
   const apart = libApart(files);
 
@@ -380,24 +458,12 @@ export async function analyze(tree: SourceTree, opts: AnalyzeOptions = {}): Prom
     throw new UserError(
       `Aucun fichier TypeScript, Rust ou Java à analyser dans ${tree.root} (${tree.label}).`,
     );
-  const broken = files.filter((f) => f.hasSyntaxErrors);
+  warnSyntaxErrors(files, warnings);
 
-  if (broken.length)
-    warnings.push(
-      `${broken.length} fichier(s) avec erreurs de syntaxe, analysés partiellement : ${broken
-        .slice(0, 5)
-        .map((f) => f.path)
-        .join(', ')}${broken.length > 5 ? '…' : ''}`,
-    );
+  return files;
+}
 
-  const ix = new Index(files, ws);
-  const typeEdges = ix.typeEdges();
-  const fe = fileEdges(ix);
-  const refs = moduleRefs(ws, fe);
-  const sites: PointSite[] = [];
-  const interfaces = findInterfaces(ix, tree, all, sites);
-  const links = linkProjects(interfaces, ws.projects);
-
+function addLibraryLinks(refs: ModuleRef[], links: ProjectLink[]): void {
   for (const r of refs)
     if (r.uses || r.declared.some((d) => !NON_CODE_SCOPE.test(d.scope)))
       links.push({
@@ -409,12 +475,27 @@ export async function analyze(tree: SourceTree, opts: AnalyzeOptions = {}): Prom
         confidence: 'haute',
         evidence: r.declared.map((d) => ({ file: d.file, line: 1 })),
       });
+}
 
-  const rs = new Resolver(ix);
-  const app = front(ix, rs, tree, all, interfaces, sites);
-  const metrics = typeMetrics(ix, typeEdges);
-  const { modules, moduleEdges } = moduleGraph(ix, fe);
+function cyclicLinks(links: ProjectLink[], refs: ModuleRef[]): ProjectLink[] {
+  return links.filter(
+    (l) =>
+      !(l.kind === 'http' && refs.some((r) => r.from === l.to && r.to === l.from && r.uses)) &&
+      l.kind !== 'message' &&
+      l.confidence !== 'faible' &&
+      (l.kind !== 'library' || refs.find((r) => r.from === l.from && r.to === l.to)?.uses),
+  );
+}
 
+interface PackageGraphInput {
+  modules: ModuleInfo[];
+  ws: Workspace;
+  files: FileFacts[];
+  fe: FileEdge[];
+  moduleEdges: Edge[];
+}
+
+function packageGraph({ modules, ws, files, fe, moduleEdges }: PackageGraphInput): () => string[][] {
   const nested = (a: string, b: string) =>
     a === 'crate' || b === 'crate' || a.startsWith(b + '::') || b.startsWith(a + '::');
 
@@ -450,42 +531,52 @@ export async function analyze(tree: SourceTree, opts: AnalyzeOptions = {}): Prom
     return a.project === b.project && !(rust.has(a.project) && nested(a.name, b.name));
   });
 
-  const projects = [...ws.projects].sort((a, b) => a.id.localeCompare(b.id));
+  return packageCycles;
+}
 
-  // La racine sans manifeste ni code n'apporte rien au lecteur… sauf si elle est le parent des autres.
-  const snap: Snapshot = {
-    label: tree.label,
-    root: tree.root,
-    projects,
-    refs,
-    files,
-    types: ix.types,
-    typeEdges,
-    metrics,
-    modules,
-    moduleEdges,
-    interfaces,
-    links,
-    boundaryViolations: checkBoundaries(ws.projects, refs, ws.constraints),
-    moduleCycles: packageCycles(),
-    // Une page qui appelle le serveur qui la livre n'est pas un cycle : elle ne dépend pas de son code.
-    projectCycles: cycles(
-      projects.map((p) => p.id),
-      links.filter(
-        (l) =>
-          !(l.kind === 'http' && refs.some((r) => r.from === l.to && r.to === l.from && r.uses)) &&
-          l.kind !== 'message' &&
-          l.confidence !== 'faible' &&
-          (l.kind !== 'library' || refs.find((r) => r.from === l.from && r.to === l.to)?.uses),
-      ),
-    ),
-    patterns: [...detectArchitecture(ix, fe, interfaces, links), ...detectPatterns(ix, typeEdges)],
-    sequences: sequencer(ix, rs, interfaces, sites).all(findCommands(ix, tree)),
-    screens: app,
-    warnings,
-  };
+async function extractAll(
+  contents: Map<string, string>,
+  warnings: string[],
+  ws: Workspace,
+): Promise<FileFacts[]> {
+  const files: FileFacts[] = [];
 
-  return snap;
+  for (const [path, src] of contents) {
+    let f: FileFacts;
+
+    try {
+      f = await extract(path, src);
+    } catch (e) {
+      warnings.push(`${path} : analyse impossible (${(e as Error).message})`);
+      continue;
+    }
+
+    const p = projectOf(ws.projects, path);
+
+    f.project = p.id;
+    f.module = moduleName(f, p);
+    p.files++;
+    p.lines += f.lines;
+    p.types += f.types.length;
+    const l = langOf(path)!;
+
+    if (!p.langs.includes(l)) p.langs.push(l);
+    files.push(f);
+  }
+
+  return files;
+}
+
+function warnSyntaxErrors(files: FileFacts[], warnings: string[]): void {
+  const broken = files.filter((f) => f.hasSyntaxErrors);
+
+  if (broken.length)
+    warnings.push(
+      `${broken.length} fichier(s) avec erreurs de syntaxe, analysés partiellement : ${broken
+        .slice(0, 5)
+        .map((f) => f.path)
+        .join(', ')}${broken.length > 5 ? '…' : ''}`,
+    );
 }
 
 function typeMetrics(ix: Index, edges: TypeEdge[]): Record<string, TypeMetrics> {
@@ -517,28 +608,7 @@ function moduleGraph(
   const id = (f: FileFacts) => `${f.project}::${f.module}`;
   const mods = new Map<string, ModuleInfo & { abs: number }>();
 
-  for (const f of ix.files) {
-    const m =
-      mods.get(id(f)) ??
-      mods
-        .set(id(f), {
-          id: id(f),
-          project: f.project,
-          name: f.module,
-          types: 0,
-          files: 0,
-          afferent: 0,
-          efferent: 0,
-          instability: 0,
-          abstractness: 0,
-          abs: 0,
-        })
-        .get(id(f))!;
-
-    m.files++;
-    m.types += f.types.length;
-    m.abs += f.types.filter((t) => t.isAbstract).length;
-  }
+  countModules(ix, mods, id);
 
   const w = new Map<string, Edge>();
 
@@ -563,4 +633,33 @@ function moduleGraph(
     .sort((a, b) => a.id.localeCompare(b.id));
 
   return { modules, moduleEdges: [...w.values()] };
+}
+
+function countModules(
+  ix: Index,
+  mods: Map<string, ModuleInfo & { abs: number }>,
+  id: (f: FileFacts) => string,
+): void {
+  for (const f of ix.files) {
+    const m =
+      mods.get(id(f)) ??
+      mods
+        .set(id(f), {
+          id: id(f),
+          project: f.project,
+          name: f.module,
+          types: 0,
+          files: 0,
+          afferent: 0,
+          efferent: 0,
+          instability: 0,
+          abstractness: 0,
+          abs: 0,
+        })
+        .get(id(f))!;
+
+    m.files++;
+    m.types += f.types.length;
+    m.abs += f.types.filter((t) => t.isAbstract).length;
+  }
 }
