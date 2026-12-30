@@ -69,6 +69,8 @@ import {
 } from './state.ts';
 import { classOf, umlClasses } from './uml.ts';
 
+const FINAL_PERIOD = /\.$/;
+
 const VERDICT_ICON: Record<string, IconName> = { bloquant: 'critique', 'à discuter': 'haute', fluide: 'ok' };
 const seen = SEEN;
 const minor = V.findings.filter((f) => SEV.indexOf(f.severity) >= 3);
@@ -587,7 +589,7 @@ export function Overview() {
               <Ico name={VERDICT_ICON[R!.verdict.level]} />
               {capital(R!.verdict.level)}
             </p>
-            <h1>{R!.verdict.text.replace(/\.$/, '')}</h1>
+            <h1>{R!.verdict.text.replace(FINAL_PERIOD, '')}</h1>
           </>
         ) : (
           <h1>{`${n(code.length, 'module')} dans ${n(V.systems.length, 'système')}`}</h1>

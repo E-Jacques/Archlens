@@ -9,6 +9,8 @@ import { pname } from './map.ts';
 import { Chip, Chooser, Link, Page, Segmented, Where } from './parts.tsx';
 import { address, closeSheet, go, repaint, ui } from './state.ts';
 
+const PAYLOAD_KEY = /^(requête|réponse)\./;
+
 const names = (xs: string[], none: string) => (xs.length ? xs.map(pname).join(', ') : none);
 const missing = (x: Exchange) => (x.kind === 'message' ? 'émetteur non trouvé' : 'fournisseur non trouvé');
 let filter = '';
@@ -204,7 +206,7 @@ function Contract({ x }: { x: Exchange }) {
       {group('requête.', x.kind === 'message' ? 'Contenu' : 'Envoyé')}
       {group('réponse.', 'Reçu')}
       {shape
-        .filter(([k]) => !/^(requête|réponse)\./.test(k))
+        .filter(([k]) => !PAYLOAD_KEY.test(k))
         .map(([k, v]) => (
           <p class="ligne-contrat">
             {k}

@@ -1,5 +1,10 @@
 import type { GitHubFile, Job } from './run.ts';
 
+const DOT_SEGMENT = /(^|\/)(\.|%2e){1,2}(\/|$|\?)/i;
+const GITHUB_URL = /github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/pull\/(\d+)|[/?#\s]|$)/;
+const SHORT_TARGET = /^\s*([\w.-]+)\/([\w.-]+)(?:#(\d+))?\s*$/;
+const NEXT_PAGE = /rel="next"/;
+
 /** Une lecture sur api.github.com. Chaque hôte fournit la sienne et y ajoute le jeton : l'interface ne le voit jamais. */
 export type Transport = (path: string, signal?: AbortSignal) => Promise<Response>;
 export type TroubleKind = 'réseau' | 'jeton' | 'taille' | '';
@@ -53,16 +58,13 @@ export type Loaded = Omit<Job, 'head' | 'base'> &
 const ALLOWED =
   /^(user|user\/repos|repos\/[^/?]+\/[^/?]+(\/(pulls|commits|compare|tarball)(\/[^?]*)?)?)(\?.*)?$/;
 
-export const allowed = (path: string): boolean =>
-  ALLOWED.test(path) && !/(^|\/)(\.|%2e){1,2}(\/|$|\?)/i.test(path.split('?')[0]);
+export const allowed = (path: string): boolean => ALLOWED.test(path) && !DOT_SEGMENT.test(path.split('?')[0]);
 
 const enc = (s: string) => s.split('/').map(encodeURIComponent).join('/');
 
 /** Une adresse GitHub, « propriétaire/dépôt » ou « propriétaire/dépôt#12 », où qu'elle soit dans le texte. */
 export function parseTarget(text: string): { repo: string; number?: number } | undefined {
-  const m =
-    /github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/pull\/(\d+)|[/?#\s]|$)/.exec(text) ??
-    /^\s*([\w.-]+)\/([\w.-]+)(?:#(\d+))?\s*$/.exec(text);
+  const m = GITHUB_URL.exec(text) ?? SHORT_TARGET.exec(text);
 
   return m ? { repo: `${m[1]}/${m[2]}`, number: m[3] ? Number(m[3]) : undefined } : undefined;
 }
@@ -119,7 +121,7 @@ export function gitHub(transport: Transport, hasToken: () => boolean) {
   ): Promise<{ items: T[]; more: boolean }> => {
     const r = await get(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`, signal);
 
-    return { items: (await r.json()) as T[], more: /rel="next"/.test(r.headers.get('link') ?? '') };
+    return { items: (await r.json()) as T[], more: NEXT_PAGE.test(r.headers.get('link') ?? '') };
   };
 
   /** Repère les commits d'une pull request, ou la tête de la branche principale. `version` : celle d'archlens. */

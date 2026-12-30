@@ -12,6 +12,71 @@ import { head, type Index } from '../analysis/index.ts';
 import type { FileEdge } from '../analysis/snapshot.ts';
 import { lacking } from './clues.ts';
 
+const SOURCE_FOLDER = /^(src|main|java|lib)$/;
+const RUST_EXTENSION = /\.rs$/;
+const NPM_SCOPE = /^@[^/]+\//;
+const WORD_SEPARATOR = /[-_]/;
+const DASHES = /-/g;
+const PARENT_FOLDERS = /^.*?(?=[^/]+\/[^/]+$)/;
+const EXTENSION = /\.\w+$/;
+const USE_CASE_FOLDER = /^(usecases?|use_cases?|interactors?)$/;
+const ADAPTER_FOLDER = /^adapters?$/;
+const CONTROLLER_ANNOTATION = /^(Rest)?Controller$/;
+const CONTROLLER_NAME = /(Controller|Resource|Resolver)$/;
+const REPOSITORY_ANNOTATION = /^Repository$/;
+const REPOSITORY_NAME = /(Repository|Repo|Dao)(Impl)?$/;
+const REPOSITORY_BASE = /Repository$/;
+const SERVICE_ANNOTATION = /^Service$/;
+const SERVICE_NAME = /Service(Impl)?$/;
+const NEVER = /x^/;
+const COMMON_LAYER = /^(app|shared)$/;
+const SEGMENT_X_FOLDER = /\/@x\//;
+const CONTAINER_FOLDER = /^containers?$/;
+const CONTAINER_FILE = /Container\.tsx?$/;
+const PRESENTATIONAL_FOLDER = /^(components|presentational|presentation)$/;
+const STORE_FACTORY = /^(createSlice|createReducer|combineReducers|configureStore|createStore|defineStore)$/;
+const REDUX_FACTORY = /Slice|Reducer|define/;
+const FEDERATION_PACKAGE = /module-federation|native-federation|^single-spa/;
+const FEDERATION_PLUGIN = /ModuleFederationPlugin/;
+const VIEW_MODEL_NAME = /ViewModel$/;
+const HANDLER_NAME = /Handler$/;
+const COMMAND_NAME = /Command$/;
+const COMMAND_HANDLER_NAME = /CommandHandler$/;
+const COMMAND_HANDLER_TYPE = /^(I?CommandHandler)$/;
+const COMMAND_HANDLER_ANNOTATION = /^CommandHandler$/;
+const QUERY_NAME = /Query$/;
+const QUERY_HANDLER_NAME = /QueryHandler$/;
+const QUERY_HANDLER_TYPE = /^(I?QueryHandler)$/;
+const QUERY_HANDLER_ANNOTATION = /^QueryHandler$/;
+const EVENT_SOURCING_ANNOTATION = /^(EventSourcingHandler)$/;
+const EVENT_STORE_PREFIX = /^EventStore/;
+const EVENT_STORE_NAME = /EventStore$/;
+const STORE_WORD = /Store/;
+const DATA_ACCESS_NAME = /(Repository|Dao)$/;
+const SPRING_DATA_BASE = /^(Jpa|Crud|PagingAndSorting|Mongo|ReactiveCrud|List)?\w*Repository$/;
+const AGGREGATE_NAME = /(Aggregate|AggregateRoot)$/;
+const AGGREGATE_BASE = /(AggregateRoot|Aggregate)\b/;
+const AGGREGATE_ANNOTATION = /^Aggregate(Root)?$/;
+const VALUE_OBJECT_BASE = /^ValueObject/;
+const VALUE_OBJECT_ANNOTATION = /^(ValueObject|Embeddable)$/;
+const DOMAIN_EVENT_BASE = /^(Base)?DomainEvent/;
+const SPECIFICATION_METHOD = /^(isSatisfiedBy|is_satisfied_by)$/;
+const UNIT_OF_WORK_NAME = /UnitOfWork$/;
+const UNIT_OF_WORK_METHOD = /^register(New|Dirty|Clean|Removed|Deleted)$/;
+const OUTBOX_NAME = /Outbox/;
+const SAGA_NAME = /(Saga|ProcessManager)$/;
+const SAGA_ANNOTATION = /^(Saga|SagaEventHandler)$/;
+const COMPENSATION_METHOD = /compensat|rollback|cancel|refund/i;
+
+const RESILIENCE_ANNOTATION =
+  /^(CircuitBreaker|Retry|Retryable|Bulkhead|RateLimiter|TimeLimiter|HystrixCommand)$/;
+
+const RESILIENCE_PACKAGE =
+  /^(opossum|cockatiel|p-retry|failsafe|backoff|tower::(retry|timeout|limit)|tokio_retry)/;
+
+const USAGE_LABEL = /usage/;
+const BFF_NAME = /\bbff\b|backend-for-frontend/i;
+
 interface Layer {
   name: string;
   /** Plus petit = plus stable. Une couche ne peut dépendre que d'un rang inférieur ou égal. */
@@ -125,15 +190,15 @@ export function detectArchitecture(
     const dirs = rel
       .split('/')
       .slice(0, -1)
-      .filter((d) => !/^(src|main|java|lib)$/.test(d));
+      .filter((d) => !SOURCE_FOLDER.test(d));
 
-    const file = f.lang === 'rust' ? [rel.split('/').pop()!.replace(/\.rs$/, '')] : [];
+    const file = f.lang === 'rust' ? [rel.split('/').pop()!.replace(RUST_EXTENSION, '')] : [];
     const chain: string[] = [];
 
     for (let q: typeof p | undefined = p; q && q.id !== '.'; q = ix.projects.find((x) => x.id === q!.parent))
-      chain.unshift(...q.name.replace(/^@[^/]+\//, '').split(/[-_]/));
+      chain.unshift(...q.name.replace(NPM_SCOPE, '').split(WORD_SEPARATOR));
 
-    return [...chain, ...dirs, ...file].map((s) => s.toLowerCase().replace(/-/g, '_'));
+    return [...chain, ...dirs, ...file].map((s) => s.toLowerCase().replace(DASHES, '_'));
   };
 
   const segs = new Map(ix.files.map((f) => [f, segments(f)]));
@@ -231,7 +296,7 @@ export function detectArchitecture(
 
       // Dans le front, le composant est plus parlant que son dossier.
       const label = (f: FileFacts, p: string) =>
-        f.lang === 'typescript' ? f.path.replace(/^.*?(?=[^/]+\/[^/]+$)/, '').replace(/\.\w+$/, '') : p;
+        f.lang === 'typescript' ? f.path.replace(PARENT_FOLDERS, '').replace(EXTENSION, '') : p;
 
       const [fl, tl] = [label(e.from, from), label(e.to!, to)];
 
@@ -357,15 +422,13 @@ export function detectArchitecture(
             : [];
         });
 
-    const hasUse = s.files.some((f) =>
-      loc.get(f)!.some((d) => /^(usecases?|use_cases?|interactors?)$/.test(d)),
-    );
+    const hasUse = s.files.some((f) => loc.get(f)!.some((d) => USE_CASE_FOLDER.test(d)));
 
     if (
       inner.length &&
       count('Adaptateurs') &&
       (count('Ports') || inversions.length) &&
-      !(hasUse && !count('Ports') && !s.files.some((f) => loc.get(f)!.some((d) => /^adapters?$/.test(d))))
+      !(hasUse && !count('Ports') && !s.files.some((f) => loc.get(f)!.some((d) => ADAPTER_FOLDER.test(d))))
     ) {
       layered(
         'Architecture hexagonale',
@@ -452,22 +515,22 @@ export function detectArchitecture(
       const an = (re: RegExp) => t.annotations.some((a) => re.test(a.name));
 
       if (t.kind === 'alias' || t.kind === 'enum') return undefined;
-      if (an(/^(Rest)?Controller$/) || /(Controller|Resource|Resolver)$/.test(t.name)) return L[0];
+      if (an(CONTROLLER_ANNOTATION) || CONTROLLER_NAME.test(t.name)) return L[0];
       if (
-        an(/^Repository$/) ||
-        /(Repository|Repo|Dao)(Impl)?$/.test(t.name) ||
-        t.extends.some((e) => /Repository$/.test(head(e)))
+        an(REPOSITORY_ANNOTATION) ||
+        REPOSITORY_NAME.test(t.name) ||
+        t.extends.some((e) => REPOSITORY_BASE.test(head(e)))
       )
         return L[2];
-      if (an(/^Service$/) || /Service(Impl)?$/.test(t.name)) return L[1];
+      if (an(SERVICE_ANNOTATION) || SERVICE_NAME.test(t.name)) return L[1];
 
       return undefined;
     };
 
     const L: Layer[] = [
-      { name: 'Présentation', rank: 2, re: /x^/ },
-      { name: 'Services', rank: 1, re: /x^/ },
-      { name: 'Accès aux données', rank: 0, re: /x^/ },
+      { name: 'Présentation', rank: 2, re: NEVER },
+      { name: 'Services', rank: 1, re: NEVER },
+      { name: 'Accès aux données', rank: 0, re: NEVER },
     ];
 
     const lc = new Map<FileFacts, Layer>();
@@ -577,7 +640,7 @@ export function detectArchitecture(
         {
           why: (a, b) => `« ${a.name} » ne peut pas importer « ${b.name} », située au-dessus.`,
           strict: (a, b, l) =>
-            !/^(app|shared)$/.test(l.name) && slice(a, l) !== slice(b, l) && !/\/@x\//.test(b.path)
+            !COMMON_LAYER.test(l.name) && slice(a, l) !== slice(b, l) && !SEGMENT_X_FOLDER.test(b.path)
               ? `Deux tranches de « ${l.name} » ne doivent pas s’importer.`
               : undefined,
         },
@@ -588,10 +651,10 @@ export function detectArchitecture(
     const has = (re: RegExp) => s.files.filter((f) => l.get(f)!.some((d) => re.test(d)));
 
     const cont = [
-      ...new Set([...has(/^containers?$/), ...s.files.filter((f) => /Container\.tsx?$/.test(f.path))]),
+      ...new Set([...has(CONTAINER_FOLDER), ...s.files.filter((f) => CONTAINER_FILE.test(f.path))]),
     ];
 
-    const pres = has(/^(components|presentational|presentation)$/).filter((f) => f.path.endsWith('.tsx'));
+    const pres = has(PRESENTATIONAL_FOLDER).filter((f) => f.path.endsWith('.tsx'));
 
     if (
       cont.length &&
@@ -610,21 +673,14 @@ export function detectArchitecture(
 
     const slices = s.files.flatMap((f) =>
       [f.top, ...f.functions].flatMap((u) =>
-        u.calls
-          .filter((c) =>
-            /^(createSlice|createReducer|combineReducers|configureStore|createStore|defineStore)$/.test(
-              c.name,
-            ),
-          )
-          .map((c) => ({ f, c })),
+        u.calls.filter((c) => STORE_FACTORY.test(c.name)).map((c) => ({ f, c })),
       ),
     );
 
     if (slices.length)
       emit('Store unidirectionnel (Flux/Redux)', s.id, pname(s.id), 0.85, {
         roles: slices.slice(0, 12).map(({ f, c }) => ({
-          role:
-            /Slice|Reducer|define/.test(c.name) && c.name !== 'combineReducers' ? 'Tranche d’état' : 'Store',
+          role: REDUX_FACTORY.test(c.name) && c.name !== 'combineReducers' ? 'Tranche d’état' : 'Store',
           name: `${base(f)} (${c.name})`,
           loc: fileLoc(f, c.line),
         })),
@@ -634,8 +690,8 @@ export function detectArchitecture(
 
     const mf = s.files.find(
       (f) =>
-        f.imports.some((i) => /module-federation|native-federation|^single-spa/.test(i.source)) ||
-        f.top.calls.some((c) => /ModuleFederationPlugin/.test(c.name)),
+        f.imports.some((i) => FEDERATION_PACKAGE.test(i.source)) ||
+        f.top.calls.some((c) => FEDERATION_PLUGIN.test(c.name)),
     );
 
     if (mf)
@@ -658,7 +714,7 @@ export function detectArchitecture(
     const all = by(p.id).filter((t) => t.kind !== 'alias');
     const name = p.name;
 
-    const vm = all.filter((t) => /ViewModel$/.test(t.name) && t.kind === 'class');
+    const vm = all.filter((t) => VIEW_MODEL_NAME.test(t.name) && t.kind === 'class');
 
     if (vm.length)
       emit('MVVM', p.id, name, 0.7 + (vm.length > 1 ? 0.1 : 0), {
@@ -669,27 +725,30 @@ export function detectArchitecture(
 
     // À défaut du nom du gestionnaire, son paramètre dit ce qu'il traite : execute(c: CreateUserCommand).
     const takes = (t: TypeDecl, re: RegExp) =>
-      /Handler$/.test(t.name) &&
+      HANDLER_NAME.test(t.name) &&
       t.methods.some((m) => m.kind === 'method' && re.test(m.params[0]?.type ?? ''));
 
     const ch = all.filter(
       (t) =>
-        takes(t, /Command$/) ||
-        /CommandHandler$/.test(t.name) ||
-        t.implements.some((i) => /^(I?CommandHandler)$/.test(head(i))) ||
-        anno(t, /^CommandHandler$/),
+        takes(t, COMMAND_NAME) ||
+        COMMAND_HANDLER_NAME.test(t.name) ||
+        t.implements.some((i) => COMMAND_HANDLER_TYPE.test(head(i))) ||
+        anno(t, COMMAND_HANDLER_ANNOTATION),
     );
 
     const qh = all.filter(
       (t) =>
-        takes(t, /Query$/) ||
-        /QueryHandler$/.test(t.name) ||
-        t.implements.some((i) => /^(I?QueryHandler)$/.test(head(i))) ||
-        anno(t, /^QueryHandler$/),
+        takes(t, QUERY_NAME) ||
+        QUERY_HANDLER_NAME.test(t.name) ||
+        t.implements.some((i) => QUERY_HANDLER_TYPE.test(head(i))) ||
+        anno(t, QUERY_HANDLER_ANNOTATION),
     );
 
     const eh = all.filter(
-      (t) => anno(t, /^(EventSourcingHandler)$/) || /^EventStore/.test(t.name) || /EventStore$/.test(t.name),
+      (t) =>
+        anno(t, EVENT_SOURCING_ANNOTATION) ||
+        EVENT_STORE_PREFIX.test(t.name) ||
+        EVENT_STORE_NAME.test(t.name),
     );
 
     if (ch.length && qh.length)
@@ -708,7 +767,7 @@ export function detectArchitecture(
       emit('Event Sourcing', p.id, name, 0.8, {
         roles: eh
           .slice(0, 10)
-          .map((t) => role(/Store/.test(t.name) ? 'Journal d’événements' : 'Agrégat rejouable', t)),
+          .map((t) => role(STORE_WORD.test(t.name) ? 'Journal d’événements' : 'Agrégat rejouable', t)),
         evidence: [
           `${eh
             .map((t) => `\`${t.name}\``)
@@ -720,22 +779,18 @@ export function detectArchitecture(
 
     const repos = all.filter(
       (t) =>
-        /(Repository|Dao)$/.test(t.name) &&
-        !(!t.isAbstract && ix.supers(t).some((s) => /(Repository|Dao)$/.test(s.name))) &&
+        DATA_ACCESS_NAME.test(t.name) &&
+        !(!t.isAbstract && ix.supers(t).some((s) => DATA_ACCESS_NAME.test(s.name))) &&
         (t.isAbstract ||
           t.annotations.some((a) => a.name === 'Repository') ||
-          t.extends.some((e) => /Repository$/.test(head(e)))),
+          t.extends.some((e) => REPOSITORY_BASE.test(head(e)))),
     );
 
     if (repos.length) {
       const impl = repos.flatMap((r) => ix.allSubs(r)).filter((t) => !repos.includes(t));
 
       const data = repos.filter((t) =>
-        t.extends.some(
-          (e) =>
-            /^(Jpa|Crud|PagingAndSorting|Mongo|ReactiveCrud|List)?\w*Repository$/.test(head(e)) &&
-            !ix.resolve(head(e), t.file),
-        ),
+        t.extends.some((e) => SPRING_DATA_BASE.test(head(e)) && !ix.resolve(head(e), t.file)),
       );
 
       const holders = ix.types.filter(
@@ -772,20 +827,18 @@ export function detectArchitecture(
 
     const agg = all.filter(
       (t) =>
-        /(Aggregate|AggregateRoot)$/.test(t.name) ||
-        t.extends.some((e) => /(AggregateRoot|Aggregate)\b/.test(e)) ||
-        anno(t, /^Aggregate(Root)?$/),
+        AGGREGATE_NAME.test(t.name) ||
+        t.extends.some((e) => AGGREGATE_BASE.test(e)) ||
+        anno(t, AGGREGATE_ANNOTATION),
     );
 
     const vo = all.filter(
       (t) =>
-        t.extends.concat(t.implements).some((e) => /^ValueObject/.test(head(e))) ||
-        anno(t, /^(ValueObject|Embeddable)$/),
+        t.extends.concat(t.implements).some((e) => VALUE_OBJECT_BASE.test(head(e))) ||
+        anno(t, VALUE_OBJECT_ANNOTATION),
     );
 
-    const de = all.filter((t) =>
-      t.extends.concat(t.implements).some((e) => /^(Base)?DomainEvent/.test(head(e))),
-    );
+    const de = all.filter((t) => t.extends.concat(t.implements).some((e) => DOMAIN_EVENT_BASE.test(head(e))));
 
     if (agg.length && (vo.length || de.length || agg.length > 1))
       emit('DDD tactique', p.id, name, 0.7 + (vo.length ? 0.1 : 0) + (de.length ? 0.1 : 0), {
@@ -798,7 +851,7 @@ export function detectArchitecture(
         usage: ['Modifier l’état uniquement par une méthode de l’agrégat, qui vérifie ses invariants.'],
       });
 
-    const spec = all.filter((t) => t.methods.some((m) => /^(isSatisfiedBy|is_satisfied_by)$/.test(m.name)));
+    const spec = all.filter((t) => t.methods.some((m) => SPECIFICATION_METHOD.test(m.name)));
     const specRoot = spec.find((t) => t.isAbstract);
 
     if (specRoot)
@@ -816,9 +869,9 @@ export function detectArchitecture(
 
     const uow = all.filter(
       (t) =>
-        /UnitOfWork$/.test(t.name) ||
+        UNIT_OF_WORK_NAME.test(t.name) ||
         (t.methods.some((m) => m.name === 'commit') &&
-          t.methods.some((m) => /^register(New|Dirty|Clean|Removed|Deleted)$/.test(m.name))),
+          t.methods.some((m) => UNIT_OF_WORK_METHOD.test(m.name))),
     );
 
     if (uow.length)
@@ -827,7 +880,7 @@ export function detectArchitecture(
         evidence: ['regroupe les écritures avant validation'],
         usage: ['Ouvrir, modifier, puis valider une seule fois en fin de cas d’usage.'],
       });
-    const box = all.filter((t) => /Outbox/.test(t.name));
+    const box = all.filter((t) => OUTBOX_NAME.test(t.name));
 
     if (box.length)
       emit('Transactional Outbox', p.id, name, 0.7 + (box.length > 1 ? 0.15 : 0), {
@@ -843,22 +896,17 @@ export function detectArchitecture(
         ],
       });
 
-    const saga = all.filter(
-      (t) => /(Saga|ProcessManager)$/.test(t.name) || anno(t, /^(Saga|SagaEventHandler)$/),
-    );
+    const saga = all.filter((t) => SAGA_NAME.test(t.name) || anno(t, SAGA_ANNOTATION));
 
     if (saga.length)
       emit(
         'Saga',
         p.id,
         saga[0].name,
-        0.75 +
-          (saga.some((t) => t.methods.some((m) => /compensat|rollback|cancel|refund/i.test(m.name)))
-            ? 0.15
-            : 0),
+        0.75 + (saga.some((t) => t.methods.some((m) => COMPENSATION_METHOD.test(m.name))) ? 0.15 : 0),
         {
           roles: saga.slice(0, 8).map((t) => role('Coordinateur', t)),
-          evidence: saga.some((t) => t.methods.some((m) => /compensat|rollback|cancel|refund/i.test(m.name)))
+          evidence: saga.some((t) => t.methods.some((m) => COMPENSATION_METHOD.test(m.name)))
             ? ['étapes de compensation présentes']
             : ['aucune étape de compensation repérée par son nom'],
           usage: ['Nouvelle étape : ajouter l’action et sa compensation.'],
@@ -893,22 +941,12 @@ export function detectArchitecture(
 
     const res = all.flatMap((t) =>
       t.methods.flatMap((m) =>
-        m.annotations
-          .filter((a) =>
-            /^(CircuitBreaker|Retry|Retryable|Bulkhead|RateLimiter|TimeLimiter|HystrixCommand)$/.test(a.name),
-          )
-          .map((a) => ({ t, m, a: a.name })),
+        m.annotations.filter((a) => RESILIENCE_ANNOTATION.test(a.name)).map((a) => ({ t, m, a: a.name })),
       ),
     );
 
     const lib = ix.files.filter(
-      (f) =>
-        f.project === p.id &&
-        f.imports.some((i) =>
-          /^(opossum|cockatiel|p-retry|failsafe|backoff|tower::(retry|timeout|limit)|tokio_retry)/.test(
-            i.source,
-          ),
-        ),
+      (f) => f.project === p.id && f.imports.some((i) => RESILIENCE_PACKAGE.test(i.source)),
     );
 
     if (res.length || lib.length)
@@ -956,7 +994,7 @@ export function detectArchitecture(
     });
   else {
     const code = ix.projects.filter((p) => p.files);
-    const libs = links.filter((l) => l.kind === 'library' && /usage/.test(l.label));
+    const libs = links.filter((l) => l.kind === 'library' && USAGE_LABEL.test(l.label));
 
     if (code.length >= 3 && libs.length >= 2 && deploy.length <= 1 && !net.length)
       emit('Monolithe modulaire', root, pname(root), 0.6 + (deploy.length === 1 ? 0.15 : 0), {
@@ -1006,7 +1044,7 @@ export function detectArchitecture(
   )) {
     const back = [...new Set(net.filter((l) => l.from === d && l.kind !== 'message').map((l) => l.to))];
     const p = ix.projects.find((x) => x.id === d)!;
-    const named = /\bbff\b|backend-for-frontend/i.test(p.name);
+    const named = BFF_NAME.test(p.name);
 
     if (
       !back.length ||
@@ -1026,8 +1064,4 @@ export function detectArchitecture(
   return out.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
 }
 
-const base = (f: FileFacts) =>
-  f.path
-    .split('/')
-    .pop()!
-    .replace(/\.\w+$/, '');
+const base = (f: FileFacts) => f.path.split('/').pop()!.replace(EXTENSION, '');

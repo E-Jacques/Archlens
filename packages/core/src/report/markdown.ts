@@ -5,8 +5,14 @@ import { CATALOG } from '../patterns/catalog.ts';
 import { isSure } from '../patterns/clues.ts';
 import { projectName } from '../review/audit.ts';
 
+const PIPES = /\|/g;
+const NEW_LINES = /\n/g;
+
+const ROLE_ANNOTATION =
+  /^(Service|Component|Repository|RestController|Controller|Injectable|ApplicationScoped|Configuration)$/;
+
 const loc = (l: Loc) => `\`${l.file}:${l.line}\``;
-const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+const cell = (s: string) => s.replace(PIPES, '\\|').replace(NEW_LINES, ' ');
 
 const table = (h: string[], rows: string[][]) => [
   `| ${h.join(' | ')} |`,
@@ -391,14 +397,7 @@ export function explainMd(s: Snapshot, id: string): string {
       ...ctor.map((m) => `- Construire : \`new ${sig(m)}\``),
       ...fab.map((m) => `- Construire : \`${t.name}${t.lang === 'rust' ? '::' : '.'}${sig(m)}\``),
     );
-  if (
-    !t.ui &&
-    t.annotations.some((a) =>
-      /^(Service|Component|Repository|RestController|Controller|Injectable|ApplicationScoped|Configuration)$/.test(
-        a.name,
-      ),
-    )
-  )
+  if (!t.ui && t.annotations.some((a) => ROLE_ANNOTATION.test(a.name)))
     out.push('- Instance gérée par le conteneur d’injection : à recevoir par constructeur.');
   const pub = t.methods.filter((m) => m.kind === 'method' && m.visibility === 'public' && !fab.includes(m));
 

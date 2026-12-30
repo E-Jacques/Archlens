@@ -23,6 +23,32 @@ import {
   type N,
 } from './common.ts';
 
+const OPTIONAL_CHAINING = /\?\./g;
+const CONFIG_READER = /^(get|getOrThrow|env|getenv|requireEnv|getEnv)$/;
+const STRING_CONVERSION = /^(toString|trim)$/;
+const URL_JOIN = /^(join(Paths?|Urls?)?|urlJoin|concat(Paths?|Urls?))$/i;
+const REFERENCE = /^[\w$.]+$/;
+const STRING_LIKE_NODE = /^(string|template_string|binary_expression|call_expression)$/;
+const OUTER_QUOTES = /^['"]|['"]$/g;
+const FUNCTION_NODE = /^(arrow_function|function_expression|function)$/;
+const NON_NULL_ASSERTION = /!(?=\.|$)/g;
+const REFERENCE_NODE = /^(identifier|member_expression)$/;
+const THIS_FIELD = /^this\.(#?\w+)$/;
+const STATIC_FIELD = /^[A-Z]\w*\.(\w+)$/;
+const TYPE_COLON = /^:\s*/;
+const PARAMETER_NODE = /_parameter$/;
+const ASYNC_FUNCTION = /^(?:(?:public|private|protected|static|override|export|default)\s+)*async\b/;
+const EXTENDS_KEYWORD = /^extends\s+/;
+const METHOD_NODE = /^(method_definition|abstract_method_signature|method_signature)$/;
+const ARROW = /=>/;
+const COLLECTION_TYPE = /^(Array|Set|Map|ReadonlyArray)<|\[\]$/;
+const TSX_FILE = /\.tsx$/;
+const ZUSTAND_PACKAGE = /^zustand(\/|$)/;
+const TYPE_ASSERTION = /^(as|satisfies)_expression$/;
+const OBJECT_OR_ARRAY = /^(object|array)$/;
+const ROUTER_PACKAGE = /router/;
+const TYPE_ARGUMENTS = /<[\s\S]*$/;
+
 function str(n: N): Str | undefined {
   switch (n.type) {
     case 'string':
@@ -39,7 +65,7 @@ function str(n: N): Str | undefined {
     case 'identifier':
     case 'member_expression':
     case 'subscript_expression':
-      return [{ ref: n.text.replace(/\?\./g, '.') }];
+      return [{ ref: n.text.replace(OPTIONAL_CHAINING, '.') }];
     case 'parenthesized_expression':
     case 'as_expression':
     case 'satisfies_expression':
@@ -63,18 +89,13 @@ function str(n: N): Str | undefined {
       // config.get('X'), requireEnv('X', 'défaut') : la clé est un bon indice, le défaut une valeur.
       const key = a[0]?.type === 'string' ? a[0].text.slice(1, -1) : undefined;
 
-      if (/^(get|getOrThrow|env|getenv|requireEnv|getEnv)$/.test(name) && key)
-        return [{ ref: key, dflt: a[1] && str(a[1]) }];
-      if (/^(toString|trim)$/.test(name) && callee.type === 'member_expression')
+      if (CONFIG_READER.test(name) && key) return [{ ref: key, dflt: a[1] && str(a[1]) }];
+      if (STRING_CONVERSION.test(name) && callee.type === 'member_expression')
         return str(fld(callee, 'object')!);
       // `joinPaths(BASE, id)`, `urlJoin(…)` : une adresse assemblée.
-      if (
-        /^(join(Paths?|Urls?)?|urlJoin|concat(Paths?|Urls?))$/i.test(name) &&
-        a.length > 1 &&
-        callee.type !== 'member_expression'
-      )
+      if (URL_JOIN.test(name) && a.length > 1 && callee.type !== 'member_expression')
         return a.flatMap((x, i): Str => [...(i ? lit('/') : []), ...(str(x) ?? [{ ref: '?' }])]);
-      const full = /^[\w$.]+$/.test(callee.text) ? callee.text : name;
+      const full = REFERENCE.test(callee.text) ? callee.text : name;
 
       return [{ ref: `${full}()`, args: a.map((x) => str(x) ?? [{ ref: '?' }]) }];
     }
@@ -102,9 +123,7 @@ function given(f: N): Str | undefined {
         : undefined
       : b;
 
-  return r && /^(string|template_string|binary_expression|call_expression)$/.test(r.type)
-    ? str(r)
-    : undefined;
+  return r && STRING_LIKE_NODE.test(r.type) ? str(r) : undefined;
 }
 
 function arg(n: N): Arg {
@@ -122,7 +141,7 @@ function arg(n: N): Arg {
     a.props = dict();
 
     for (const p of kids(n)) {
-      if (p.type === 'pair') a.props[fld(p, 'key')!.text.replace(/^['"]|['"]$/g, '')] = arg(fld(p, 'value')!);
+      if (p.type === 'pair') a.props[fld(p, 'key')!.text.replace(OUTER_QUOTES, '')] = arg(fld(p, 'value')!);
       else if (p.type === 'shorthand_property_identifier')
         a.props[p.text] = { text: p.text, str: [{ ref: p.text }], start: p.startIndex, end: p.endIndex };
       else if (p.type === 'method_definition')
@@ -133,7 +152,7 @@ function arg(n: N): Arg {
   return a;
 }
 
-const isFnNode = (n: N | null) => !!n && /^(arrow_function|function_expression|function)$/.test(n.type);
+const isFnNode = (n: N | null) => !!n && FUNCTION_NODE.test(n.type);
 
 /** Retient une fonction écrite dans une autre, ou dans un objet : elle n'a pas de fiche à elle. */
 function closure(fn: Fn, name: string, f: N): void {
@@ -172,9 +191,7 @@ const hooks: BodyHooks = {
             : '';
 
         const recv = member
-          ? compact(fld(callee, 'object'))
-              .replace(/\?\./g, '.')
-              .replace(/!(?=\.|$)/g, '')
+          ? compact(fld(callee, 'object')).replace(OPTIONAL_CHAINING, '.').replace(NON_NULL_ASSERTION, '')
           : undefined;
 
         // `httpResource(() => url)` : l'adresse est ce que rend la fonction.
@@ -207,8 +224,7 @@ const hooks: BodyHooks = {
 
               fn.loops.push({ over: recv!, vars });
               fn.flows.push(eachFlow(a, recv!, vars));
-            } else if (a === args[0] && /^(identifier|member_expression)$/.test(a.type))
-              fn.flows.push(eachFlow(a, recv!, []));
+            } else if (a === args[0] && REFERENCE_NODE.test(a.type)) fn.flows.push(eachFlow(a, recv!, []));
         break;
       }
       case 'new_expression':
@@ -219,7 +235,7 @@ const hooks: BodyHooks = {
         break;
       case 'for_in_statement':
         fn.loops.push({
-          over: compact(fld(n, 'right')).replace(/\?\./g, '.'),
+          over: compact(fld(n, 'right')).replace(OPTIONAL_CHAINING, '.'),
           vars: identsIn(fld(n, 'left')!),
         });
 
@@ -234,7 +250,7 @@ const hooks: BodyHooks = {
         if (name?.type === 'identifier' && v?.type === 'object')
           for (const p of kids(v)) {
             const f = p.type === 'method_definition' ? p : p.type === 'pair' ? fld(p, 'value') : null;
-            const key = f && fld(p, p.type === 'pair' ? 'key' : 'name')?.text.replace(/^['"]|['"]$/g, '');
+            const key = f && fld(p, p.type === 'pair' ? 'key' : 'name')?.text.replace(OUTER_QUOTES, '');
 
             if (key && (f === p || isFnNode(f))) closure(fn, `${name.text}.${key}`, f!);
           }
@@ -247,7 +263,7 @@ const hooks: BodyHooks = {
       case 'assignment_expression': {
         const l = fld(n, 'left')!;
         const r = fld(n, 'right')!;
-        const f = /^this\.(#?\w+)$/.exec(l.text)?.[1] ?? /^[A-Z]\w*\.(\w+)$/.exec(l.text)?.[1];
+        const f = THIS_FIELD.exec(l.text)?.[1] ?? STATIC_FIELD.exec(l.text)?.[1];
 
         if (f) fn.assigns.push({ field: f, value: compact(r), start: r.startIndex, end: r.endIndex });
         break;
@@ -275,7 +291,7 @@ function decorator(n: N): Annotation {
   return annotation(fld(e, 'function')!.text.split('.').pop()!, compact(n), args, props);
 }
 
-const typeText = (n: N | null) => (n ? compact(n).replace(/^:\s*/, '') : '');
+const typeText = (n: N | null) => (n ? compact(n).replace(TYPE_COLON, '') : '');
 
 const decorators = (n: N) =>
   kids(n)
@@ -293,7 +309,7 @@ function params(n: N | null): Param[] {
   if (n.type === 'identifier') return [{ name: n.text, type: '', annotations: [] }];
 
   return kids(n)
-    .filter((p) => /_parameter$/.test(p.type))
+    .filter((p) => PARAMETER_NODE.test(p.type))
     .map((p) => ({
       name: fld(p, 'pattern')?.text ?? '',
       type: typeText(fld(p, 'type')),
@@ -306,10 +322,7 @@ function fill(fn: Fn, n: N): Fn {
 
   fn.params = params(fld(n, 'parameters') ?? fld(n, 'parameter'));
   fn.ret = typeText(fld(n, 'return_type')) || undefined;
-  if (
-    /^(?:(?:public|private|protected|static|override|export|default)\s+)*async\b/.test(n.text.slice(0, 160))
-  )
-    fn.isAsync = true;
+  if (ASYNC_FUNCTION.test(n.text.slice(0, 160))) fn.isAsync = true;
   fn.body = body?.text ?? '';
   const gives = given(n);
 
@@ -325,7 +338,7 @@ function typeParams(n: N): Record<string, string> {
   const out: Record<string, string> = dict();
 
   for (const p of kids(fld(n, 'type_parameters')))
-    out[fld(p, 'name')?.text ?? ''] = fld(p, 'constraint')?.text.replace(/^extends\s+/, '') ?? '';
+    out[fld(p, 'name')?.text ?? ''] = fld(p, 'constraint')?.text.replace(EXTENDS_KEYWORD, '') ?? '';
 
   return out;
 }
@@ -347,7 +360,7 @@ function members(t: TypeDecl, body: N | null, abstractMembers: boolean): void {
     pending = [];
     const name = fld(m, 'name')?.text ?? '';
 
-    if (/^(method_definition|abstract_method_signature|method_signature)$/.test(m.type)) {
+    if (METHOD_NODE.test(m.type)) {
       const ctor = name === 'constructor';
       const fn = fill(emptyFn(ctor ? t.name : name, ctor ? 'constructor' : 'method', m), m);
 
@@ -370,7 +383,7 @@ function members(t: TypeDecl, body: N | null, abstractMembers: boolean): void {
     } else if (m.type === 'public_field_definition' || m.type === 'property_signature') {
       const v = fld(m, 'value');
       const ty = typeText(fld(m, 'type'));
-      const fnType = /=>/.test(ty) && !/^(Array|Set|Map|ReadonlyArray)<|\[\]$/.test(ty);
+      const fnType = ARROW.test(ty) && !COLLECTION_TYPE.test(ty);
 
       if (isFnNode(v) || (abstractMembers && fnType)) {
         const fn = isFnNode(v) ? fill(emptyFn(name, 'method', m), v!) : emptyFn(name, 'method', m);
@@ -427,10 +440,8 @@ export function extractTypeScript(path: string, root: N): FileFacts {
   /** Un composant React ou un magasin Zustand remplace la fonction ou la constante qui le déclare. */
   const inReact = (name: string, v: N | null, at: N, exported: boolean): boolean => {
     const t =
-      (/\.tsx$/.test(path) ? component(name, v, path, at, tools) : undefined) ??
-      (f.imports.some((i) => /^zustand(\/|$)/.test(i.source))
-        ? zustand(name, v, path, at, tools)
-        : undefined);
+      (TSX_FILE.test(path) ? component(name, v, path, at, tools) : undefined) ??
+      (f.imports.some((i) => ZUSTAND_PACKAGE.test(i.source)) ? zustand(name, v, path, at, tools) : undefined);
 
     if (!t) return false;
     t.isExported = exported;
@@ -561,7 +572,7 @@ export function extractTypeScript(path: string, root: N): FileFacts {
           collect(d, f.top, hooks);
           let o = v;
 
-          while (o && /^(as|satisfies)_expression$/.test(o.type)) o = kids(o)[0] ?? null;
+          while (o && TYPE_ASSERTION.test(o.type)) o = kids(o)[0] ?? null;
           const s = o && str(o);
 
           if (s) f.constants[name] = s;
@@ -580,7 +591,7 @@ export function extractTypeScript(path: string, root: N): FileFacts {
             typeText(fld(d, 'type')) || (v?.type === 'satisfies_expression' ? compact(kids(v)[1]) : '');
 
           // Au-delà, ce sont des données, pas du code.
-          if (o && /^(object|array)$/.test(o.type) && o.text.length < 40_000)
+          if (o && OBJECT_OR_ARRAY.test(o.type) && o.text.length < 40_000)
             (f.objects ??= dict())[name] = { type: said, value: arg(o), line: line(d) };
           if (o?.type === 'object') addProps(arg(o), name);
           if (o?.type === 'call_expression' && fld(o, 'function')?.text === 'Object.freeze')
@@ -660,12 +671,12 @@ export function extractTypeScript(path: string, root: N): FileFacts {
     } else if (!decl(n, false, [], false)) collect(n, f.top, hooks);
   }
 
-  if (f.imports.some((i) => /router/.test(i.source)))
+  if (f.imports.some((i) => ROUTER_PACKAGE.test(i.source)))
     for (const c of root.descendantsOfType(['call_expression', 'jsx_element'])) {
       if (!c) continue;
 
       const name =
-        c.type === 'call_expression' ? (fld(c, 'function')?.text.replace(/<[\s\S]*$/, '') ?? '') : '';
+        c.type === 'call_expression' ? (fld(c, 'function')?.text.replace(TYPE_ARGUMENTS, '') ?? '') : '';
 
       const r = c.type === 'jsx_element' ? routesIn(c, tools) : routesOf(c, name, tools);
 

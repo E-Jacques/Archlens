@@ -4,6 +4,10 @@ import { camera, PHONE, type Box, type Pad, type Point } from '../lib/nav.ts';
 import { n, uniq } from '../lib/text.ts';
 import { byId, nice, projects, R, SEV, V } from './data.ts';
 
+const NAME_SEPARATOR = /::|[./]/;
+const QUOTED_NAME = /« ([^»]+) »/;
+const WORD_BREAK = /[-/. ]/g;
+
 export const code = V.projects.filter((p) => p.files);
 export const nets = V.links.filter((l) => l.kind !== 'library' && l.from !== l.to);
 export const systems = byId(V.systems);
@@ -13,11 +17,7 @@ export const touched = new Set(R ? R.delta.modules.filter((m) => m.status).map((
 export const statusOf = (id: string): string | undefined =>
   R ? (projects.get(id)?.status ?? (touched.has(id) ? 'modifié' : undefined)) : undefined;
 export const LARGE = code.length > 14;
-export const last = (s: string): string =>
-  s
-    .split(/::|[./]/)
-    .filter(Boolean)
-    .pop() ?? s;
+export const last = (s: string): string => s.split(NAME_SEPARATOR).filter(Boolean).pop() ?? s;
 
 export const stackOf = (ids: string[]): string => {
   const ps = ids.map((i) => projects.get(i)!);
@@ -90,7 +90,7 @@ export const marks = V.findings.flatMap((f, i): Mark[] => {
   }
 
   if (f.rule === 'CANAL-SANS-EMETTEUR' || f.rule === 'CANAL-SANS-ABONNE')
-    return [{ f: i, kind: 'ask', at: ms[0], text: `${/« ([^»]+) »/.exec(f.title)?.[1] ?? 'canal'} ?` }];
+    return [{ f: i, kind: 'ask', at: ms[0], text: `${QUOTED_NAME.exec(f.title)?.[1] ?? 'canal'} ?` }];
 
   if (f.rule === 'CYCLE-PACKAGES') {
     const p = f.title.split(' : ').pop()!.split(' ↔ ').map(last);
@@ -913,7 +913,7 @@ export function repoMap({
       // Un nom trop long se coupe en deux lignes, à un tiret ou une barre.
       const [one, two] = (() => {
         if (textWidth(p.name, size) <= r.w - 16) return [p.name];
-        const cuts = [...p.name.matchAll(/[-/. ]/g)].map((q) => q.index + 1);
+        const cuts = [...p.name.matchAll(WORD_BREAK)].map((q) => q.index + 1);
 
         const at =
           cuts.sort((x, y) => Math.abs(x - p.name.length / 2) - Math.abs(y - p.name.length / 2))[0] ?? 20;

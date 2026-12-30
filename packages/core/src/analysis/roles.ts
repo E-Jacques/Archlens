@@ -1,6 +1,8 @@
 // Ce qu'est une classe dans les mots de son framework : « Component » en dit plus que « classe ».
 import type { TypeDecl } from '../model.ts';
 
+const SERVICE_SUFFIX = /Service$/;
+
 const NAMES: Record<string, string> = {
   Component: 'Component',
   Directive: 'Directive',
@@ -27,5 +29,8 @@ export function roleOf(t: TypeDecl): { role: string; by: string } | undefined {
 
   if (!a) return undefined;
 
-  return { role: a.name === 'Injectable' && /Service$/.test(t.name) ? 'Service' : NAMES[a.name], by: a.name };
+  return {
+    role: a.name === 'Injectable' && SERVICE_SUFFIX.test(t.name) ? 'Service' : NAMES[a.name],
+    by: a.name,
+  };
 }

@@ -7,6 +7,16 @@ import { extractJava } from './java.ts';
 import { extractRust } from './rust.ts';
 import { extractTypeScript } from './typescript.ts';
 
+const TS_DECLARATION_FILE = /\.d\.[cm]?ts$/;
+const TSX_FILE = /\.tsx$/;
+const TS_FILE = /\.[cm]?ts$/;
+const RUST_FILE = /\.rs$/;
+const JAVA_FILE = /\.java$/;
+const JAVA_INFO_FILE = /(package|module)-info\.java$/;
+const TEST_FOLDER = /(^|\/)(src\/(test|it|integrationTest)|tests?|__tests__|__mocks__|e2e|benches)\//;
+const TS_TEST_FILE = /\.(test|spec|e2e-spec|stories)\.[cm]?tsx?$/;
+const JAVA_TEST_FILE = /(Test|Tests|IT)\.java$/;
+
 const EXTRACT: Record<Grammar, (path: string, root: N) => FileFacts> = {
   java: extractJava,
   rust: extractRust,
@@ -37,11 +47,11 @@ function parserFor(g: Grammar): Promise<Parser> {
 }
 
 function grammarOf(file: string): Grammar | undefined {
-  if (/\.d\.[cm]?ts$/.test(file)) return undefined;
-  if (/\.tsx$/.test(file)) return 'tsx';
-  if (/\.[cm]?ts$/.test(file)) return 'typescript';
-  if (/\.rs$/.test(file)) return 'rust';
-  if (/\.java$/.test(file) && !/(package|module)-info\.java$/.test(file)) return 'java';
+  if (TS_DECLARATION_FILE.test(file)) return undefined;
+  if (TSX_FILE.test(file)) return 'tsx';
+  if (TS_FILE.test(file)) return 'typescript';
+  if (RUST_FILE.test(file)) return 'rust';
+  if (JAVA_FILE.test(file) && !JAVA_INFO_FILE.test(file)) return 'java';
 
   return undefined;
 }
@@ -55,9 +65,7 @@ export const langOf = (file: string): Lang | undefined => {
 };
 
 export const isTest = (file: string): boolean =>
-  /(^|\/)(src\/(test|it|integrationTest)|tests?|__tests__|__mocks__|e2e|benches)\//.test(file) ||
-  /\.(test|spec|e2e-spec|stories)\.[cm]?tsx?$/.test(file) ||
-  /(Test|Tests|IT)\.java$/.test(file);
+  TEST_FOLDER.test(file) || TS_TEST_FILE.test(file) || JAVA_TEST_FILE.test(file);
 
 export async function extract(file: string, source: string): Promise<FileFacts> {
   const g = grammarOf(file)!;

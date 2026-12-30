@@ -4,7 +4,28 @@ import type { Arg, Call, FileFacts, TypeDecl } from '../../model.ts';
 import type { Ctx, Route, RouterAdapter, Routing } from '../ports.ts';
 import { component } from './view.ts';
 
-const unquote = (s: string) => /^(['"`])([\s\S]*)\1$/.exec(s.trim())?.[2];
+const QUOTED = /^(['"`])([\s\S]*)\1$/;
+const LAZY_IMPORT = /import\(\s*(['"`])(.+?)\1\s*\)/;
+const LAZY_EXPORT = /=>\s*\(?\s*\w+\.([\w$]+)/;
+const IDENTIFIER = /^[\w$]+$/;
+const CALL_ARGUMENTS = /\(.*$/;
+const ROUTER_METHOD = /^(navigate|navigateByUrl|createUrlTree|parseUrl)$/;
+const ROUTER_RECEIVER = /router|inject\(Router\)/i;
+const IONIC_NAVIGATE = /^navigate(Forward|Back|Root)$/;
+const NAV_RECEIVER = /nav/i;
+const COMMENT = /\/\*[\s\S]*?\*\/|\/\/.*$/gm;
+const ENTRY_KEY = /^([\w$]+)\s*(:|$)/;
+const TYPE_CAST = /\s+as\s+[\w$[\]]+$/;
+const STRING_THEN_OPERATOR = /['"`]\s*[,+?:]/;
+const TEMPLATE_HOLE = /\$\{[^}]*\}/g;
+const QUERY_OR_FRAGMENT = /[?#].*$/;
+const ANY_QUOTE = /['"`]/;
+const SLASHES = /\/+/g;
+const TERNARY = /^[^?]+\?([^:?.]+):(.+)$/;
+const OWN_FIELD = /^(?:this\.)?([\w$]+)$/;
+const LITERAL_START = /^['"`[]/;
+
+const unquote = (s: string) => QUOTED.exec(s.trim())?.[2];
 
 export const joined = (...xs: string[]) =>
   `/${xs
@@ -17,15 +38,15 @@ type Ref = { file: FileFacts; name: string };
 
 /** `() => import('./x').then((m) => m.X)`, `routes`, `X` : le fichier et le nom visés. */
 function refOf(text: string, file: FileFacts, cx: Ctx): Ref | undefined {
-  const far = /import\(\s*(['"`])(.+?)\1\s*\)/.exec(text);
+  const far = LAZY_IMPORT.exec(text);
 
   if (far) {
     const to = cx.ix.resolveTsImport(far[2], file.path)?.file;
 
-    return to && { file: to, name: /=>\s*\(?\s*\w+\.([\w$]+)/.exec(text.slice(far.index))?.[1] ?? 'default' };
+    return to && { file: to, name: LAZY_EXPORT.exec(text.slice(far.index))?.[1] ?? 'default' };
   }
 
-  const id = /^[\w$]+$/.exec(text.trim())?.[0];
+  const id = IDENTIFIER.exec(text.trim())?.[0];
 
   if (!id) return undefined;
   const i = file.imports.find((x) => x.local === id);
@@ -144,7 +165,7 @@ export const angularRouter: RouterAdapter = {
 
         const guards = ['canMatch', 'canActivate', 'canActivateChild'].flatMap((k) =>
           (p[k]?.items ?? [])
-            .map((g) => fn(g.text.replace(/\(.*$/, ''), file))
+            .map((g) => fn(g.text.replace(CALL_ARGUMENTS, ''), file))
             .filter((x) => x !== undefined),
         );
 
@@ -210,9 +231,8 @@ export const angularRouter: RouterAdapter = {
     if (
       !a ||
       !(
-        (/^(navigate|navigateByUrl|createUrlTree|parseUrl)$/.test(c.name) &&
-          /router|inject\(Router\)/i.test(r)) ||
-        (/^navigate(Forward|Back|Root)$/.test(c.name) && /nav/i.test(r))
+        (ROUTER_METHOD.test(c.name) && ROUTER_RECEIVER.test(r)) ||
+        (IONIC_NAVIGATE.test(c.name) && NAV_RECEIVER.test(r))
       )
     )
       return undefined;
@@ -260,12 +280,9 @@ function* entries(s: string, open: number): Generator<[string, string]> {
     if (')]}'.includes(c)) d--;
 
     if ((c === ',' && d === 1) || !d) {
-      const part = s
-        .slice(from, i)
-        .replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')
-        .trim();
+      const part = s.slice(from, i).replace(COMMENT, '').trim();
 
-      const m = /^([\w$]+)\s*(:|$)/.exec(part);
+      const m = ENTRY_KEY.exec(part);
 
       if (m) yield [m[1], part];
       from = i + 1;
@@ -277,13 +294,13 @@ function* entries(s: string, open: number): Generator<[string, string]> {
 
 /** Adresses écrites dans une expression : `['/orders', order.id]` → `/orders/:x`. */
 export function written(text: string, at: Target, rs?: Resolver, depth = 0): string[] {
-  const t = text.trim().replace(/\s+as\s+[\w$[\]]+$/, '');
+  const t = text.trim().replace(TYPE_CAST, '');
 
   if (!t || depth > 5) return [':x'];
   const lit = unquote(t);
 
-  if (lit !== undefined && !/['"`]\s*[,+?:]/.test(t))
-    return [lit.replace(/\$\{[^}]*\}/g, ':x').replace(/[?#].*$/, '')];
+  if (lit !== undefined && !STRING_THEN_OPERATOR.test(t))
+    return [lit.replace(TEMPLATE_HOLE, ':x').replace(QUERY_OR_FRAGMENT, '')];
 
   if (t[0] === '[') {
     const parts: string[] = [];
@@ -294,7 +311,7 @@ export function written(text: string, at: Target, rs?: Resolver, depth = 0): str
     for (const c of t.slice(1, -1)) {
       if (q) {
         if (c === q) q = '';
-      } else if (/['"`]/.test(c)) q = c;
+      } else if (ANY_QUOTE.test(c)) q = c;
       else if ('([{'.includes(c)) d++;
       else if (')]}'.includes(c)) d--;
       if (c === ',' && !d && !q) {
@@ -310,15 +327,15 @@ export function written(text: string, at: Target, rs?: Resolver, depth = 0): str
       .filter(Boolean)
       .map((x) => written(x, at, rs, depth + 1)[0]);
 
-    const s = segs.join('/').replace(/\/+/g, '/');
+    const s = segs.join('/').replace(SLASHES, '/');
 
     return [s];
   }
 
-  const or = /^[^?]+\?([^:?.]+):(.+)$/.exec(t);
+  const or = TERNARY.exec(t);
 
   if (or) return [...written(or[1], at, rs, depth + 1), ...written(or[2], at, rs, depth + 1)];
-  const id = /^(?:this\.)?([\w$]+)$/.exec(t)?.[1];
+  const id = OWN_FIELD.exec(t)?.[1];
 
   if (id) {
     const l = at.fn.locals[id] ?? at.file.top.locals[id];
@@ -326,7 +343,7 @@ export function written(text: string, at: Target, rs?: Resolver, depth = 0): str
     if (l && l.text !== t) return written(l.text, at, rs, depth + 1);
     const f = at.owner?.fields.find((x) => x.name === id);
 
-    if (f?.init && /^['"`[]/.test(f.init)) return written(f.init, at, rs, depth + 1);
+    if (f?.init && LITERAL_START.test(f.init)) return written(f.init, at, rs, depth + 1);
   }
 
   return [':x'];

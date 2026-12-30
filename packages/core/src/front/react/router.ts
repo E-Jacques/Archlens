@@ -4,25 +4,53 @@ import type { Arg, Call, FileFacts, Str, TypeDecl } from '../../model.ts';
 import type { Ctx, Route, RouterAdapter, Routing } from '../ports.ts';
 import { joined } from '../angular/router.ts';
 
+const QUERY_OR_FRAGMENT = /[?#].*$/;
+const PATHLESS_SEGMENT = /^_|^\(.*\)$/;
+const PARAMETER_SEGMENT = /^\$./;
+const TRAILING_UNDERSCORE = /_$/;
+const BRACED = /^\{[^}]*\}$/;
+const EXTERNAL_URL = /^(https?:|mailto:)/;
+const TEMPLATE_HOLE = /\{[^}]*\}/g;
+const LAZY_IMPORT = /import\(\s*(['"`])(.+?)\1\s*\)/;
+const LAZY_EXPORT = /\.([A-Z][\w$]*)/;
+const COMPONENT_USE = /(?:^\s*|<|(?<![\w$.])createElement\()([A-Z][\w$]*)/g;
+const CALL_ARGUMENTS = /\(.*$/;
+const LOADER_DATA_CALL = /^(\w+\.)?useLoaderData\b/;
+const SPREAD_OR_NAME = /^(?:\.\.\.)?([\w$]+)$/;
+const QUESTION_MARKS = /\?/g;
+const TRAILING_STAR = /\*$/;
+const REDIRECT_ELEMENT = /<(?:Navigate|Redirect)\b[^>]*\bto=\{?\s*(["'`])(.*?)\1/;
+const REFERENCE = /^[.\w$]+$/;
+const SPREAD = /^\.\.\./;
+const ARROW_TARGET = /=>\s*\(?\s*([\w$]+)/;
+const SLASHES = /\/+/g;
+const ARROW_START = /^\(\)\s*=>\s*\(?/;
+const NAVIGATE_CALL = /^(navigate|redirect)$/i;
+const HISTORY_METHOD = /^(push|replace|navigate)$/;
+const HISTORY_RECEIVER = /(router|history|navigation|navigate)$/i;
+const NAVIGATE_HOOK = /^use(\w*)Navigate\b/;
+
 /** `{id}` ou `$id` → `:id` ; `_authenticated` et `(auth)` ne sont pas dans l'adresse. */
 const clean = (s: string) =>
   joined(
     ...s
-      .replace(/[?#].*$/, '')
+      .replace(QUERY_OR_FRAGMENT, '')
       .split('/')
-      .filter((x) => !/^_|^\(.*\)$/.test(x))
-      .map((x) => (/^\$./.test(x) ? `:${x.slice(1)}` : x === '$' ? '**' : x.replace(/_$/, ''))),
+      .filter((x) => !PATHLESS_SEGMENT.test(x))
+      .map((x) =>
+        PARAMETER_SEGMENT.test(x) ? `:${x.slice(1)}` : x === '$' ? '**' : x.replace(TRAILING_UNDERSCORE, ''),
+      ),
   );
 
 /** Une adresse à ouvrir : ce qu'on ne sait pas calculer devient `:x`. */
 export function address(s: Str | undefined, file: FileFacts, cx: Ctx): string[] {
   if (!s) return [];
-  const v = cx.ix.str(s, file).value.replace(/[?#].*$/, '');
+  const v = cx.ix.str(s, file).value.replace(QUERY_OR_FRAGMENT, '');
 
-  if (!v || /^\{[^}]*\}$/.test(v) || /^(https?:|mailto:)/.test(v)) return [];
+  if (!v || BRACED.test(v) || EXTERNAL_URL.test(v)) return [];
 
   const p = v
-    .replace(/\{[^}]*\}/g, ':x')
+    .replace(TEMPLATE_HOLE, ':x')
     .split('/')
     .map((x) => (x.startsWith('$') ? ':x' : x.includes(':x') ? ':x' : x))
     .join('/');
@@ -47,7 +75,7 @@ export const reactRouter: RouterAdapter = {
     }
 
     const farFile = (text: string, file: FileFacts) => {
-      const m = /import\(\s*(['"`])(.+?)\1\s*\)/.exec(text);
+      const m = LAZY_IMPORT.exec(text);
 
       return m ? ix.resolveTsImport(m[2], file.path)?.file : undefined;
     };
@@ -66,12 +94,12 @@ export const reactRouter: RouterAdapter = {
 
       if (far)
         return (
-          pick(far, /\.([A-Z][\w$]*)/.exec(text.slice(text.indexOf('import(')))?.[1] ?? 'default') ??
+          pick(far, LAZY_EXPORT.exec(text.slice(text.indexOf('import(')))?.[1] ?? 'default') ??
           pick(far, 'Component')
         );
       let last: TypeDecl | undefined;
 
-      for (const [, name] of text.matchAll(/(?:^\s*|<|(?<![\w$.])createElement\()([A-Z][\w$]*)/g)) {
+      for (const [, name] of text.matchAll(COMPONENT_USE)) {
         const t = ix.resolve(name, file.path);
 
         if (t?.ui) {
@@ -89,7 +117,7 @@ export const reactRouter: RouterAdapter = {
 
     const fn = (a: Arg | undefined, file: FileFacts): Target | undefined => {
       if (!a) return undefined;
-      const t = rs.ref(a.text.replace(/\(.*$/, ''), { file, fn: file.top });
+      const t = rs.ref(a.text.replace(CALL_ARGUMENTS, ''), { file, fn: file.top });
 
       if (t) return t;
 
@@ -115,7 +143,7 @@ export const reactRouter: RouterAdapter = {
     };
 
     const emit = (view: TypeDecl, at: In, loaders: Target[]) => {
-      const names = uses(view, /^(\w+\.)?useLoaderData\b/);
+      const names = uses(view, LOADER_DATA_CALL);
 
       out.push({
         app: at.app,
@@ -135,7 +163,7 @@ export const reactRouter: RouterAdapter = {
         const p = r.props;
 
         if (!p) {
-          const id = /^(?:\.\.\.)?([\w$]+)$/.exec(r.text)?.[1];
+          const id = SPREAD_OR_NAME.exec(r.text)?.[1];
           const i = id && file.imports.find((x) => x.local === id);
           const f = i ? ix.resolveTsImport(i.source, file.path)?.file : file;
           const t = id && f?.routes?.[i ? i.name : id];
@@ -145,16 +173,16 @@ export const reactRouter: RouterAdapter = {
         }
 
         const own = p.path
-          ? ix
-              .str(p.path.str, file)
-              .value.replace(/\{[^}]*\}/g, ':x')
-              .replace(/\?/g, '')
+          ? ix.str(p.path.str, file).value.replace(TEMPLATE_HOLE, ':x').replace(QUESTION_MARKS, '')
           : '';
 
-        const path = own.startsWith('/') ? clean(own) : clean(`${on.path}/${own}`.replace(/\*$/, '**'));
+        const path = own.startsWith('/')
+          ? clean(own)
+          : clean(`${on.path}/${own}`.replace(TRAILING_STAR, '**'));
+
         const text = (p.element ?? p.Component ?? p.component ?? p.lazy)?.text ?? '';
         const far = p.lazy && farFile(p.lazy.text, file);
-        const to = /<(?:Navigate|Redirect)\b[^>]*\bto=\{?\s*(["'`])(.*?)\1/.exec(text)?.[2];
+        const to = REDIRECT_ELEMENT.exec(text)?.[2];
 
         if (to !== undefined) {
           moves.set(`${on.app}|${path}`, to.startsWith('/') ? clean(to) : joined(on.path, to));
@@ -204,7 +232,7 @@ export const reactRouter: RouterAdapter = {
       ix.files.flatMap((f) =>
         tables(f).flatMap(([, a]) =>
           (a.items ?? []).flatMap((r) =>
-            r.props || !/^[.\w$]+$/.test(r.text) ? [] : [r.text.replace(/^\.\.\./, '')],
+            r.props || !REFERENCE.test(r.text) ? [] : [r.text.replace(SPREAD, '')],
           ),
         ),
       ),
@@ -222,7 +250,7 @@ export const reactRouter: RouterAdapter = {
 
     // Une route écrite en code connaît son parent.
     const parentOf = (m: Made): Made | undefined => {
-      const id = /=>\s*\(?\s*([\w$]+)/.exec(m.p.getParentRoute?.text ?? '')?.[1];
+      const id = ARROW_TARGET.exec(m.p.getParentRoute?.text ?? '')?.[1];
 
       if (!id) return undefined;
       const i = m.file.imports.find((x) => x.local === id);
@@ -237,7 +265,7 @@ export const reactRouter: RouterAdapter = {
       return `${up ? full(up, d + 1) : ''}/${m.p.path ? ix.str(m.p.path.str, m.file).value : `_${m.name}`}`;
     };
 
-    for (const m of made) if (!m.id) m.id = full(m).replace(/\/+/g, '/');
+    for (const m of made) if (!m.id) m.id = full(m).replace(SLASHES, '/');
 
     for (const m of made) {
       const file = m.id.endsWith('/') ? m.id : `${m.id}/`;
@@ -266,7 +294,7 @@ export const reactRouter: RouterAdapter = {
 
       if (!c) continue;
       // Écrit sur place, `component: () => <Page />` ne fait que nommer l'écran.
-      const view = viewOf(c.text.replace(/^\(\)\s*=>\s*\(?/, ''), m.file) ?? viewOf(c.text, m.file);
+      const view = viewOf(c.text.replace(ARROW_START, ''), m.file) ?? viewOf(c.text, m.file);
 
       if (!view) continue;
 
@@ -299,12 +327,9 @@ export const reactRouter: RouterAdapter = {
 
     // `throw redirect({ to })`, `navigate('/x')`, `router.push('/x')`, `history.replace('/x')`
     const nav =
-      /^(navigate|redirect)$/i.test(c.name) ||
-      (/^(push|replace|navigate)$/.test(c.name) &&
-        /(router|history|navigation|navigate)$/i.test(c.recv ?? '')) ||
-      (at.self?.fields.some(
-        (f) => f.name === c.name && c.recv === 'this' && /^use(\w*)Navigate\b/.test(f.type),
-      ) ??
+      NAVIGATE_CALL.test(c.name) ||
+      (HISTORY_METHOD.test(c.name) && HISTORY_RECEIVER.test(c.recv ?? '')) ||
+      (at.self?.fields.some((f) => f.name === c.name && c.recv === 'this' && NAVIGATE_HOOK.test(f.type)) ??
         false);
 
     return nav

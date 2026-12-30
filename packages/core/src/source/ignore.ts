@@ -1,26 +1,33 @@
 import * as P from '../posix.ts';
 
+const NEW_LINE = /\r?\n/;
+const TRAILING_SLASH = /\/$/;
+const LEADING_SLASH = /^\//;
+const GLOB_SPECIAL = /[.+^${}()|\\]/g;
+const GLOB_WILDCARD = /\*\*\/|\*\*|\*|\?/g;
+const NEVER = /^\b$/;
+
 /** Règles des `.gitignore` du dépôt (chemin → contenu) : dit si git écarte ce dossier. La dernière règle qui convient l'emporte. */
 export function gitignore(files: Map<string, string>): (dir: string) => boolean {
   const rules = [...files]
     .sort((a, b) => a[0].length - b[0].length)
     .flatMap(([file, src]) =>
       src
-        .split(/\r?\n/)
+        .split(NEW_LINE)
         .filter((l) => l.trim() && !l.startsWith('#'))
         .map((l) => {
           let g = l.trim();
           const keep = g.startsWith('!');
 
           if (keep) g = g.slice(1);
-          g = g.replace(/\/$/, '');
+          g = g.replace(TRAILING_SLASH, '');
           const anchored = g.includes('/');
 
-          g = g.replace(/^\//, '');
+          g = g.replace(LEADING_SLASH, '');
 
           const re = g
-            .replace(/[.+^${}()|\\]/g, '\\$&')
-            .replace(/\*\*\/|\*\*|\*|\?/g, (m) =>
+            .replace(GLOB_SPECIAL, '\\$&')
+            .replace(GLOB_WILDCARD, (m) =>
               m === '**/' ? '(?:.*/)?' : m === '**' ? '.*' : m === '*' ? '[^/]*' : '[^/]',
             );
 
@@ -29,7 +36,7 @@ export function gitignore(files: Map<string, string>): (dir: string) => boolean 
           try {
             test = new RegExp(`^${anchored ? '' : '(?:.*/)?'}${re}$`);
           } catch {
-            test = /^\b$/;
+            test = NEVER;
           }
 
           return { at: P.dirname(file), keep, test };

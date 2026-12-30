@@ -1,3 +1,6 @@
+const TRAILING_SLASHES = /(?<=.)\/+$/;
+const FINAL_SLASHES = /\/+$/;
+
 /** Chemins « / » du dépôt analysé. Même comportement que `path.posix` de Node, sans Node : core tourne aussi dans une WebView. */
 export function normalize(p: string): string {
   const abs = p.startsWith('/');
@@ -18,10 +21,10 @@ export function normalize(p: string): string {
 export const join = (...parts: string[]): string => normalize(parts.filter(Boolean).join('/'));
 
 export function dirname(p: string): string {
-  const s = p.replace(/(?<=.)\/+$/, '');
+  const s = p.replace(TRAILING_SLASHES, '');
   const i = s.lastIndexOf('/');
 
-  return i < 0 ? '.' : s.slice(0, i).replace(/\/+$/, '') || '/';
+  return i < 0 ? '.' : s.slice(0, i).replace(FINAL_SLASHES, '') || '/';
 }
 
-export const basename = (p: string): string => p.replace(/\/+$/, '').split('/').pop()!;
+export const basename = (p: string): string => p.replace(FINAL_SLASHES, '').split('/').pop()!;

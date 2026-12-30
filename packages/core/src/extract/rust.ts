@@ -22,15 +22,49 @@ import {
   type N,
 } from './common.ts';
 
+const RAW_STRING_QUOTES = /^b?r#*"|"#*$/g;
+const STRING_QUOTES = /^[bc]?"|"$/g;
+const STRING_LITERAL_NODE = /string_literal$/;
+const NAMED_FORMAT_ARGUMENT = /^(\w+)\s*=(?!=)\s*([\s\S]+)$/;
+const PLAIN_STRING = /^"[^"]*"$/;
+const LEADING_REFERENCE = /^&/;
+const FORMAT_PLACEHOLDER = /\{([\w]*)(?::[^}]*)?\}/g;
+const DIGITS = /^\d+$/;
+
+const TRANSPARENT_METHOD =
+  /^(to_string|to_owned|into|as_str|as_ref|clone|expect|unwrap|as_deref|borrow|unwrap_or_default)$/;
+
+const UNWRAP_OR_METHOD = /^unwrap_or(_else)?$/;
+const ENV_VAR_FUNCTION = /(^|::)var$/;
+const STRING_CONSTRUCTOR = /^(String::from|Some|Ok|Url::parse|Uri::from_static)$/;
+const STRING_OR_IDENTIFIER_NODE = /string_literal|identifier/;
+const ITERATOR_CALL = /iter(_mut)?\(/;
+const TURBOFISH = /::<.*$/;
+const MACRO_CONSTRUCTOR_CALL = /\b([A-Z]\w*)\s*::\s*(new|default)\s*\(/g;
+const MACRO_METHOD_CALL = /\b((?:self\.)?\w+)\.(\w+)\s*\(/g;
+const BORROW_PREFIX = /^&(mut )?/;
+const LOWERCASE_START = /^[a-z_]/;
+const SELF_FIELD = /^self\.(\w+)$/;
+const TYPE_COLON = /^:\s*/;
+const ASYNC_FUNCTION = /^[^({]*\basync\b[^({]*\bfn\b/;
+const TYPE_WORD = /\b[A-Z]\w*\b/g;
+const PATH_NODE = /identifier|self|crate|super/;
+const ATTRIBUTE_NODE = /attribute/;
+const COMMENT_NODE = /comment$/;
+const TEST_ATTRIBUTE = /\(\s*test\s*\)/;
+const FUNCTION_NODE = /^function_/;
+const STATIC_MACRO = /^(lazy_static|thread_local)$/;
+const STATIC_DECLARATION = /static\s+(?:ref\s+)?(\w+)\s*:\s*([^=]+?)\s*=/g;
+
 const litText = (n: N) =>
-  n.type === 'raw_string_literal' ? n.text.replace(/^b?r#*"|"#*$/g, '') : n.text.replace(/^[bc]?"|"$/g, '');
+  n.type === 'raw_string_literal' ? n.text.replace(RAW_STRING_QUOTES, '') : n.text.replace(STRING_QUOTES, '');
 
 /** format!("{}/x/{id}", base) → base + "/x/" + id */
 function format(tree: N | undefined): Str | undefined {
   const k = kids(tree);
   const f = k[0];
 
-  if (!f || !/string_literal$/.test(f.type)) return undefined;
+  if (!f || !STRING_LITERAL_NODE.test(f.type)) return undefined;
   // Les arguments d'une macro ne sont pas parsés : on découpe le texte aux virgules de premier niveau.
   const rest: string[] = [];
   let depth = 0;
@@ -50,26 +84,26 @@ function format(tree: N | undefined): Str | undefined {
   const pos: string[] = [];
 
   for (const r of rest.map((x) => x.trim()).filter(Boolean)) {
-    const m = /^(\w+)\s*=(?!=)\s*([\s\S]+)$/.exec(r);
+    const m = NAMED_FORMAT_ARGUMENT.exec(r);
 
     if (m) named[m[1]] = m[2];
     else pos.push(r);
   }
 
   const toStr = (t: string): Str =>
-    /^"[^"]*"$/.test(t) ? lit(t.slice(1, -1)) : [{ ref: t.replace(/^&/, '') }];
+    PLAIN_STRING.test(t) ? lit(t.slice(1, -1)) : [{ ref: t.replace(LEADING_REFERENCE, '') }];
 
   const out: Str = [];
   let last = 0;
   let next = 0;
   const s = litText(f);
 
-  for (const m of s.matchAll(/\{([\w]*)(?::[^}]*)?\}/g)) {
+  for (const m of s.matchAll(FORMAT_PLACEHOLDER)) {
     out.push({ lit: s.slice(last, m.index) });
     const id = m[1];
 
     if (!id) out.push(...toStr(pos[next++] ?? '?'));
-    else if (/^\d+$/.test(id)) out.push(...toStr(pos[Number(id)] ?? '?'));
+    else if (DIGITS.test(id)) out.push(...toStr(pos[Number(id)] ?? '?'));
     else out.push(...toStr(named[id] ?? id));
     last = m.index + m[0].length;
   }
@@ -108,14 +142,9 @@ function str(n: N): Str | undefined {
         const m = fld(callee, 'field')!.text;
         const obj = fld(callee, 'value')!;
 
-        if (
-          /^(to_string|to_owned|into|as_str|as_ref|clone|expect|unwrap|as_deref|borrow|unwrap_or_default)$/.test(
-            m,
-          )
-        )
-          return str(obj);
+        if (TRANSPARENT_METHOD.test(m)) return str(obj);
 
-        if (/^unwrap_or(_else)?$/.test(m) && args[0]) {
+        if (UNWRAP_OR_METHOD.test(m) && args[0]) {
           const o = str(obj);
           const d = args[0].type === 'closure_expression' ? fld(args[0], 'body')! : args[0];
 
@@ -125,9 +154,8 @@ function str(n: N): Str | undefined {
         return [{ ref: `${m}()` }];
       }
 
-      if (/(^|::)var$/.test(callee.text) && args[0]) return [{ ref: litText(args[0]) }];
-      if (/^(String::from|Some|Ok|Url::parse|Uri::from_static)$/.test(callee.text) && args[0])
-        return str(args[0]);
+      if (ENV_VAR_FUNCTION.test(callee.text) && args[0]) return [{ ref: litText(args[0]) }];
+      if (STRING_CONSTRUCTOR.test(callee.text) && args[0]) return str(args[0]);
 
       return [{ ref: `${callee.text}()` }];
     }
@@ -143,7 +171,7 @@ function arg(n: N): Arg {
   if (inner?.type === 'array_expression') a.items = kids(inner).map(arg);
   if (inner?.type === 'macro_invocation' && fld(inner, 'macro')?.text === 'vec')
     a.items = kids(kids(inner).find((k) => k.type === 'token_tree'))
-      .filter((k) => /string_literal|identifier/.test(k.type))
+      .filter((k) => STRING_OR_IDENTIFIER_NODE.test(k.type))
       .map(arg);
 
   return a;
@@ -173,27 +201,26 @@ const hooks: BodyHooks = {
               const vars = fld(a, 'parameters') ? identsIn(fld(a, 'parameters')!) : [];
 
               fn.loops.push({ over: recv, vars });
-              if (name === 'for_each' || /iter(_mut)?\(/.test(recv)) fn.flows.push(eachFlow(a, recv, vars));
+              if (name === 'for_each' || ITERATOR_CALL.test(recv)) fn.flows.push(eachFlow(a, recv, vars));
             }
 
         break;
       }
       case 'struct_expression':
-        fn.calls.push(mkCall(n, compact(fld(n, 'name')).replace(/::<.*$/, ''), undefined, [], true));
+        fn.calls.push(mkCall(n, compact(fld(n, 'name')).replace(TURBOFISH, ''), undefined, [], true));
         break;
       case 'macro_invocation': {
         // tree-sitter ne parse pas l'intérieur des macros : on y repêche au moins les constructions de types.
         const t = kids(n).find((k) => k.type === 'token_tree');
 
-        for (const m of (t?.text ?? '').matchAll(/\b([A-Z]\w*)\s*::\s*(new|default)\s*\(/g))
+        for (const m of (t?.text ?? '').matchAll(MACRO_CONSTRUCTOR_CALL))
           fn.calls.push(mkCall(n, m[2], m[1], []));
-        for (const m of (t?.text ?? '').matchAll(/\b((?:self\.)?\w+)\.(\w+)\s*\(/g))
-          fn.calls.push(mkCall(n, m[2], m[1], []));
+        for (const m of (t?.text ?? '').matchAll(MACRO_METHOD_CALL)) fn.calls.push(mkCall(n, m[2], m[1], []));
         break;
       }
       case 'for_expression':
         fn.loops.push({
-          over: compact(fld(n, 'value')).replace(/^&(mut )?/, ''),
+          over: compact(fld(n, 'value')).replace(BORROW_PREFIX, ''),
           vars: identsIn(fld(n, 'pattern')!),
         });
 
@@ -211,7 +238,8 @@ const hooks: BodyHooks = {
         const v = fld(n, 'value');
         const p = fld(n, 'pattern');
 
-        if (v && p) for (const id of identsIn(p)) if (/^[a-z_]/.test(id)) fn.locals[id] ??= mkLocal(v, hooks);
+        if (v && p)
+          for (const id of identsIn(p)) if (LOWERCASE_START.test(id)) fn.locals[id] ??= mkLocal(v, hooks);
         break;
       }
       case 'match_expression': {
@@ -222,13 +250,13 @@ const hooks: BodyHooks = {
 
           if (v && p)
             for (const id of identsIn(p))
-              if (/^[a-z_]/.test(id)) fn.locals[id] ??= { ...mkLocal(v, hooks), str: undefined };
+              if (LOWERCASE_START.test(id)) fn.locals[id] ??= { ...mkLocal(v, hooks), str: undefined };
         }
 
         break;
       }
       case 'assignment_expression': {
-        const f = /^self\.(\w+)$/.exec(fld(n, 'left')!.text)?.[1];
+        const f = SELF_FIELD.exec(fld(n, 'left')!.text)?.[1];
         const r = fld(n, 'right')!;
 
         if (f) fn.assigns.push({ field: f, value: compact(r), start: r.startIndex, end: r.endIndex });
@@ -249,7 +277,7 @@ function attribute(n: N): Annotation {
   const tree = kids(a).find((k) => k.type === 'token_tree');
 
   const args = kids(tree)
-    .filter((k) => /string_literal|identifier/.test(k.type))
+    .filter((k) => STRING_OR_IDENTIFIER_NODE.test(k.type))
     .map(arg);
 
   return annotation(kids(a)[0]?.text.split('::').pop() ?? '', compact(n), args);
@@ -260,12 +288,12 @@ function typeParams(n: N): Record<string, string> {
 
   for (const p of kids(fld(n, 'type_parameters')))
     if (p.type === 'type_parameter')
-      out[fld(p, 'name')?.text ?? ''] = fld(p, 'bounds')?.text.replace(/^:\s*/, '') ?? '';
+      out[fld(p, 'name')?.text ?? ''] = fld(p, 'bounds')?.text.replace(TYPE_COLON, '') ?? '';
 
   for (const w of kids(kids(n).find((k) => k.type === 'where_clause'))) {
     const l = fld(w, 'left')?.text;
 
-    if (l) out[l] = [out[l], fld(w, 'bounds')?.text.replace(/^:\s*/, '')].filter(Boolean).join(' + ');
+    if (l) out[l] = [out[l], fld(w, 'bounds')?.text.replace(TYPE_COLON, '')].filter(Boolean).join(' + ');
   }
 
   return out;
@@ -288,7 +316,7 @@ function func(n: N, kind: Fn['kind'], annos: Annotation[]): Fn {
   const ret = fld(n, 'return_type');
 
   fn.ret = ret ? compact(ret) : undefined;
-  if (/^[^({]*\basync\b[^({]*\bfn\b/.test(n.text.slice(0, 200))) fn.isAsync = true;
+  if (ASYNC_FUNCTION.test(n.text.slice(0, 200))) fn.isAsync = true;
   fn.annotations = annos;
   fn.visibility = visOf(n);
   fn.isStatic = kind === 'method' && !hasSelf;
@@ -297,7 +325,7 @@ function func(n: N, kind: Fn['kind'], annos: Annotation[]): Fn {
   // Remplace les paramètres génériques par leurs bornes : `s: S` où S: Strategy devient `s: Strategy`.
   const tp = typeParams(n);
 
-  for (const p of fn.params) p.type = p.type.replace(/\b[A-Z]\w*\b/g, (x) => tp[x] || x);
+  for (const p of fn.params) p.type = p.type.replace(TYPE_WORD, (x) => tp[x] || x);
   collect(body, fn, hooks);
 
   return fn;
@@ -328,7 +356,7 @@ function useTree(n: N, prefix: string, out: FileFacts['imports']): void {
 
       return;
     default:
-      if (/identifier|self|crate|super/.test(n.type)) push(join(prefix, n.text));
+      if (PATH_NODE.test(n.type)) push(join(prefix, n.text));
   }
 }
 
@@ -341,7 +369,7 @@ export function extractRust(path: string, root: N): FileFacts {
         t.fields.push(mkField(fld(d, 'name')!.text, compact(fld(d, 'type')), d, { visibility: visOf(d) }));
     else if (body?.type === 'ordered_field_declaration_list')
       kids(body)
-        .filter((k) => k.type !== 'visibility_modifier' && !/attribute/.test(k.type))
+        .filter((k) => k.type !== 'visibility_modifier' && !ATTRIBUTE_NODE.test(k.type))
         .forEach((k, i) => t.fields.push(mkField(String(i), compact(k), k, { visibility: 'private' })));
   };
 
@@ -354,13 +382,13 @@ export function extractRust(path: string, root: N): FileFacts {
         continue;
       }
 
-      if (/comment$/.test(n.type)) continue;
+      if (COMMENT_NODE.test(n.type)) continue;
       const annos = pending;
 
       pending = [];
 
       const isTest = annos.some(
-        (a) => (a.name === 'cfg' && /\(\s*test\s*\)/.test(a.text)) || a.name === 'test',
+        (a) => (a.name === 'cfg' && TEST_ATTRIBUTE.test(a.text)) || a.name === 'test',
       );
 
       if (isTest) continue;
@@ -418,7 +446,7 @@ export function extractRust(path: string, root: N): FileFacts {
 
           for (const m of kids(fld(n, 'body'))) {
             if (m.type === 'attribute_item') mAnnos.push(attribute(m));
-            else if (/^function_/.test(m.type)) {
+            else if (FUNCTION_NODE.test(m.type)) {
               const fn = func(m, 'method', mAnnos);
 
               fn.visibility = 'public';
@@ -487,8 +515,8 @@ export function extractRust(path: string, root: N): FileFacts {
           if (m?.type !== 'macro_invocation') break;
           const body = kids(m).find((k) => k.type === 'token_tree')?.text ?? '';
 
-          if (/^(lazy_static|thread_local)$/.test(fld(m, 'macro')!.text.split('::').pop()!))
-            for (const x of body.matchAll(/static\s+(?:ref\s+)?(\w+)\s*:\s*([^=]+?)\s*=/g))
+          if (STATIC_MACRO.test(fld(m, 'macro')!.text.split('::').pop()!))
+            for (const x of body.matchAll(STATIC_DECLARATION))
               f.statics.push(mkField(x[1], `Lazy<${x[2]}>`, m, { isStatic: true, readonly: true }));
           break;
         }

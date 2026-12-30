@@ -5,6 +5,61 @@ import type { BuildSystem, Project } from '../model.ts';
 import type { SourceTree } from '../source/tree.ts';
 import { gitignore } from '../source/ignore.ts';
 
+const TRAILING_SLASH = /\/$/;
+const STRING_OR_COMMENT = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+const STRING_OR_TRAILING_COMMA = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|,(?=\s*[}\]])/g;
+const CURRENT_FOLDER = /^\.\//;
+const GLOB_SPECIAL = /[.+^${}()|\\]/g;
+const GLOB_WILDCARD = /\*\*\/?|\*|\?/g;
+const BLANKS = /\s+/g;
+const TEST_SOURCE = /(^|\/)src\/(test|it)\//;
+
+const GENERATED_FOLDER =
+  /(^|\/)(node_modules|build|target|dist|generated|capacitor-cordova-android-plugins)(\/|$)/;
+
+const POM_FILE = /^pom\.xml$/;
+const XML_COMMENT = /<!--[\s\S]*?-->/g;
+
+const POM_NESTED_SECTION =
+  /<(parent|dependencies|dependencyManagement|build|profiles|reporting)>[\s\S]*?<\/\1>/g;
+
+const XML_LEAF = /<([\w.-]+)>\s*([^<]*?)\s*<\/\1>/g;
+const MAVEN_PROPERTY = /\$\{([^}]+)\}/g;
+const POM_SUFFIX = /\/?pom\.xml$/;
+const POM_MANAGEMENT_SECTION = /<(dependencyManagement|plugins|pluginManagement)>[\s\S]*?<\/\1>/g;
+const POM_EXCLUSIONS = /<exclusions>[\s\S]*?<\/exclusions>/g;
+const GRADLE_SETTINGS_FILE = /^settings\.gradle(\.kts)?$/;
+const GRADLE_ROOT_NAME = /rootProject\.name\s*=\s*["']([^"']+)/;
+const GRADLE_INCLUDE = /\binclude\b\s*\(?((?:\s*,?\s*["'][^"']+["'])+)/g;
+const GRADLE_QUOTED_PATH = /["']:?([^"']+)["']/g;
+
+const GRADLE_PROJECT_FOLDER =
+  /project\(\s*["'](:[^"']+)["']\s*\)\.projectDir\s*=\s*(?:new\s+)?[Ff]ile\([^"']*["']([^"']+)["']/g;
+
+const GRADLE_BUILD_FILE = /^build\.gradle(\.kts)?$/;
+const WORD_SEPARATOR = /[-_](\w)/g;
+
+const GRADLE_PROJECT_DEPENDENCY =
+  /\b(\w+)\s*\(?\s*(?:(?:platform|testFixtures|enforcedPlatform)\s*\(\s*)?project\(\s*(?:path\s*[:=]\s*)?["'](:[^"']+)["']/g;
+
+const GRADLE_ACCESSOR_DEPENDENCY = /\b(\w+)\s*\(\s*projects\.([\w.]+)/g;
+const GRADLE_ACCESSOR_SUFFIX = /\.dependencyProject$/;
+const CARGO_FILE = /^Cargo\.toml$/;
+const NX_FILE = /^nx\.json$/;
+const PACKAGE_FILE = /^package\.json$/;
+const PNPM_WORKSPACE_FILE = /^pnpm-workspace\.yaml$/;
+const NX_PROJECT_FILE = /^project\.json$/;
+const ESLINT_FILE = /eslint/;
+const DEP_CONSTRAINTS_START = /["']?depConstraints["']?\s*:\s*\[/;
+const TSCONFIG_FILE = /^tsconfig.*\.json$/;
+const TSCONFIG_SUFFIX = /\/?tsconfig[\w.-]*\.json$/;
+const DECLARED_BY_TOOL = /workspace|nx/;
+const SPRING_CONFIG_FILE = /^application(-\w+)?\.(ya?ml|properties)$/;
+const NEW_LINE = /\r?\n/;
+const PROPERTY_LINE = /^\s*([^#!=:\s][^=:\s]*)\s*[=:]\s*(.*?)\s*$/;
+const SPRING_PROFILE_FILE = /application-/;
+const COMPOSE_FILE = /^(docker-)?compose.*\.ya?ml$/;
+
 export const WANTED =
   /(^|\/)(package\.json|project\.json|nx\.json|pnpm-workspace\.yaml|Cargo\.toml|pom\.xml|(build|settings)\.gradle(\.kts)?|tsconfig[\w.-]*\.json|\.?eslint(rc)?(\.[\w.]+)?\.?(json|[cm]?js|ts)|\.eslintrc|application(-[\w]+)?\.(ya?ml|properties)|(docker-)?compose[\w.-]*\.ya?ml)$/;
 
@@ -38,7 +93,7 @@ export interface Workspace {
 }
 
 const dirOf = (f: string) => P.dirname(f);
-const joinId = (dir: string, rel: string) => P.normalize(P.join(dir, rel)).replace(/\/$/, '') || '.';
+const joinId = (dir: string, rel: string) => P.normalize(P.join(dir, rel)).replace(TRAILING_SLASH, '') || '.';
 const uniq = <T>(a: T[]) => [...new Set(a)];
 
 export function flatten(
@@ -57,16 +112,16 @@ export function flatten(
 /** Retire commentaires et virgules finales sans toucher aux chaînes (tsconfig, eslintrc). */
 export function stripJsonc(s: string): string {
   return s
-    .replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, str) => str ?? '')
-    .replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|,(?=\s*[}\]])/g, (_, str) => str ?? '');
+    .replace(STRING_OR_COMMENT, (_, str) => str ?? '')
+    .replace(STRING_OR_TRAILING_COMMA, (_, str) => str ?? '');
 }
 
 export function globToRe(glob: string): RegExp {
-  const g = glob.replace(/^\.\//, '').replace(/\/$/, '');
+  const g = glob.replace(CURRENT_FOLDER, '').replace(TRAILING_SLASH, '');
 
   const re = g
-    .replace(/[.+^${}()|\\]/g, '\\$&')
-    .replace(/\*\*\/?|\*|\?/g, (m) => (m.startsWith('**') ? '.*' : m === '*' ? '[^/]*' : '[^/]'));
+    .replace(GLOB_SPECIAL, '\\$&')
+    .replace(GLOB_WILDCARD, (m) => (m.startsWith('**') ? '.*' : m === '*' ? '[^/]*' : '[^/]'));
 
   return new RegExp(`^${re}$`);
 }
@@ -77,11 +132,11 @@ const blocks = (xml: string, tag: string) =>
   [...xml.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => m[1]);
 
 const clean = (s: unknown) =>
-  typeof s === 'string' && s.trim() ? s.trim().replace(/\s+/g, ' ').slice(0, 300) : undefined;
+  typeof s === 'string' && s.trim() ? s.trim().replace(BLANKS, ' ').slice(0, 300) : undefined;
 
 /** Détecte les modules de build (imbriqués ou non), leur hiérarchie et leurs références déclarées. */
 export function detectWorkspace(tree: SourceTree, files: string[], warnings: string[]): Workspace {
-  const text = tree.readAll(files.filter((f) => WANTED.test(f) && !/(^|\/)src\/(test|it)\//.test(f)));
+  const text = tree.readAll(files.filter((f) => WANTED.test(f) && !TEST_SOURCE.test(f)));
   const byId = new Map<string, Project>();
   const declared: DeclaredRef[] = [];
   const tsPaths: TsPaths[] = [];
@@ -154,12 +209,7 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
    * l'application (Capacitor, React Native, générateurs de code) : son absence est normale, on n'en dit rien.
    */
   const missing = (file: string, name: string, id: string) => {
-    if (
-      id.startsWith('../') ||
-      /(^|\/)(node_modules|build|target|dist|generated|capacitor-cordova-android-plugins)(\/|$)/.test(id) ||
-      ignored(id)
-    )
-      return;
+    if (id.startsWith('../') || GENERATED_FOLDER.test(id) || ignored(id)) return;
     warnings.push(`« ${name} » est déclaré dans ${file}, mais le dossier ${id} n’est pas dans le dépôt.`);
   };
 
@@ -194,14 +244,11 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
   // --- Maven -----------------------------------------------------------------
   const maven = new Map<string, string>();
 
-  each(/^pom\.xml$/, (file, raw, dir) => {
-    const xml = raw.replace(/<!--[\s\S]*?-->/g, '');
+  each(POM_FILE, (file, raw, dir) => {
+    const xml = raw.replace(XML_COMMENT, '');
     const parentXml = blocks(xml, 'parent')[0] ?? '';
 
-    const own = xml.replace(
-      /<(parent|dependencies|dependencyManagement|build|profiles|reporting)>[\s\S]*?<\/\1>/g,
-      '',
-    );
+    const own = xml.replace(POM_NESTED_SECTION, '');
 
     const artifact = tagOf(own, 'artifactId') ?? P.basename(dir);
     const group = tagOf(own, 'groupId') ?? tagOf(parentXml, 'groupId') ?? '';
@@ -213,9 +260,8 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
       'project.parent.groupId': tagOf(parentXml, 'groupId') ?? group,
     };
 
-    for (const m of (blocks(own, 'properties')[0] ?? '').matchAll(/<([\w.-]+)>\s*([^<]*?)\s*<\/\1>/g))
-      props[m[1]] = m[2];
-    const sub = (s = '') => s.replace(/\$\{([^}]+)\}/g, (m, k) => props[k] ?? m);
+    for (const m of (blocks(own, 'properties')[0] ?? '').matchAll(XML_LEAF)) props[m[1]] = m[2];
+    const sub = (s = '') => s.replace(MAVEN_PROPERTY, (m, k) => props[k] ?? m);
     const p = define(dir, 'maven', file, sub(artifact), `${sub(group)}:${sub(artifact)}`);
 
     maven.set(p.coords, dir);
@@ -223,7 +269,7 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
     p.description ??= clean(tagOf(own, 'description'));
     // Maven 4 renomme <modules>/<module> en <subprojects>/<subproject>.
     for (const m of [...blocks(xml, 'module'), ...blocks(xml, 'subproject')])
-      joinMember(dir, joinId(dir, m.trim().replace(/\/?pom\.xml$/, '')), 'maven <modules>', file);
+      joinMember(dir, joinId(dir, m.trim().replace(POM_SUFFIX, '')), 'maven <modules>', file);
 
     later.push(() => {
       const lookup = (x: string) => {
@@ -238,13 +284,10 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
 
       for (const d of blocks(mgmt, 'dependency'))
         if (tagOf(d, 'scope') === 'import') ref(dir, lookup(d), 'maven', 'bom', file);
-      for (const d of blocks(
-        xml.replace(/<(dependencyManagement|plugins|pluginManagement)>[\s\S]*?<\/\1>/g, ''),
-        'dependency',
-      ))
+      for (const d of blocks(xml.replace(POM_MANAGEMENT_SECTION, ''), 'dependency'))
         ref(
           dir,
-          lookup(d.replace(/<exclusions>[\s\S]*?<\/exclusions>/g, '')),
+          lookup(d.replace(POM_EXCLUSIONS, '')),
           'maven',
           tagOf(d, 'type') === 'test-jar' ? 'test' : (tagOf(d, 'scope') ?? 'compile'),
           file,
@@ -256,21 +299,20 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
   /** racine du build → chemin Gradle → dossier */
   const gradleRoots = new Map<string, Map<string, string>>();
 
-  const noComments = (s: string) =>
-    s.replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, str) => str ?? '');
+  const noComments = (s: string) => s.replace(STRING_OR_COMMENT, (_, str) => str ?? '');
 
-  each(/^settings\.gradle(\.kts)?$/, (file, raw, dir) => {
+  each(GRADLE_SETTINGS_FILE, (file, raw, dir) => {
     const src = noComments(raw);
     const map = new Map<string, string>([[':', dir]]);
 
     gradleRoots.set(dir, map);
-    const root = define(dir, 'gradle', file, /rootProject\.name\s*=\s*["']([^"']+)/.exec(src)?.[1], ':');
+    const root = define(dir, 'gradle', file, GRADLE_ROOT_NAME.exec(src)?.[1], ':');
 
     root.aggregator = true;
 
     // include("a:b", ":c"), include 'a', 'b' — éventuellement sur plusieurs lignes.
-    for (const m of src.matchAll(/\binclude\b\s*\(?((?:\s*,?\s*["'][^"']+["'])+)/g))
-      for (const q of m[1].matchAll(/["']:?([^"']+)["']/g)) {
+    for (const m of src.matchAll(GRADLE_INCLUDE))
+      for (const q of m[1].matchAll(GRADLE_QUOTED_PATH)) {
         // Gradle crée aussi les projets intermédiaires : a:b implique a.
         const seg = q[1].split(':');
 
@@ -281,10 +323,7 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
         }
       }
 
-    for (const m of src.matchAll(
-      /project\(\s*["'](:[^"']+)["']\s*\)\.projectDir\s*=\s*(?:new\s+)?[Ff]ile\([^"']*["']([^"']+)["']/g,
-    ))
-      map.set(m[1], joinId(dir, m[2]));
+    for (const m of src.matchAll(GRADLE_PROJECT_FOLDER)) map.set(m[1], joinId(dir, m[2]));
 
     for (const [gp, id] of map) {
       if (gp === ':') continue;
@@ -308,7 +347,7 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
     }
   });
 
-  each(/^build\.gradle(\.kts)?$/, (file, raw, dir) => {
+  each(GRADLE_BUILD_FILE, (file, raw, dir) => {
     if (dir.split('/').includes('buildSrc')) return;
     const src = noComments(raw);
 
@@ -322,7 +361,7 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
       const map = root === undefined ? undefined : gradleRoots.get(root);
 
       if (!map) return;
-      const camel = (s: string) => s.replace(/[-_](\w)/g, (_, c) => c.toUpperCase());
+      const camel = (s: string) => s.replace(WORD_SEPARATOR, (_, c) => c.toUpperCase());
 
       const accessor = new Map(
         [...map]
@@ -330,19 +369,16 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
           .map(([gp, id]) => [gp.slice(1).split(':').map(camel).join('.'), id]),
       );
 
-      for (const m of src.matchAll(
-        /\b(\w+)\s*\(?\s*(?:(?:platform|testFixtures|enforcedPlatform)\s*\(\s*)?project\(\s*(?:path\s*[:=]\s*)?["'](:[^"']+)["']/g,
-      ))
-        ref(dir, map.get(m[2]), 'gradle', m[1], file);
-      for (const m of src.matchAll(/\b(\w+)\s*\(\s*projects\.([\w.]+)/g))
-        ref(dir, accessor.get(m[2].replace(/\.dependencyProject$/, '')), 'gradle', m[1], file);
+      for (const m of src.matchAll(GRADLE_PROJECT_DEPENDENCY)) ref(dir, map.get(m[2]), 'gradle', m[1], file);
+      for (const m of src.matchAll(GRADLE_ACCESSOR_DEPENDENCY))
+        ref(dir, accessor.get(m[2].replace(GRADLE_ACCESSOR_SUFFIX, '')), 'gradle', m[1], file);
     });
   });
 
   // --- Cargo -----------------------------------------------------------------
   const cargo = new Map<string, any>();
 
-  each(/^Cargo\.toml$/, (file, src, dir) => {
+  each(CARGO_FILE, (file, src, dir) => {
     const t = parseToml(src) as any;
 
     cargo.set(dir, t);
@@ -386,7 +422,7 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
   const nxNames = new Map<string, string>();
   const nxRoots: string[] = [];
 
-  each(/^nx\.json$/, (_f, src, dir) => {
+  each(NX_FILE, (_f, src, dir) => {
     nxRoots.push(dir);
 
     // Règles @nx/conformance : même forme que @nx/enforce-module-boundaries.
@@ -415,7 +451,7 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
       }
     });
 
-  each(/^package\.json$/, (file, src, dir) => {
+  each(PACKAGE_FILE, (file, src, dir) => {
     const j = JSON.parse(src);
     const ws: string[] = Array.isArray(j.workspaces) ? j.workspaces : (j.workspaces?.packages ?? []);
 
@@ -456,12 +492,12 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
     });
   });
 
-  each(/^pnpm-workspace\.yaml$/, (file, src, dir) => {
+  each(PNPM_WORKSPACE_FILE, (file, src, dir) => {
     define(dir, 'npm', file).aggregator = true;
     joinGlobs(dir, parseYaml(src)?.packages ?? [], 'package.json', 'pnpm workspace');
   });
 
-  each(/^project\.json$/, (file, src, dir) => {
+  each(NX_PROJECT_FILE, (file, src, dir) => {
     const j = JSON.parse(stripJsonc(src));
 
     // project.json n'est un manifeste Nx que sous un nx.json, ou s'il en a la forme.
@@ -489,8 +525,8 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
     p.nx = p.aggregator = true;
   }
 
-  each(/eslint/, (_f, src) => {
-    const at = src.search(/["']?depConstraints["']?\s*:\s*\[/);
+  each(ESLINT_FILE, (_f, src) => {
+    const at = src.search(DEP_CONSTRAINTS_START);
 
     if (at < 0) return;
     const start = src.indexOf('[', at);
@@ -504,7 +540,7 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
     constraints.push(...parseYaml(stripJsonc(src.slice(start, end + 1))));
   });
 
-  each(/^tsconfig.*\.json$/, (file, src, dir) => {
+  each(TSCONFIG_FILE, (file, src, dir) => {
     const j = JSON.parse(stripJsonc(src));
     const o = j.compilerOptions ?? {};
 
@@ -512,7 +548,7 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
 
     later.push(() => {
       for (const r of j.references ?? []) {
-        const target = joinId(dir, r.path.replace(/\/?tsconfig[\w.-]*\.json$/, '') || '.');
+        const target = joinId(dir, r.path.replace(TSCONFIG_SUFFIX, '') || '.');
 
         const from = [...byId.values()]
           .sort((a, b) => depth(b.id) - depth(a.id))
@@ -533,29 +569,29 @@ export function detectWorkspace(tree: SourceTree, files: string[], warnings: str
     const m = membership.get(p.id);
     const above = projects.find((q) => q !== p && (q.id === '.' || p.id.startsWith(q.id + '/')))!;
     // Un module intermédiaire plus proche affine un rattachement par glob ou par nx.json, mais pas un <modules> Maven.
-    const loose = m && /workspace|nx/.test(m.via) && above.id !== m.parent && above.id !== '.';
+    const loose = m && DECLARED_BY_TOOL.test(m.via) && above.id !== m.parent && above.id !== '.';
 
     p.parent = m && !loose ? m.parent : above.id;
     p.declaredBy = m?.via;
   }
 
   // --- Configuration d'exécution -------------------------------------------------
-  each(/^application(-\w+)?\.(ya?ml|properties)$/, (file, src) => {
+  each(SPRING_CONFIG_FILE, (file, src) => {
     const p = projectOf(projects, file);
     let flat: Record<string, string> = {};
 
     if (file.endsWith('.properties')) {
-      for (const l of src.split(/\r?\n/)) {
-        const m = /^\s*([^#!=:\s][^=:\s]*)\s*[=:]\s*(.*?)\s*$/.exec(l);
+      for (const l of src.split(NEW_LINE)) {
+        const m = PROPERTY_LINE.exec(l);
 
         if (m) flat[m[1]] = m[2];
       }
     } else for (const d of parseAllDocuments(src)) flat = { ...flatten(d.toJS()), ...flat };
     // Un profil ne remplace jamais la valeur par défaut.
-    p.config = /application-/.test(file) ? { ...flat, ...p.config } : { ...p.config, ...flat };
+    p.config = SPRING_PROFILE_FILE.test(file) ? { ...flat, ...p.config } : { ...p.config, ...flat };
   });
 
-  each(/^(docker-)?compose.*\.ya?ml$/, (_file, src, dir) => {
+  each(COMPOSE_FILE, (_file, src, dir) => {
     const doc = parseAllDocuments(src)[0]?.toJS() as any;
 
     for (const [svc, def] of Object.entries<any>(doc?.services ?? {})) {

@@ -20,6 +20,17 @@ import {
   type N,
 } from './common.ts';
 
+const FORMAT_SPECIFIER = /%[-\d.]*[a-zA-Z]/;
+const URI_TYPE = /^(URI|URL|String)$/;
+const COLLECTION_FACTORY = /^(of|asList|singletonList|singleton)$/;
+const ANNOTATION_NODE = /annotation$/;
+const STREAM_CALL = /stream\(/i;
+const TYPE_ARGUMENTS = /<[\s\S]*$/;
+const THIS_FIELD = /^this\.(\w+)$/;
+const EXTENDS_KEYWORD = /^extends\s+/;
+const METHOD_DECLARATION = /^(method|constructor|compact_constructor)_declaration$/;
+const IDENTIFIER_NODE = /identifier$/;
+
 function str(n: N): Str | undefined {
   switch (n.type) {
     case 'string_literal': {
@@ -58,7 +69,7 @@ function str(n: N): Str | undefined {
         if (f?.length === 1 && 'lit' in f[0]) {
           const out: Str = [];
 
-          f[0].lit.split(/%[-\d.]*[a-zA-Z]/).forEach((s, i) => {
+          f[0].lit.split(FORMAT_SPECIFIER).forEach((s, i) => {
             if (i) out.push(...((rest[i - 1] && str(rest[i - 1])) || [{ ref: 'arg' }]));
             out.push({ lit: s });
           });
@@ -70,7 +81,7 @@ function str(n: N): Str | undefined {
       return [{ ref: `${name}()` }];
     }
     case 'object_creation_expression': {
-      if (!/^(URI|URL|String)$/.test(fld(n, 'type')?.text ?? '')) return undefined;
+      if (!URI_TYPE.test(fld(n, 'type')?.text ?? '')) return undefined;
       const a = kids(fld(n, 'arguments'))[0];
 
       return a && str(a);
@@ -85,10 +96,7 @@ function arg(n: N): Arg {
 
   if (n.type === 'element_value_array_initializer' || n.type === 'array_initializer')
     a.items = kids(n).map(arg);
-  if (
-    n.type === 'method_invocation' &&
-    /^(of|asList|singletonList|singleton)$/.test(fld(n, 'name')?.text ?? '')
-  )
+  if (n.type === 'method_invocation' && COLLECTION_FACTORY.test(fld(n, 'name')?.text ?? ''))
     a.items = kids(fld(n, 'arguments')).map(arg);
   if (n.type === 'array_creation_expression') a.items = kids(fld(n, 'value')).map(arg);
 
@@ -120,7 +128,7 @@ function mods(n: N): Mods {
   const m = kids(n).find((k) => k.type === 'modifiers');
 
   const annos = kids(m)
-    .filter((k) => /annotation$/.test(k.type))
+    .filter((k) => ANNOTATION_NODE.test(k.type))
     .map(anno);
 
   const words = new Set<string>();
@@ -149,7 +157,7 @@ const hooks: BodyHooks = {
 
         fn.calls.push(mkCall(n, name, obj ? compact(obj) : undefined, args.map(arg)));
         // `Optional.map` n'est pas une boucle.
-        const each = !!obj && (name === 'forEach' || /stream\(/i.test(obj.text));
+        const each = !!obj && (name === 'forEach' || STREAM_CALL.test(obj.text));
 
         if (obj && LOOP_CALLS.has(name))
           for (const a of args) {
@@ -182,7 +190,7 @@ const hooks: BodyHooks = {
         fn.calls.push(
           mkCall(
             n,
-            (fld(n, 'type')?.text ?? '').replace(/<[\s\S]*$/, ''),
+            (fld(n, 'type')?.text ?? '').replace(TYPE_ARGUMENTS, ''),
             undefined,
             kids(fld(n, 'arguments')).map(arg),
             true,
@@ -214,7 +222,7 @@ const hooks: BodyHooks = {
       case 'assignment_expression': {
         const l = fld(n, 'left')!;
         const r = fld(n, 'right')!;
-        const f = l.type === 'identifier' ? l.text : /^this\.(\w+)$/.exec(l.text)?.[1];
+        const f = l.type === 'identifier' ? l.text : THIS_FIELD.exec(l.text)?.[1];
 
         if (f) fn.assigns.push({ field: f, value: compact(r), start: r.startIndex, end: r.endIndex });
         break;
@@ -246,7 +254,7 @@ function typeParams(n: N): Record<string, string> {
   for (const p of kids(fld(n, 'type_parameters'))) {
     const k = kids(p);
 
-    out[k[0]?.text ?? ''] = k.find((x) => x.type === 'type_bound')?.text.replace(/^extends\s+/, '') ?? '';
+    out[k[0]?.text ?? ''] = k.find((x) => x.type === 'type_bound')?.text.replace(EXTENDS_KEYWORD, '') ?? '';
   }
 
   return out;
@@ -336,7 +344,7 @@ export function extractJava(path: string, root: N): FileFacts {
         return;
       }
 
-      if (/^(method|constructor|compact_constructor)_declaration$/.test(c.type)) {
+      if (METHOD_DECLARATION.test(c.type)) {
         const mm = mods(c);
         const ctor = c.type !== 'method_declaration';
         const body = fld(c, 'body');
@@ -360,9 +368,9 @@ export function extractJava(path: string, root: N): FileFacts {
   };
 
   for (const n of kids(root)) {
-    if (n.type === 'package_declaration') f.pkg = kids(n).find((k) => /identifier$/.test(k.type))?.text;
+    if (n.type === 'package_declaration') f.pkg = kids(n).find((k) => IDENTIFIER_NODE.test(k.type))?.text;
     else if (n.type === 'import_declaration') {
-      const full = kids(n).find((k) => /identifier$/.test(k.type))!.text;
+      const full = kids(n).find((k) => IDENTIFIER_NODE.test(k.type))!.text;
       const wildcard = kids(n).some((k) => k.type === 'asterisk');
       const i = full.lastIndexOf('.');
 

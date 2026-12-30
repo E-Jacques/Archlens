@@ -4,6 +4,14 @@ import { types, V, type TypeEdge, type TypeRow } from './data.ts';
 import { pname } from './map.ts';
 import { membersOf, type Member } from './members.ts';
 
+const DOUBLE_QUOTES = /"/g;
+const BRACES_OR_LINE_BREAKS = /[{}\r\n]/g;
+const LESS_THAN = /</g;
+const GREATER_THAN = />/g;
+const HASHES = /#/g;
+const SEMICOLONS = /;/g;
+const NON_WORDS = /\W+/g;
+
 export const edgesBy = (i: 0 | 1): Map<string, TypeEdge[]> => {
   const m = new Map<string, TypeEdge[]>();
 
@@ -51,12 +59,12 @@ export const inCycle = (a: string, b: string): boolean => {
 
 export const safe = (s: string): string =>
   s
-    .replace(/"/g, "'")
-    .replace(/[{}\r\n]/g, ' ')
-    .replace(/</g, '‹')
-    .replace(/>/g, '›')
-    .replace(/#/g, '')
-    .replace(/;/g, ',');
+    .replace(DOUBLE_QUOTES, "'")
+    .replace(BRACES_OR_LINE_BREAKS, ' ')
+    .replace(LESS_THAN, '‹')
+    .replace(GREATER_THAN, '›')
+    .replace(HASHES, '')
+    .replace(SEMICOLONS, ',');
 export const cutText = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 export const ARROW: Record<TypeEdge[2], string> = {
   extends: '--|>',
@@ -113,7 +121,7 @@ export function classSource(
   const targets: Record<string, string> = {};
 
   for (const t of drawn) {
-    const base = `c_${t.name.replace(/\W+/g, '_') || 'x'}`;
+    const base = `c_${t.name.replace(NON_WORDS, '_') || 'x'}`;
     let id = base;
 
     for (let i = 2; used.has(id); i++) id = `${base}_${i}`;

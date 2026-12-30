@@ -2,6 +2,9 @@ import { isSource } from '../extract/index.ts';
 import { WANTED } from '../analysis/projects.ts';
 import { ALWAYS_SKIP, MAX_FILE, UserError, type SourceTree } from './tree.ts';
 
+const HTML_FILE = /\.html$/;
+const EXPORT_IGNORE = /\bexport-ignore\b/;
+
 /** Seuls ces fichiers sont lus par l'analyse ; des autres, on ne garde que le chemin. */
 const KEEP = /(^|\/)(archlens\.json|\.gitignore)$|\.(proto|mmd|mermaid|md)$/;
 const text = new TextDecoder();
@@ -32,11 +35,11 @@ export class ArchiveTree implements SourceTree {
         if (!path || ALWAYS_SKIP.test(path)) continue;
 
         const wanted =
-          (isSource(path) || WANTED.test(path) || KEEP.test(path) || /\.html$/.test(path)) &&
+          (isSource(path) || WANTED.test(path) || KEEP.test(path) || HTML_FILE.test(path)) &&
           body.size <= MAX_FILE;
 
         if (path.endsWith('.gitattributes'))
-          tree.partial ||= /\bexport-ignore\b/.test(text.decode(await body.bytes()));
+          tree.partial ||= EXPORT_IGNORE.test(text.decode(await body.bytes()));
         tree.#files.set(path, wanted ? await body.bytes() : undefined);
       }
     } catch (e) {

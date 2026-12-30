@@ -2,25 +2,37 @@
 import type { Arg, Fn, TypeDecl } from '../model.ts';
 import { annotation, compact, emptyFn, emptyType, fld, kids, mkField, type N } from './common.ts';
 
+const FUNCTION_NODE =
+  /^(arrow_function|function_expression|function|function_declaration|method_definition)$/;
+
+const WRAPPING_EXPRESSION = /^(parenthesized|as|satisfies|non_null)_expression$/;
+const TYPE_ARGUMENTS = /<[\s\S]*$/;
+const ROUTES_TYPE = /\bRoutes?\b/;
+const DOLLARS = /\$/g;
+const KEY_END = /[:=\s]/;
+const TYPE_COLON = /^:\s*/;
+const VALUE_START = /[=\s]/;
+const STORE_FEATURE_WITH_MEMBERS = /^with(Computed|LinkedState|Props|Methods|Hooks)$/;
+const STORE_FEATURE_WITH_FUNCTIONS = /^with(Methods|Hooks)$/;
+const STORE_FEATURE = /^with[A-Z]\w*$/;
+
 export interface Tools {
   fill(fn: Fn, n: N): Fn;
   arg(n: N): Arg;
 }
 
-const isFn = (n: N | null | undefined): n is N =>
-  !!n &&
-  /^(arrow_function|function_expression|function|function_declaration|method_definition)$/.test(n.type);
+const isFn = (n: N | null | undefined): n is N => !!n && FUNCTION_NODE.test(n.type);
 
 const bare = (n: N | null | undefined): N | null => {
   let x = n ?? null;
 
-  while (x && /^(parenthesized|as|satisfies|non_null)_expression$/.test(x.type)) x = kids(x)[0] ?? null;
+  while (x && WRAPPING_EXPRESSION.test(x.type)) x = kids(x)[0] ?? null;
 
   return x;
 };
 
 const callee = (n: N | null) =>
-  n?.type === 'call_expression' ? (fld(n, 'function')?.text.replace(/<[\s\S]*$/, '') ?? '') : '';
+  n?.type === 'call_expression' ? (fld(n, 'function')?.text.replace(TYPE_ARGUMENTS, '') ?? '') : '';
 
 /** `inject(Foo)` : le champ est un Foo. `inject<Bar>(TOKEN)` : un Bar. */
 export function injected(v: N | null): string {
@@ -33,8 +45,8 @@ export function injected(v: N | null): string {
 
 /** Une table de routes, quel que soit son nom : `const routes: Routes = […]`, `export default […] satisfies Routes`. */
 export const isRoutes = (type: string, v: N | null): boolean =>
-  /\bRoutes?\b/.test(type) ||
-  (v?.type === 'satisfies_expression' && /\bRoutes?\b/.test(kids(v).at(-1)?.text ?? ''));
+  ROUTES_TYPE.test(type) ||
+  (v?.type === 'satisfies_expression' && ROUTES_TYPE.test(kids(v).at(-1)?.text ?? ''));
 
 /** Ce que rend une fonction : l'objet de `() => ({…})` ou de son `return`. */
 function returned(f: N): { obj: N | null; block: N | null } {
@@ -68,7 +80,7 @@ const swap = (text: string, n: Names): string => {
   if (n.members.size)
     s = s.replace(
       new RegExp(
-        `(?<![\\w$.'"])(${[...n.members].map((m) => m.replace(/\$/g, '\\$')).join('|')})\\b(?!\\s*:)`,
+        `(?<![\\w$.'"])(${[...n.members].map((m) => m.replace(DOLLARS, '\\$')).join('|')})\\b(?!\\s*:)`,
         'g',
       ),
       'this.$1',
@@ -149,9 +161,7 @@ export function signalStore(
     if (pat)
       config = {
         name: pat.type === 'identifier' ? pat.text : undefined,
-        members: new Set(
-          pat.type === 'object_pattern' ? kids(pat).map((k) => k.text.split(/[:=\s]/)[0]) : [],
-        ),
+        members: new Set(pat.type === 'object_pattern' ? kids(pat).map((k) => k.text.split(KEY_END)[0]) : []),
         prefix: `$${name}$`,
       };
   }
@@ -168,7 +178,7 @@ export function signalStore(
         n.members.add(pat.text);
 
         add(
-          mkField(pat.text, type || (fld(p, 'type')?.text.replace(/^:\s*/, '') ?? ''), p, {
+          mkField(pat.text, type || (fld(p, 'type')?.text.replace(TYPE_COLON, '') ?? ''), p, {
             visibility: 'private',
             init: compact(fld(p, 'value')),
           }),
@@ -176,7 +186,7 @@ export function signalStore(
       } else if (pat?.type === 'identifier') n.self.push(pat.text);
       else
         for (const k of kids(pat))
-          n.members.add((k.type === 'pair_pattern' ? fld(k, 'key')! : k).text.split(/[=\s]/)[0]);
+          n.members.add((k.type === 'pair_pattern' ? fld(k, 'key')! : k).text.split(VALUE_START)[0]);
     });
 
     for (const k of kids(block)) {
@@ -244,7 +254,7 @@ export function signalStore(
       return;
     }
 
-    if (!/^with(Computed|LinkedState|Props|Methods|Hooks)$/.test(kind)) {
+    if (!STORE_FEATURE_WITH_MEMBERS.test(kind)) {
       custom(f, { self: [], members: new Set() });
 
       return;
@@ -280,7 +290,7 @@ export function signalStore(
         continue;
       }
 
-      if (/^with(Methods|Hooks)$/.test(kind) && isFn(val)) {
+      if (STORE_FEATURE_WITH_FUNCTIONS.test(kind) && isFn(val)) {
         const own =
           kind === 'withHooks' && !isFn(first)
             ? { ...n, self: params(val).map((q) => (fld(q, 'pattern') ?? q).text) }
@@ -302,7 +312,7 @@ export function signalStore(
   const custom = (f: N | null, n: Names): void => {
     const name = callee(f);
 
-    if (!/^with[A-Z]\w*$/.test(name)) return;
+    if (!STORE_FEATURE.test(name)) return;
     if (!t.extends.includes(name)) t.extends.push(name);
 
     for (const a of kids(fld(f!, 'arguments')))

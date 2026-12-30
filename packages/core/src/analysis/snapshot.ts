@@ -21,6 +21,17 @@ import { sequencer } from './sequences.ts';
 import { Resolver } from './resolver.ts';
 import { front } from '../front/screens.ts';
 
+const DASHES = /-/g;
+const BUILD_ONLY_SCOPE = /^(parent|bom|references|implicitDependencies)$/;
+
+const NON_RUNTIME_SCOPE =
+  /^(test|dev|peer|optional|build|runtime|provided)$|^test[A-Z]|[a-z]Test|runtimeOnly/i;
+
+const REGEX_TAG = /^\/.*\/$/;
+const REGEX_SPECIAL = /[.+^${}()|[\]\\]/g;
+const STARS = /\*/g;
+const NON_CODE_SCOPE = /^(parent|bom|references)$/;
+
 export interface AnalyzeOptions {
   includeTests?: boolean;
   exclude?: RegExp[];
@@ -146,7 +157,7 @@ function fileEdges(ix: Index): FileEdge[] {
         if (t) add(ix.byPath.get(t.file), t.project);
       } else {
         const seg = i.source.split('::');
-        const ext = ix.projects.find((p) => p.build === 'cargo' && p.name.replace(/-/g, '_') === seg[0]);
+        const ext = ix.projects.find((p) => p.build === 'cargo' && p.name.replace(DASHES, '_') === seg[0]);
         const project = seg[0] === 'crate' ? f.project : ext?.id;
 
         if (project === undefined) continue;
@@ -189,11 +200,9 @@ function moduleRefs(ws: Workspace, edges: ReturnType<typeof fileEdges>): ModuleR
 
   const byId = new Map(ws.projects.map((p) => [p.id, p]));
 
-  const structural = (d: ModuleRef['declared'][number]) =>
-    /^(parent|bom|references|implicitDependencies)$/.test(d.scope);
+  const structural = (d: ModuleRef['declared'][number]) => BUILD_ONLY_SCOPE.test(d.scope);
 
-  const tooling = (d: ModuleRef['declared'][number]) =>
-    /^(test|dev|peer|optional|build|runtime|provided)$|^test[A-Z]|[a-z]Test|runtimeOnly/i.test(d.scope);
+  const tooling = (d: ModuleRef['declared'][number]) => NON_RUNTIME_SCOPE.test(d.scope);
 
   const adj = new Map<string, string[]>();
 
@@ -250,10 +259,10 @@ export function checkBoundaries(
   const has = (p: Project, tag: string) => {
     if (tag === '*') return true;
 
-    const re = /^\/.*\/$/.test(tag)
+    const re = REGEX_TAG.test(tag)
       ? new RegExp(tag.slice(1, -1))
       : tag.includes('*')
-        ? new RegExp(`^${tag.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`)
+        ? new RegExp(`^${tag.replace(REGEX_SPECIAL, '\\$&').replace(STARS, '.*')}$`)
         : null;
 
     return p.tags.some((t) => (re ? re.test(t) : t === tag));
@@ -390,7 +399,7 @@ export async function analyze(tree: SourceTree, opts: AnalyzeOptions = {}): Prom
   const links = linkProjects(interfaces, ws.projects);
 
   for (const r of refs)
-    if (r.uses || r.declared.some((d) => !/^(parent|bom|references)$/.test(d.scope)))
+    if (r.uses || r.declared.some((d) => !NON_CODE_SCOPE.test(d.scope)))
       links.push({
         from: r.from,
         to: r.to,

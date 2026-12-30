@@ -7,6 +7,12 @@ import { Ico } from '../lib/icons.tsx';
 import { ago, installTypo, plain } from '../lib/text.ts';
 import type { Folder, FolderBranch, Message, Request } from '../protocol.ts';
 
+const REF_PREFIX = /^refs\/(heads|remotes)\//;
+const WORD_SEPARATOR = /[\s/_-]+/;
+const ORIGIN_PREFIX = /^origin\//;
+const TOKEN = /^[\w-]+$/;
+const POSITIVE_INTEGER = /^[1-9]\d*$/;
+
 export interface Recent {
   title: string;
   repo: string;
@@ -201,17 +207,13 @@ const matches = (b: FolderBranch, text: string) => {
   const name = plain(`${b.name} ${b.subject ?? ''}`);
 
   return plain(text)
-    .replace(/^refs\/(heads|remotes)\//, '')
-    .split(/[\s/_-]+/)
+    .replace(REF_PREFIX, '')
+    .split(WORD_SEPARATOR)
     .filter((w) => w && w !== 'origin')
     .every((w) => name.includes(w));
 };
 
-const bare = (s: string) =>
-  s
-    .trim()
-    .replace(/^refs\/(heads|remotes)\//, '')
-    .replace(/^origin\//, '');
+const bare = (s: string) => s.trim().replace(REF_PREFIX, '').replace(ORIGIN_PREFIX, '');
 
 /** Choisir une branche : les plus récentes d'abord, à filtrer ou à coller. */
 function BranchPicker({
@@ -440,7 +442,7 @@ function Connect() {
     const t = text.trim();
 
     if (!t || busy) return input.current?.focus();
-    if (!/^[\w-]+$/.test(t)) return setProblem(new Trouble('Ce texte ne ressemble pas à un jeton GitHub.'));
+    if (!TOKEN.test(t)) return setProblem(new Trouble('Ce texte ne ressemble pas à un jeton GitHub.'));
     setBusy(true);
     const had = host.connected();
 
@@ -759,7 +761,7 @@ function Screen() {
 
   if (name === 'connexion') return <Connect />;
   if (name === 'depot' && b) return <Pulls key={repo} repo={repo} />;
-  if (name === 'revue' && b && /^[1-9]\d*$/.test(c ?? ''))
+  if (name === 'revue' && b && POSITIVE_INTEGER.test(c ?? ''))
     return (
       <Run
         q={{ kind: 'distant', repo, number: Number(c) }}

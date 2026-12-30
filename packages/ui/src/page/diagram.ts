@@ -4,6 +4,13 @@ import { copy, isDark, save } from '../lib/actions.ts';
 import { h } from '../lib/dom.ts';
 import { camera } from '../lib/nav.ts';
 
+const STATUS_CLASS = /classDef (ajoute|retire|canal|externe) fill:#\w+,stroke:#\w+,color:#\w+/g;
+const ADDED_STROKE = /stroke:#1a7f37/g;
+const REMOVED_STROKE = /stroke:#cf222e/g;
+const PROJECT_PREFIX = /^p:/;
+const EDGE_ID_PREFIX = /^(L|id)_/;
+const EDGE_ID_SUFFIX = /_\d+$/;
+
 /** Chargé à part, avant la page. */
 declare const mermaid: Mermaid;
 export { isDark };
@@ -68,11 +75,11 @@ export function skin(src: string): string {
 
   return src
     .replace(
-      /classDef (ajoute|retire|canal|externe) fill:#\w+,stroke:#\w+,color:#\w+/g,
+      STATUS_CLASS,
       (_, k: string) => `classDef ${k} fill:${css(pal[k][0])},stroke:${css(pal[k][1])},color:${css('--ink')}`,
     )
-    .replace(/stroke:#1a7f37/g, `stroke:${css('--ink')}`)
-    .replace(/stroke:#cf222e/g, `stroke:${css('--mal')}`);
+    .replace(ADDED_STROKE, `stroke:${css('--ink')}`)
+    .replace(REMOVED_STROKE, `stroke:${css('--mal')}`);
 }
 
 let seq = 0;
@@ -224,7 +231,7 @@ export function diagram(
 
   const idsOf = (keys: string[]) => {
     const s = new Set(
-      nodes.filter((m) => keys.includes(targets?.[m.id]?.replace(/^p:/, '')!)).map((m) => m.id),
+      nodes.filter((m) => keys.includes(targets?.[m.id]?.replace(PROJECT_PREFIX, '')!)).map((m) => m.id),
     );
 
     return s.size ? s : undefined;
@@ -252,7 +259,7 @@ export function diagram(
 
   const rest = () => focus(held && idsOf(held), !around);
 
-  const real = (id: string) => targets?.[id]?.replace(/^p:/, '');
+  const real = (id: string) => targets?.[id]?.replace(PROJECT_PREFIX, '');
 
   const wire = () => {
     nodes = [...svg!.querySelectorAll<SVGElement>('.node')].map((el) => ({ el, id: el.dataset.id ?? '' }));
@@ -267,7 +274,7 @@ export function diagram(
 
     edges = [...at]
       .map(([id, els]) => {
-        const mid = id.replace(/^(L|id)_/, '').replace(/_\d+$/, '');
+        const mid = id.replace(EDGE_ID_PREFIX, '').replace(EDGE_ID_SUFFIX, '');
         const a = [...known].find((c) => mid.startsWith(c + '_') && known.has(mid.slice(c.length + 1)));
 
         return a && { a, b: mid.slice(a.length + 1), els };
@@ -291,13 +298,13 @@ export function diagram(
       m.el.setAttribute('role', 'button');
 
       m.el.addEventListener('click', () => {
-        onpick(key.replace(/^p:/, ''));
+        onpick(key.replace(PROJECT_PREFIX, ''));
       });
 
       m.el.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          onpick(key.replace(/^p:/, ''));
+          onpick(key.replace(PROJECT_PREFIX, ''));
         }
       });
 

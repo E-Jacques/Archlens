@@ -16,35 +16,90 @@ import {
 } from './common.ts';
 import type { Tools } from './angular.ts';
 
-const isFn = (n: N | null | undefined): boolean =>
-  !!n &&
-  /^(arrow_function|function_expression|function|function_declaration|method_definition)$/.test(n.type);
+const FUNCTION_NODE =
+  /^(arrow_function|function_expression|function|function_declaration|method_definition)$/;
+
+const WRAPPING_EXPRESSION = /^(parenthesized|as|satisfies|non_null|await)_expression$/;
+const TYPE_ARGUMENTS = /<[\s\S]*$/;
+const JSX_ELEMENT = /^jsx_(element|self_closing_element|fragment)$/;
+const COMPONENT_WRAPPER = /^(React\.)?(memo|forwardRef|observer)$/;
+const STRING_OR_NAME = /('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|(?<![\w$.])([A-Za-z_$][\w$]*)/g;
+const OBJECT_KEY_COLON = /^\s*:(?!:)/;
+const OBJECT_POSITION = /[{,]\s*$/;
+const CALL_FOLLOWS = /^\s*(\?\.)?\(/;
+const OPTIONAL_EMIT = /(?<=\.)(emit|set)\?\.\(/g;
+const DOLLARS = /\$/g;
+const UPPERCASE_START = /^[A-Z]/;
+const CALLBACK_HOOK = /^use(Callback|Event|EffectEvent|DebouncedCallback)$/;
+const QUESTION_MARKS = /\?/g;
+const MUTATE_CALL = /^(mutate|mutateAsync)$/;
+const MUTATION_TYPE = /Mutation$/;
+const CAMEL_CASE_BOUNDARY = /([a-z\d])([A-Z])/g;
+const DASHES = /[-_]/g;
+const TEMPLATE_HOLE = /\$\{[^}]*\}/g;
+const LOGICAL_OPERATOR = /&&|\|\||\?\?/;
+const TRANSLATION_CALL = /^(t|i18n\.t|formatMessage)$/;
+const KEY_SEPARATOR = /[.:]/;
+const READABLE_VALUE_NODE = /^(identifier|member_expression|call_expression)$/;
+const ICON_NAME = /icon$/i;
+const BLANKS = /\s+/g;
+const REPEATED_ELLIPSIS = /…(\s*…)+/g;
+const LETTER_OR_DIGIT = /[\p{L}\d]/u;
+const BRACED_REFERENCE = /^\{\s*([\w$.]+)\s*(\?\?.*|\|\|.*)?\}$/;
+const THIS_MEMBER = /^this\.([\w$]+)$/;
+const REFERENCE_NODE = /^(identifier|member_expression)$/;
+const BRACED_BODY = /^\{\s*([\s\S]*?);?\s*\}$/;
+const TYPE_LIKE_NODE = /_annotation$|^type_|^comment$/;
+const LINK_NAME = /^(Nav)?Link$|Link$/;
+const ABSOLUTE_PATH_VALUE = /^["'{]?[\s"'`]*\//;
+const HANDLER_PROPERTY = /^on[A-Z]|^handle[A-Z]|^(form)?[aA]ction$/;
+const PASSIVE_EVENT = /Mouse|Pointer|Hover|Prefetch|KeyDown|KeyUp|Focus|Blur/;
+const EVENT_CONTROL_CALL = /^\s*(e|event|ev)\.(stop|prevent)\w+\(\)\s*$/;
+const SUBMIT_OR_ACTION = /submit|action/i;
+const EVENT_PREFIX_LETTER = /^on([A-Z])/;
+const CALLED_MEMBER = /this\.([\w$]+)(?:\.(?:mutate|emit|set))?\(/;
+const HANDLER_PREFIX = /^(on|handle)(?=[A-Z])/;
+const PRESENTATION_PROPERTY = /^(className|style|key|ref|schema|id|size|variant|asChild)$/;
+const EVENT_PROPERTY = /^on[A-Z]/;
+const JSX_TAG = /^jsx_(opening|closing)_element$/;
+const KEY_END = /[:=\s]/;
+const STORE_FACTORY = /^(create|createStore|createWithEqualityFn)(\(\))?$/;
+const SPACES = /\s/g;
+
+const QUERY_HOOK =
+  /^(use\w*(Query|Mutation|SWR\w*)|\w*[qQ]ueryOptions|mutationOptions|fetchQuery|prefetchQuery|ensureQueryData)$/;
+
+const SWR_HOOK = /SWR/;
+const QUERY_FUNCTION_KEY = /^(queryFn|mutationFn)$/;
+const ROUTER_FACTORY = /^(create(Browser|Hash|Memory|Static)Router|useRoutes)$/;
+const FILE_ROUTE_FACTORY = /^create(Lazy)?FileRoute$/;
+const ROUTE_FACTORY = /^createRoute$/;
+const ROUTE_SUFFIX = /Route$/;
+const ROUTE_CONTAINER = /^(Routes|Switch)$/;
+
+const isFn = (n: N | null | undefined): boolean => !!n && FUNCTION_NODE.test(n.type);
 
 const bare = (n: N | null | undefined): N | null => {
   let x = n ?? null;
 
-  while (x && /^(parenthesized|as|satisfies|non_null|await)_expression$/.test(x.type)) x = kids(x)[0] ?? null;
+  while (x && WRAPPING_EXPRESSION.test(x.type)) x = kids(x)[0] ?? null;
 
   return x;
 };
 
 const callee = (n: N | null) =>
-  n?.type === 'call_expression' ? (fld(n, 'function')?.text.replace(/<[\s\S]*$/, '') ?? '') : '';
+  n?.type === 'call_expression' ? (fld(n, 'function')?.text.replace(TYPE_ARGUMENTS, '') ?? '') : '';
 
 const argsOf = (n: N | null | undefined) => kids(n && fld(n, 'arguments'));
 const HOOK = /^(?:[\w$]+\.)*(use[A-Z][\w$]*)$/;
-const isJsx = (n: N) => /^jsx_(element|self_closing_element|fragment)$/.test(n.type);
+const isJsx = (n: N) => JSX_ELEMENT.test(n.type);
 const up = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 /** La fonction d'un composant, sortie de `memo(…)` et `forwardRef(…)`. */
 function core(v: N | null): N | null {
   let x = bare(v);
 
-  for (
-    let i = 0;
-    i < 4 && x?.type === 'call_expression' && /^(React\.)?(memo|forwardRef|observer)$/.test(callee(x));
-    i++
-  )
+  for (let i = 0; i < 4 && x?.type === 'call_expression' && COMPONENT_WRAPPER.test(callee(x)); i++)
     x = bare(argsOf(x)[0]);
 
   return isFn(x) ? x : null;
@@ -74,22 +129,19 @@ type Scope = Map<string, Name | string>;
 /** Le même texte, où chaque nom du composant devient un membre : `setOpen(true)` → `this.open.set(true)`. */
 function rewrite(text: string, names: Scope): string {
   return text
-    .replace(
-      /('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|(?<![\w$.])([A-Za-z_$][\w$]*)/g,
-      (all, str: string | undefined, id: string, at: number) => {
-        if (str || !names.has(id)) return all;
-        const rest = text.slice(at + all.length);
+    .replace(STRING_OR_NAME, (all, str: string | undefined, id: string, at: number) => {
+      if (str || !names.has(id)) return all;
+      const rest = text.slice(at + all.length);
 
-        // La clé d'un objet n'est pas une lecture.
-        if (/^\s*:(?!:)/.test(rest) && /[{,]\s*$/.test(text.slice(0, at))) return all;
-        const n = names.get(id)!;
+      // La clé d'un objet n'est pas une lecture.
+      if (OBJECT_KEY_COLON.test(rest) && OBJECT_POSITION.test(text.slice(0, at))) return all;
+      const n = names.get(id)!;
 
-        if (typeof n === 'string') return n || all;
+      if (typeof n === 'string') return n || all;
 
-        return /^\s*(\?\.)?\(/.test(rest) ? n.call : n.read;
-      },
-    )
-    .replace(/(?<=\.)(emit|set)\?\.\(/g, '$1(');
+      return CALL_FOLLOWS.test(rest) ? n.call : n.read;
+    })
+    .replace(OPTIONAL_EMIT, '$1(');
 }
 
 /** Réécrit les appels d'une fonction, sur place : leur position et leurs adresses restent. */
@@ -97,8 +149,9 @@ function adopt(fn: Fn, names: Scope): Fn {
   const mine = new Map(
     [...names].filter(
       ([k]) =>
-        !fn.params.some((p) => new RegExp(`(?<![\\w$.])${k.replace(/\$/g, '\\$')}(?![\\w$])`).test(p.name)) &&
-        !(fn.kind === 'method' && fn.locals[k]),
+        !fn.params.some((p) =>
+          new RegExp(`(?<![\\w$.])${k.replace(DOLLARS, '\\$')}(?![\\w$])`).test(p.name),
+        ) && !(fn.kind === 'method' && fn.locals[k]),
     ),
   );
 
@@ -136,7 +189,7 @@ export function component(
   at: N,
   tools: Tools,
 ): TypeDecl | undefined {
-  if (!/^[A-Z]/.test(name) && name !== 'default') return undefined;
+  if (!UPPERCASE_START.test(name) && name !== 'default') return undefined;
   const f = core(v);
 
   if (!f || !draws(f)) return undefined;
@@ -233,10 +286,7 @@ export function component(
       const hook = HOOK.exec(callee(val))?.[1];
       const a = argsOf(val);
 
-      if (
-        isFn(val) ||
-        (hook && /^use(Callback|Event|EffectEvent|DebouncedCallback)$/.test(hook) && isFn(bare(a[0])))
-      ) {
+      if (isFn(val) || (hook && CALLBACK_HOOK.test(hook) && isFn(bare(a[0])))) {
         names.set(to.text, member(to.text));
         inner.push({ name: to.text, at: d, f: isFn(val) ? val : bare(a[0])! });
         continue;
@@ -266,7 +316,9 @@ export function component(
         const path =
           (sel?.type === 'member_expression' &&
             root &&
-            new RegExp(`^${root}((?:\\??\\.[\\w$]+)+)$`).exec(compact(sel))?.[1].replace(/\?/g, '')) ||
+            new RegExp(`^${root}((?:\\??\\.[\\w$]+)+)$`)
+              .exec(compact(sel))?.[1]
+              .replace(QUESTION_MARKS, '')) ||
           '';
 
         if (path && to.type === 'identifier') {
@@ -348,12 +400,12 @@ export function component(
   // `const del = useDeleteLoan({ onSuccess })` puis `del.mutate(id)` : l'envoi, et ce qui le suit, forment une méthode.
   for (const x of t.fields) {
     if (!HOOK.test(x.type) || x.type === 'useMemo') continue;
-    const sends = (c: Call) => c.recv === `this.${x.name}` && /^(mutate|mutateAsync)$/.test(c.name);
+    const sends = (c: Call) => c.recv === `this.${x.name}` && MUTATE_CALL.test(c.name);
     const span = x.span!;
     const mine = all.calls.filter((c) => c.start >= span[0] && c.end <= span[1]);
 
     const used =
-      /Mutation$/.test(x.type) ||
+      MUTATION_TYPE.test(x.type) ||
       [...t.methods.flatMap((m) => m.calls), ...all.calls].some(sends) ||
       new RegExp(
         `(?<![\\w$.])${[...names].find(([, n]) => typeof n !== 'string' && n.read === `this.${x.name}`)?.[0] ?? '\\0'}\\.mutate`,
@@ -390,13 +442,7 @@ export function component(
 function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
   const out: Markup = { acts: [], shows: [], children: [] };
 
-  const words = (s: string) =>
-    up(
-      s
-        .replace(/([a-z\d])([A-Z])/g, '$1 $2')
-        .replace(/[-_]/g, ' ')
-        .toLowerCase(),
-    );
+  const words = (s: string) => up(s.replace(CAMEL_CASE_BOUNDARY, '$1 $2').replace(DASHES, ' ').toLowerCase());
 
   const tagOf = (n: N) => {
     const o = n.type === 'jsx_element' ? kids(n).find((k) => k.type === 'jsx_opening_element')! : n;
@@ -416,14 +462,14 @@ function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
 
     if (!x) return '';
     if (x.type === 'string') return x.text.slice(1, -1);
-    if (x.type === 'template_string') return x.text.slice(1, -1).replace(/\$\{[^}]*\}/g, '…');
+    if (x.type === 'template_string') return x.text.slice(1, -1).replace(TEMPLATE_HOLE, '…');
     if (x.type === 'ternary_expression')
       return [literal(fld(x, 'consequence')), literal(fld(x, 'alternative'))].filter(Boolean).join(' / ');
-    if (x.type === 'binary_expression' && /&&|\|\||\?\?/.test(fld(x, 'operator')?.text ?? ''))
+    if (x.type === 'binary_expression' && LOGICAL_OPERATOR.test(fld(x, 'operator')?.text ?? ''))
       return literal(fld(x, 'right'));
     // `t('orders.save')` : la clé de traduction, à défaut du texte.
-    if (x.type === 'call_expression' && /^(t|i18n\.t|formatMessage)$/.test(callee(x)))
-      return literal(argsOf(x)[0]).split(/[.:]/).at(-1)!.replace(/[-_]/g, ' ');
+    if (x.type === 'call_expression' && TRANSLATION_CALL.test(callee(x)))
+      return literal(argsOf(x)[0]).split(KEY_SEPARATOR).at(-1)!.replace(DASHES, ' ');
 
     return isJsx(x) ? said(x) : '';
   };
@@ -435,19 +481,18 @@ function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
           ? k.text
           : k.type === 'jsx_expression'
             ? kids(k)[0]
-              ? literal(kids(k)[0]) ||
-                (/^(identifier|member_expression|call_expression)$/.test(kids(k)[0].type) ? '…' : '')
+              ? literal(kids(k)[0]) || (READABLE_VALUE_NODE.test(kids(k)[0].type) ? '…' : '')
               : ''
             : isJsx(k)
-              ? /icon$/i.test(tagOf(k).name)
+              ? ICON_NAME.test(tagOf(k).name)
                 ? ''
                 : inText(k)
               : '',
       )
       .filter((s) => s.trim())
       .join(' ')
-      .replace(/\s+/g, ' ')
-      .replace(/…(\s*…)+/g, '…')
+      .replace(BLANKS, ' ')
+      .replace(REPEATED_ELLIPSIS, '…')
       .trim();
 
   const short = (s: string) => (s.length > 46 ? `${s.slice(0, 45).trimEnd()}…` : s);
@@ -469,7 +514,7 @@ function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
 
     return short(
       attr(n, 'aria-label') ||
-        (/[\p{L}\d]/u.test(own) && own.length < 70 ? own : '') ||
+        (LETTER_OR_DIGIT.test(own) && own.length < 70 ? own : '') ||
         attr(n, 'label', 'title', 'placeholder', 'alt', 'text', 'name'),
     );
   };
@@ -478,8 +523,8 @@ function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
   const valueOf = (n: N): string | undefined => {
     for (const k of kids(n))
       if (k.type === 'jsx_expression') {
-        const m = /^\{\s*([\w$.]+)\s*(\?\?.*|\|\|.*)?\}$/.exec(compact(k))?.[1];
-        const r = m && /^this\.([\w$]+)$/.exec(rewrite(m, names))?.[1];
+        const m = BRACED_REFERENCE.exec(compact(k))?.[1];
+        const r = m && THIS_MEMBER.exec(rewrite(m, names))?.[1];
 
         if (r) return r;
       }
@@ -519,27 +564,27 @@ function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
     if (!x) return undefined;
     const bind = (e: string) => rewrite(e, sc);
 
-    if (/^(identifier|member_expression)$/.test(x.type)) return { code: `${bind(`${compact(x)}(`)})` };
+    if (REFERENCE_NODE.test(x.type)) return { code: `${bind(`${compact(x)}(`)})` };
     if (!isFn(x)) return x.type === 'call_expression' ? { code: bind(compact(x)) } : undefined;
     const own: Scope = new Map(sc);
 
     for (const p of kids(fld(x, 'parameters') ?? fld(x, 'parameter')))
       for (const i of identsIn(p)) own.delete(i);
     const b = fld(x, 'body')!;
-    const code = rewrite(compact(b, 4000), own).replace(/^\{\s*([\s\S]*?);?\s*\}$/, '$1');
+    const code = rewrite(compact(b, 4000), own).replace(BRACED_BODY, '$1');
     const calls = all.calls.filter((c) => c.start >= b.startIndex && c.end <= b.endIndex);
 
     return { code, does: { ...emptyFn('', 'method', x), body: code, calls } };
   };
 
   const walk = (n: N, sc: Scope, near?: string): void => {
-    if (/_annotation$|^type_|^comment$/.test(n.type)) return;
+    if (TYPE_LIKE_NODE.test(n.type)) return;
     const code = (e: N, s = sc) => rewrite(compact(e, 2000), s);
 
     if (isJsx(n)) {
       const { name } = tagOf(n);
       const as = attrsOf(n);
-      const child = /^[A-Z]/.test(name) ? name : undefined;
+      const child = UPPERCASE_START.test(name) ? name : undefined;
 
       if (child && !out.children.includes(child)) out.children.push(child);
       const label = said(n);
@@ -552,10 +597,10 @@ function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
         }),
       );
 
-      const to = /^(Nav)?Link$|Link$/.test(name)
+      const to = LINK_NAME.test(name)
         ? as.find((a) => a.name === 'to' || a.name === 'href')
         : name === 'a'
-          ? as.find((a) => a.name === 'href' && /^["'{]?[\s"'`]*\//.test(a.node?.text ?? ''))
+          ? as.find((a) => a.name === 'href' && ABSOLUTE_PATH_VALUE.test(a.node?.text ?? ''))
           : undefined;
 
       if (to?.node) {
@@ -575,26 +620,22 @@ function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
         if (!a.node || a === to) continue;
         const v = bare(a.node)!;
 
-        if (
-          /^on[A-Z]|^handle[A-Z]|^(form)?[aA]ction$/.test(a.name) &&
-          !/Mouse|Pointer|Hover|Prefetch|KeyDown|KeyUp|Focus|Blur/.test(a.name) &&
-          v.type !== 'string'
-        ) {
+        if (HANDLER_PROPERTY.test(a.name) && !PASSIVE_EVENT.test(a.name) && v.type !== 'string') {
           const h = handlerOf(a.node, sc);
 
-          if (!h || /^\s*(e|event|ev)\.(stop|prevent)\w+\(\)\s*$/.test(h.code)) continue;
+          if (!h || EVENT_CONTROL_CALL.test(h.code)) continue;
 
-          const event = /submit|action/i.test(a.name)
+          const event = SUBMIT_OR_ACTION.test(a.name)
             ? 'submit'
-            : a.name.replace(/^on([A-Z])/, (_, c: string) => c.toLowerCase());
+            : a.name.replace(EVENT_PREFIX_LETTER, (_, c: string) => c.toLowerCase());
 
-          const called = /this\.([\w$]+)(?:\.(?:mutate|emit|set))?\(/.exec(h.code)?.[1];
+          const called = CALLED_MEMBER.exec(h.code)?.[1];
 
           out.acts.push({
             label:
               (event === 'submit' ? submit(n) || anySubmit() : '') ||
               label ||
-              (child ? '' : words(called ?? a.name.replace(/^(on|handle)(?=[A-Z])/, ''))),
+              (child ? '' : words(called ?? a.name.replace(HANDLER_PREFIX, ''))),
             event,
             prop: a.name,
             line: line(n),
@@ -604,18 +645,14 @@ function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
           });
 
           if (h.does || v.type !== 'identifier') continue;
-        } else if (
-          v.type !== 'string' &&
-          !/^(className|style|key|ref|schema|id|size|variant|asChild)$/.test(a.name) &&
-          !isFn(v)
-        ) {
+        } else if (v.type !== 'string' && !PRESENTATION_PROPERTY.test(a.name) && !isFn(v)) {
           if (!holdsJsx(v)) out.shows.push({ code: code(v), line: line(v) });
         }
 
-        if (!/^on[A-Z]/.test(a.name)) walk(v, sc, label);
+        if (!EVENT_PROPERTY.test(a.name)) walk(v, sc, label);
       }
 
-      for (const k of kids(n)) if (!/^jsx_(opening|closing)_element$/.test(k.type)) walk(k, sc, label);
+      for (const k of kids(n)) if (!JSX_TAG.test(k.type)) walk(k, sc, label);
 
       return;
     }
@@ -649,7 +686,7 @@ function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
 
         if (one?.type === 'object_pattern')
           for (const k of kids(one))
-            own.set(k.text.split(/[:=\s]/)[0], `(${over}).${k.text.split(/[:=\s]/)[0]}`);
+            own.set(k.text.split(KEY_END)[0], `(${over}).${k.text.split(KEY_END)[0]}`);
         else if (one) own.set(one.text, `(${over})`);
         for (const q of p.slice(1)) for (const i of identsIn(q)) own.delete(i);
         out.shows.push({ code: over, line: line(n) });
@@ -707,8 +744,7 @@ const address = (a: Arg): Str | undefined => a.props?.pathname?.str ?? a.props?.
 export function zustand(name: string, v: N | null, file: string, at: N, tools: Tools): TypeDecl | undefined {
   let x = bare(v);
 
-  if (!/^(create|createStore|createWithEqualityFn)(\(\))?$/.test(callee(x).replace(/\s/g, '')))
-    return undefined;
+  if (!STORE_FACTORY.test(callee(x).replace(SPACES, ''))) return undefined;
   for (let i = 0; i < 6 && x?.type === 'call_expression'; i++) x = bare(argsOf(x)[0]);
   if (!isFn(x)) return undefined;
   const t = emptyType(name, 'class', 'typescript', file, at);
@@ -722,7 +758,7 @@ export function zustand(name: string, v: N | null, file: string, at: N, tools: T
   const get = params[1] ?? 'get';
 
   const own = (s: string) =>
-    s.replace(new RegExp(`(?<![\\w$.])${get.replace(/\$/g, '\\$')}\\(\\)`, 'g'), 'this');
+    s.replace(new RegExp(`(?<![\\w$.])${get.replace(DOLLARS, '\\$')}\\(\\)`, 'g'), 'this');
 
   const body = bare(fld(x!, 'body'));
 
@@ -782,15 +818,10 @@ export function zustand(name: string, v: N | null, file: string, at: N, tools: T
 
 /** `queryFn: getLoans` : la fonction est donnée sans être appelée ; la bibliothèque s'en charge. */
 export function given(n: N, name: string): Call[] {
-  if (
-    !/^(use\w*(Query|Mutation|SWR\w*)|\w*[qQ]ueryOptions|mutationOptions|fetchQuery|prefetchQuery|ensureQueryData)$/.test(
-      name,
-    )
-  )
-    return [];
+  if (!QUERY_HOOK.test(name)) return [];
 
   return argsOf(n).flatMap((a, i) => {
-    if (/SWR/.test(name)) {
+    if (SWR_HOOK.test(name)) {
       const x = bare(a);
 
       return i && x?.type === 'identifier' ? [mkCall(x, x.text, undefined, [])] : [];
@@ -799,7 +830,7 @@ export function given(n: N, name: string): Call[] {
     return kids(bare(a)).flatMap((p) => {
       const x = bare(fld(p, 'value'));
 
-      if (!x || !/^(queryFn|mutationFn)$/.test(fld(p, 'key')?.text ?? '')) return [];
+      if (!x || !QUERY_FUNCTION_KEY.test(fld(p, 'key')?.text ?? '')) return [];
 
       return x.type === 'identifier'
         ? [mkCall(x, x.text, undefined, [])]
@@ -814,7 +845,7 @@ export function given(n: N, name: string): Call[] {
 export function routesOf(n: N, name: string, tools: Tools): Arg | undefined {
   const a = argsOf(n);
 
-  if (/^(create(Browser|Hash|Memory|Static)Router|useRoutes)$/.test(name) && a[0]) {
+  if (ROUTER_FACTORY.test(name) && a[0]) {
     const x = bare(a[0]);
 
     if (x?.type === 'array') return tools.arg(x);
@@ -833,14 +864,14 @@ export function routesOf(n: N, name: string, tools: Tools): Arg | undefined {
 
   const f = bare(fld(n, 'function'));
 
-  if (f?.type === 'call_expression' && /^create(Lazy)?FileRoute$/.test(callee(f))) {
+  if (f?.type === 'call_expression' && FILE_ROUTE_FACTORY.test(callee(f))) {
     const o = tools.arg(a[0]);
     const id = argsOf(f)[0];
 
     return o.props && id ? mark({ ...o.props, fileRoute: tools.arg(id) }, n) : undefined;
   }
 
-  if (/^createRoute$/.test(name) && a[0]) {
+  if (ROUTE_FACTORY.test(name) && a[0]) {
     const o = tools.arg(a[0]);
 
     return o.props?.getParentRoute ? mark(o.props, n) : undefined;
@@ -857,7 +888,7 @@ const rowsOf = (xs: N[], tools: Tools): Arg[] =>
     if (x.type === 'jsx_fragment') return rowsOf(inner, tools);
     const o = x.type === 'jsx_element' ? kids(x)[0] : x;
 
-    if (!/Route$/.test(fld(o, 'name')?.text ?? '')) return [];
+    if (!ROUTE_SUFFIX.test(fld(o, 'name')?.text ?? '')) return [];
     const props: Record<string, Arg> = Object.create(null);
 
     for (const at of kids(o).filter((k) => k.type === 'jsx_attribute')) {
@@ -876,7 +907,7 @@ const rowsOf = (xs: N[], tools: Tools): Arg[] =>
 
 /** `<Routes>…</Routes>` écrit dans un composant. */
 export function routesIn(n: N, tools: Tools): Arg | undefined {
-  if (n.type !== 'jsx_element' || !/^(Routes|Switch)$/.test(fld(kids(n)[0], 'name')?.text ?? ''))
+  if (n.type !== 'jsx_element' || !ROUTE_CONTAINER.test(fld(kids(n)[0], 'name')?.text ?? ''))
     return undefined;
   const r = rowsOf(kids(n), tools);
 

@@ -12,6 +12,8 @@ import { saveRemarks } from '@archlens/node/remarks.ts';
 import type { Folder, Request } from '@archlens/ui/protocol.ts';
 import type { Answer, Ask, FromPage } from './protocol.ts';
 
+const PULL_REQUEST_NUMBER = /^\s*#?(\d+)\s*$/;
+
 let context: vscode.ExtensionContext;
 
 type Of<K extends string> = Extract<Answer, Record<K, unknown>>;
@@ -266,7 +268,7 @@ const commands: Record<string, (root: string) => Promise<void>> = {
     });
 
     if (!text) return;
-    const n = /^\s*#?(\d+)\s*$/.exec(text)?.[1];
+    const n = PULL_REQUEST_NUMBER.exec(text)?.[1];
     const t = n && f.gitHub ? { repo: f.gitHub, number: Number(n) } : parseTarget(text);
 
     if (!t?.number) {

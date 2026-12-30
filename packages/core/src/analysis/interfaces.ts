@@ -15,24 +15,187 @@ import type { SourceTree } from '../source/tree.ts';
 import { head, type Index, type Resolved } from './index.ts';
 import { projectOf } from './projects.ts';
 
+const FINAL_NAME = /([#\w]+)(\(\))?$/;
+const QUERY_OR_FRAGMENT = /[?#].*$/;
+const BRACED_PARAMETER = /\{[^{}]*\}/g;
+const ANGLE_PARAMETER = /<[^<>/]*>/g;
+const COLON_PARAMETER = /:\w+(\([^)]*\))?\??/g;
+const WILDCARD = /\*\*?\w*/g;
+const URL_WITH_HOST = /^(?:https?|lb|wss?):\/\/([^/?#]+)/;
+const PORT = /:\d+$|:\{[^}]*\}$/;
+const LEADING_PLACEHOLDER = /^\{[^}]*\}(?=\/|$|\{)/;
+const BLANK = /\s/;
+const LOCAL_HOST = /^(localhost|127\.|0\.0\.0\.0|\[?::1|\{)/;
+const COLLECTION_TYPE = /\[\]|List|Set<|Vec|Array|Collection|Flux/;
+const ESCAPED_SLASH = /\\\//g;
+const END_ANCHOR = /\$$/;
+const REGEX_GROUP = /\((?:\?:|\?<\w+>)?(?:\[[^\]]*\]|\\.|[^()])*\)[+*?]?/g;
+const REGEX_TOKEN = /(?:\[[^\]]*\]|\\[dw]|\.)(?:[+*]|\{[\d,]+\})?/g;
+const REPEATED_PLACEHOLDERS = /(\{\})+/g;
+const PLAIN_WORD = /^[\w$]+$/;
+const REGEX_CALL = /\.(test|exec)\(/;
+const PATH_COMPARISON = /(?:path(?:name)?|url)\s*(?:(?<![!=])={2,3}|:)\s*(['"])(\/[^'"]*)\1/i;
+const PATH_PREFIX_TEST = /(?:path(?:name)?|url)\.startsWith\((['"])(\/?[^'"]+\/)\1/i;
+const ONLY_PLACEHOLDERS = /^\/(\{\}\/?)*$/;
+const ABSOLUTE_URL = /^(https?|lb):/;
+const TRAILING_SLASH = /\/$/;
+const LEADING_SLASH = /^\//;
+const METHOD_OPTION = /\?.*\bmethod:/;
+const QUEUE_URL = /^https?:\/\/.*\//;
+const ARN_PREFIX = /^arn:aws:\w+:[^:]*:[^:]*:/;
+const OPENING_BRACE = /\{/;
+const HTTP_MAPPING_ANNOTATION = /^(Get|Post|Put|Delete|Patch)(Mapping|Exchange)?$/;
+const HTTP_CLIENT_ANNOTATION = /^(FeignClient|HttpExchange|RegisterRestClient)$/;
+const NEST_CONTROLLER = /^Controller$/;
+const SPRING_CONTROLLER = /^(RestController|Controller)$/;
+const BASE_PATH_ANNOTATION = /^(RequestMapping|Path)$/;
+const BODY_ANNOTATION = /^(RequestBody|Body|Payload)$/;
+const REQUEST_METHOD = /RequestMethod\.(\w+)/;
+const JAXRS_METHOD = /^(GET|POST|PUT|DELETE|PATCH|HEAD)$/;
+const RETROFIT_PACKAGE = /^retrofit2/;
+const NEST_ROUTE_DECORATOR = /^(Get|Post|Put|Delete|Patch|All)$/;
+const REACTIVE_CHANNEL_ANNOTATION = /^(Incoming|Outgoing)$/;
+const NEST_MESSAGE_PATTERN = /^(MessagePattern|EventPattern)$/;
+const NEST_TRANSPORT = /Transport\.(\w+)/;
+const LEADING_IDENTIFIER = /^[\w$]+/;
+const WEB_PACKAGE = /^(express|fastify|hono|koa|@koa\/router|koa-router|@fastify|hono\/)/;
+
+const HTTP_CLIENT_PACKAGE =
+  /^(axios|got|ky|undici|node-fetch|superagent|@angular\/common\/http|@nestjs\/axios|node:https?|https?)$/;
+
+const ROUTER_CREATION = /\b(express|Router|fastify|Fastify|Hono|Koa|KoaRouter)\s*(<[^>]*>)?\(/;
+const ROUTER_TYPE = /Router|Express|Application|FastifyInstance|Hono/;
+const ROUTER_NAME = /^(app|router|server|fastify|\w*[rR]outer|\w*App)$/;
+const AXIOS = /^axios$/i;
+const AXIOS_CREATION = /^axios\.create/i;
+const ROUTE_CALL = /\.route\((['"`])(.*?)\1\)/;
+const LEADING_WORD = /^\w+/;
+const ROUTE_PATH = /^(\/|\*|$|\{)/;
+const FASTIFY_PACKAGE = /fastify/;
+const HONO_PACKAGE = /^hono/;
+const KOA_PACKAGE = /koa/;
+const HANDLER_REFERENCE = /^[\w.]+$/;
+const HTTP_CLIENT_TYPE = /HttpClient|HttpService|Axios|Got\b/;
+const HTTP_CLIENT_NAME = /^(axios|got|ky|superagent|request|undici)$|[hH]ttp|[aA]xios/;
+const NEST_HTTP_SERVICE = /HttpService/;
+const ANGULAR_HTTP_CLIENT = /HttpClient/;
+const AXIOS_NAME = /axios/i;
+const HTTP_CLIENT_FUNCTION = /^(axios|got|ky)$/;
+const ROUTER_MOUNT = /^(use|register|route)$/;
+const LEADING_REFERENCE = /^([\w$]+)/;
+const INLINE_FUNCTION = /=>|^function/;
+const KAFKA_PACKAGE = /kafka/i;
+const KAFKA_CLIENT_NAME = /producer|consumer/i;
+const NEST_CLIENT_METHOD = /^(emit|send)$/;
+const NEST_CLIENT_TYPE = /Client(Kafka|Proxy|RMQ|Nats)/;
+const AMQP_PACKAGE = /^amqplib/;
+const NATS_PACKAGE = /^nats$|^@nats-io/;
+const NATS_METHOD = /^(publish|request|subscribe)$/;
+const REDIS_PACKAGE = /^i?oredis$|^redis$/;
+const REDIS_PUBSUB_METHOD = /^p?(publish|subscribe)$/i;
+const PUBLISH_METHOD = /publish/i;
+const MQTT_PACKAGE = /^mqtt/;
+const PUBSUB_METHOD = /^(publish|subscribe)$/;
+const BULL_PACKAGE = /^bull(mq)?$/;
+const BULL_CLASS = /^(Queue|Worker)$/;
+const SQS_COMMAND = /^(SendMessage|SendMessageBatch|ReceiveMessage)Command$/;
+const NODE_HTTP_PACKAGE = /^(node:)?https?2?$/;
+const KAFKA_STREAMS_PACKAGE = /kafka\.streams/;
+const HTTP_METHOD_CONSTANT = /HttpMethod\./;
+const REST_TEMPLATE_VOID_METHOD = /^(put|delete)$/;
+const REST_CLIENT_NAME = /rest/i;
+const WEB_CLIENT_CHAIN = /\.(get|post|put|delete|patch|head)\(\)$|\.method\(HttpMethod\.\w+\)$/;
+const WEB_CLIENT_METHOD = /\.(get|post|put|delete|patch|head)\(\)$/;
+const WEB_CLIENT_METHOD_CONSTANT = /HttpMethod\.(\w+)\)$/;
+const JAVA_NET_PACKAGE = /^java\.net/;
+const JAVA_HTTP_REQUEST = /HttpRequest/;
+const JAVA_REQUEST_METHOD = /^(GET|POST|PUT|DELETE|method)$/;
+const OKHTTP_PACKAGE = /okhttp3/;
+const LOWERCASE_HTTP_METHOD = /^(get|post|put|delete|patch)$/;
+const REQUEST_BUILDER = /Builder|builder/;
+const KAFKA_TEMPLATE_TYPE = /KafkaTemplate|KafkaOperations/;
+const LEADING_K = /^k/;
+const KAFKA_CLIENTS_PACKAGE = /kafka\.clients/;
+const TEMPLATE_SEND_METHOD = /^(convertAndSend|convertSendAndReceive|send)$/;
+const RABBIT_TYPE = /Rabbit|Amqp/i;
+const JMS_TYPE = /Jms/i;
+const SEND_PREFIX = /^send/;
+const SQS_TEMPLATE_TYPE = /SqsTemplate/;
+const RUST_MACRO_WEB_PACKAGE = /^(actix_web|rocket)/;
+const RUST_MACRO_WEB_PATH = /actix_web::|rocket::/;
+const ROCKET_PACKAGE = /^rocket/;
+const RUST_WEB_PACKAGE = /^(axum|actix_web|rocket|poem)/;
+const RUST_HTTP_CLIENT_PACKAGE = /^(reqwest|ureq|surf)/;
+const RUST_HTTP_CLIENT_CALL = /^(reqwest|ureq|surf)\b/;
+const ACTIX_SCOPE = /^(?:web::)?scope\("([^"]*)"\)/;
+const ACTIX_RESOURCE = /^(?:web::)?resource\("([^"]*)"\)/;
+const AXUM_METHOD_HANDLER = /\b(get|post|put|delete|patch|any)\s*(?:\(\)\s*\.to)?\s*\(\s*([\w:]*)/g;
+const ACTIX_PACKAGE = /^actix/;
+const RUST_ROUTER_MOUNT = /^(nest|merge|service|configure|mount|nest_service)$/;
+const RUST_PREFIXED_MOUNT = /^(nest|mount|nest_service)$/;
+const WORDS = /\w+/g;
+const RUST_ROUTER_WORD = /^(routes|web|Router|new|scope)$/;
+const MODULE_FUNCTION = /(\w+)::\w+(\(|$)/;
+const RUST_HTTP_CLIENT_NAME = /client|http|reqwest|ureq|surf|agent/i;
+const SLASH_OR_BRACE = /\/|\{/;
+const UREQ_CRATE = /ureq/;
+const RUST_METHOD_CONSTANT = /Method::/;
+const RDKAFKA_RECORD = /^(FutureRecord|BaseRecord)/;
+const RDKAFKA_CRATE = /rdkafka/;
+const LAPIN_CRATE = /^lapin/;
+const NATS_CRATE = /nats/;
+const RUST_NATS_METHOD = /^(publish|request|subscribe|queue_subscribe)$/;
+const SUBSCRIBE_METHOD = /subscribe/;
+const REDIS_CRATE = /^redis/;
+const AMQP_PUBLISH_METHOD = /^(publish|basic_publish)$/;
+const AMQP_CONSUME_METHOD = /^(consume|basic_consume)$/;
+const AMQP_BIND_METHOD = /^(bindQueue|queue_bind)$/;
+const NEW_TYPE = /^new (\w+)/;
+const JSON_PARAMETER = /\bJson\s*</;
+const JSON_RETURN = /Json\s*</;
+const JSON_RETURN_CONTENT = /Json\s*<([\s\S]*)>/;
+const LINE_COMMENT = /\/\/[^\n]*/g;
+const BLOCK_COMMENT = /\/\*[\s\S]*?\*\//g;
+const NOT_NEW_LINE = /[^\n]/g;
+const PROTO_PACKAGE = /^\s*package\s+([\w.]+)/m;
+const PROTO_SERVICE = /\bservice\s+(\w+)\s*\{/g;
+const PROTO_RPC = /rpc\s+(\w+)\s*\(([^)]*)\)\s*returns\s*\(([^)]*)\)/g;
+const GRPC_BASE_CLASS = /(\w+)ImplBase$/;
+const GRPC_STUB_FACTORY = /^new(Blocking|Future|BlockingV2)?Stub$/;
+const GRPC_CLASS = /(\w+)Grpc$/;
+const GRPC_NODE_CLIENT = /(\w+)Client$/;
+const RUST_CLIENT_CONSTRUCTOR = /^(connect|new)$/;
+const GRPC_RUST_CLIENT = /(\w+)Client(::<.*>)?$/;
+const NEST_GRPC_SERVICE = /(\w+?)(Service)?(\.service)?$/;
+const SERVICE_SUFFIX = /\.service$/;
+const ONLY_ROOT_OR_PLACEHOLDERS = /^(\/\{\})*\/?$/;
+const NON_WORD = /\W/g;
+const URL_PARAMETER_NAME = /path|url|uri|endpoint|href|route|resource/i;
+const STRING_OR_UNTYPED = /^(string.*|)$/;
+const CAMEL_CASE_BOUNDARY = /([a-z\d])([A-Z])/g;
+const NON_ALPHANUMERIC = /[^a-z\d]+/;
+const PLURAL_S = /s$/;
+const TOPIC_SEPARATOR = /[./]/;
+const REGEX_SPECIAL = /[^\w-]/g;
+
 interface Site {
   file: FileFacts;
   fn: Fn;
   type?: TypeDecl;
 }
 const VERBS = /^(get|post|put|delete|patch|head|options)$/;
-const lastId = (s: string | undefined) => (s ? (/([#\w]+)(\(\))?$/.exec(s)?.[1] ?? '') : '');
+const lastId = (s: string | undefined) => (s ? (FINAL_NAME.exec(s)?.[1] ?? '') : '');
 
 // ---------------------------------------------------------------- Chemins HTTP
 
 /** `/users/:id`, `/users/{id:\\d+}`, `/users/<id>` → `/users/{}` */
 export function normPath(p: string): string {
   const s = p
-    .replace(/[?#].*$/, '')
-    .replace(/\{[^{}]*\}/g, '{}')
-    .replace(/<[^<>/]*>/g, '{}')
-    .replace(/:\w+(\([^)]*\))?\??/g, '{}')
-    .replace(/\*\*?\w*/g, '*');
+    .replace(QUERY_OR_FRAGMENT, '')
+    .replace(BRACED_PARAMETER, '{}')
+    .replace(ANGLE_PARAMETER, '{}')
+    .replace(COLON_PARAMETER, '{}')
+    .replace(WILDCARD, '*');
 
   return '/' + s.split('/').filter(Boolean).join('/') || '/';
 }
@@ -59,19 +222,19 @@ export function matchPath(route: string, call: string): number {
 function parseUrl(r: Resolved): { path: string; host?: string; hints: string[] } | undefined {
   let v = r.value.trim();
   let host: string | undefined;
-  const m = /^(?:https?|lb|wss?):\/\/([^/?#]+)/.exec(v);
+  const m = URL_WITH_HOST.exec(v);
 
   if (m) {
-    host = m[1].replace(/:\d+$|:\{[^}]*\}$/, '');
+    host = m[1].replace(PORT, '');
     v = v.slice(m[0].length);
-  } else v = v.replace(/^\{[^}]*\}(?=\/|$|\{)/, '');
+  } else v = v.replace(LEADING_PLACEHOLDER, '');
 
   if (!v.startsWith('/')) {
-    if (/\s/.test(v)) return undefined;
+    if (BLANK.test(v)) return undefined;
     v = '/' + v;
   }
 
-  const local = host && /^(localhost|127\.|0\.0\.0\.0|\[?::1|\{)/.test(host);
+  const local = host && LOCAL_HOST.test(host);
 
   return { path: normPath(v), host: local ? undefined : host, hints: [...new Set(r.lead ?? r.hints)] };
 }
@@ -97,7 +260,7 @@ function shapeOf(
 
   for (const f of t.fields) {
     if (f.isStatic || f.name === '=') continue;
-    const many = /\[\]|List|Set<|Vec|Array|Collection|Flux/.test(f.type);
+    const many = COLLECTION_TYPE.test(f.type);
     const key = `${prefix}.${f.name}${many ? '[]' : ''}`;
 
     out[key] = f.type;
@@ -153,14 +316,14 @@ const VERB = 'GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS';
 
 /** `/^GET \\/vue\\/([0-9a-f]+)$/` → `/vue/{}` */
 function fromRegex(src: string): string {
-  let s = src.replace(/\\\//g, '/').replace(/\$$/, '');
+  let s = src.replace(ESCAPED_SLASH, '/').replace(END_ANCHOR, '');
 
   for (let was = ''; was !== s;) {
     was = s;
-    s = s.replace(/\((?:\?:|\?<\w+>)?(?:\[[^\]]*\]|\\.|[^()])*\)[+*?]?/g, '{}');
+    s = s.replace(REGEX_GROUP, '{}');
   }
 
-  return s.replace(/(?:\[[^\]]*\]|\\[dw]|\.)(?:[+*]|\{[\d,]+\})?/g, '{}').replace(/(\{\})+/g, '{}');
+  return s.replace(REGEX_TOKEN, '{}').replace(REPEATED_PLACEHOLDERS, '{}');
 }
 
 /** Routes qu'un serveur sans framework reconnaît lui-même : `if (route === 'GET /api/dossier')`, `if (path.startsWith('/files/'))`. */
@@ -181,7 +344,7 @@ function written(fn: Fn): { method: string; path: string; line: number; range: [
       continue;
     }
 
-    const re = /^[\w$]+$/.test(l) ? fn.locals[l]?.text : /\.(test|exec)\(/.test(l) ? l : undefined;
+    const re = PLAIN_WORD.test(l) ? fn.locals[l]?.text : REGEX_CALL.test(l) ? l : undefined;
     const hit = re && new RegExp(`^/\\^(?:(${VERB}) )?(\\\\/.*?)\\$?/[a-z]*\\.(?:exec|test)\\(`).exec(re);
 
     if (hit) {
@@ -193,8 +356,8 @@ function written(fn: Fn): { method: string; path: string; line: number; range: [
       new RegExp(`method\\s*(?<![!=])={2,3}\\s*['"](${VERB})['"]`, 'i').exec(l)?.[1] ??
       (fn.name === 'shouldInterceptRequest' ? 'GET' : 'ANY');
 
-    const same = /(?:path(?:name)?|url)\s*(?:(?<![!=])={2,3}|:)\s*(['"])(\/[^'"]*)\1/i.exec(l);
-    const start = /(?:path(?:name)?|url)\.startsWith\((['"])(\/?[^'"]+\/)\1/i.exec(l);
+    const same = PATH_COMPARISON.exec(l);
+    const start = PATH_PREFIX_TEST.exec(l);
 
     if (same) put(method, same[2]);
     else if (start) put(method, `${start[2]}*`);
@@ -275,16 +438,16 @@ export function findInterfaces(
       method: m,
       path: p,
       label: `${m} ${p}`,
-      resolved: !/^\/(\{\}\/?)*$/.test(p) || role === 'server',
+      resolved: !ONLY_PLACEHOLDERS.test(p) || role === 'server',
       ...extra,
     });
   };
 
   const client = (s: Site, line: number, tech: string, method: string, url: Resolved, base?: Resolved) => {
     const full: Resolved =
-      base && !/^(https?|lb):/.test(url.value)
+      base && !ABSOLUTE_URL.test(url.value)
         ? {
-            value: base.value.replace(/\/$/, '') + '/' + url.value.replace(/^\//, ''),
+            value: base.value.replace(TRAILING_SLASH, '') + '/' + url.value.replace(LEADING_SLASH, ''),
             hints: [...base.hints, ...url.hints],
             complete: true,
           }
@@ -299,7 +462,7 @@ export function findInterfaces(
   const verbOf = (o: Arg | undefined, s: Site): string =>
     o?.props?.method
       ? str(o.props.method, s).value
-      : o && !o.props && /\?.*\bmethod:/.test(o.text)
+      : o && !o.props && METHOD_OPTION.test(o.text)
         ? 'ANY'
         : 'GET';
 
@@ -321,7 +484,7 @@ export function findInterfaces(
     ch: Resolved,
     extra: Partial<InterfacePoint> = {},
   ) => {
-    const value = ch.value.replace(/^https?:\/\/.*\//, '').replace(/^arn:aws:\w+:[^:]*:[^:]*:/, '');
+    const value = ch.value.replace(QUEUE_URL, '').replace(ARN_PREFIX, '');
 
     if (!value) return;
 
@@ -331,22 +494,22 @@ export function findInterfaces(
       tech,
       channel: value,
       label: `${tech}:${value}`,
-      resolved: !/\{/.test(value),
+      resolved: !OPENING_BRACE.test(value),
       hints: ch.hints,
       ...extra,
     });
   };
 
   // ---- Annotations et décorateurs (Spring, JAX-RS, Feign, NestJS, attributs Rust)
-  const HTTP_ANNO = /^(Get|Post|Put|Delete|Patch)(Mapping|Exchange)?$/;
+  const HTTP_ANNO = HTTP_MAPPING_ANNOTATION;
 
   for (const t of ix.types) {
     const file = ix.byPath.get(t.file)!;
     const an = (n: RegExp) => t.annotations.find((a) => n.test(a.name));
-    const feign = an(/^(FeignClient|HttpExchange|RegisterRestClient)$/);
-    const nest = file.lang === 'typescript' ? an(/^Controller$/) : undefined;
-    const spring = file.lang === 'java' ? an(/^(RestController|Controller)$/) : undefined;
-    const base = an(/^(RequestMapping|Path)$/);
+    const feign = an(HTTP_CLIENT_ANNOTATION);
+    const nest = file.lang === 'typescript' ? an(NEST_CONTROLLER) : undefined;
+    const spring = file.lang === 'java' ? an(SPRING_CONTROLLER) : undefined;
+    const base = an(BASE_PATH_ANNOTATION);
 
     for (const fn of t.methods) {
       const s: Site = { file, fn, type: t };
@@ -354,7 +517,7 @@ export function findInterfaces(
       const payload = contract(
         s,
         (
-          fn.params.find((p) => p.annotations.some((a) => /^(RequestBody|Body|Payload)$/.test(a.name))) ??
+          fn.params.find((p) => p.annotations.some((a) => BODY_ANNOTATION.test(a.name))) ??
           (base?.name === 'Path' ? fn.params.find((p) => !p.annotations.length) : undefined)
         )?.type,
         fn.ret,
@@ -366,15 +529,15 @@ export function findInterfaces(
           const verb =
             HTTP_ANNO.exec(a.name)?.[1] ??
             (a.name === 'RequestMapping'
-              ? (/RequestMethod\.(\w+)/.exec(a.text)?.[1] ?? 'ANY')
-              : /^(GET|POST|PUT|DELETE|PATCH|HEAD)$/.test(a.name)
+              ? (REQUEST_METHOD.exec(a.text)?.[1] ?? 'ANY')
+              : JAXRS_METHOD.test(a.name)
                 ? a.name
                 : undefined);
 
           if (verb) {
             const own = a.props.value ?? a.props.path ?? a.props.url;
             const sub = fn.annotations.find((x) => x.name === 'Path')?.props.value;
-            const retrofit = imports(file, /^retrofit2/);
+            const retrofit = imports(file, RETROFIT_PACKAGE);
 
             const prefixArg = feign
               ? (feign.props.path ?? feign.props.url ?? base?.props.value)
@@ -390,7 +553,7 @@ export function findInterfaces(
                   const name = str(feign?.props.name ?? feign?.props.value ?? feign?.props.configKey, s);
 
                   const u = parseUrl({
-                    value: `${pre.value.replace(/\/$/, '')}/${p.value.replace(/^\//, '')}`,
+                    value: `${pre.value.replace(TRAILING_SLASH, '')}/${p.value.replace(LEADING_SLASH, '')}`,
                     hints: [...pre.hints, ...p.hints],
                     complete: true,
                   });
@@ -427,7 +590,7 @@ export function findInterfaces(
               }
           }
         } else if (file.lang === 'typescript' && nest) {
-          const verb = /^(Get|Post|Put|Delete|Patch|All)$/.exec(a.name)?.[1];
+          const verb = NEST_ROUTE_DECORATOR.exec(a.name)?.[1];
           const prefix = nest.props.path ?? nest.args[0];
 
           if (verb)
@@ -459,9 +622,9 @@ export function findInterfaces(
           if (a.name === 'JmsListener') sub('jms', props.destination);
           if (a.name === 'SqsListener') sub('sqs', props.value ?? props.queueNames);
           if (a.name === 'PulsarListener') sub('pulsar', props.topics);
-          if (/^(Incoming|Outgoing)$/.test(a.name))
+          if (REACTIVE_CHANNEL_ANNOTATION.test(a.name))
             smallrye(s, fn.line, a.name === 'Incoming' ? 'incoming' : 'outgoing', str(props.value, s).value);
-        } else if (file.lang === 'typescript' && /^(MessagePattern|EventPattern)$/.test(a.name))
+        } else if (file.lang === 'typescript' && NEST_MESSAGE_PATTERN.test(a.name))
           sub(nestTransport(file), a.args[0]);
       }
     }
@@ -493,9 +656,7 @@ export function findInterfaces(
     for (const g of ix.files)
       if (g.project === f.project)
         for (const u of [g.top, ...g.functions, ...g.types.flatMap((t) => t.methods)]) {
-          const m = /Transport\.(\w+)/.exec(
-            u.body + u.calls.map((c) => c.args.map((a) => a.text).join()).join(),
-          );
+          const m = NEST_TRANSPORT.exec(u.body + u.calls.map((c) => c.args.map((a) => a.text).join()).join());
 
           if (m) return m[1] === 'RMQ' ? 'rabbitmq' : m[1].toLowerCase();
         }
@@ -526,7 +687,7 @@ export function findInterfaces(
     const { file, fn, type } = s;
 
     const scopeOf = (c: Call): Scope => {
-      const root = /^[\w$]+/.exec(c.recv ?? '')?.[0];
+      const root = LEADING_IDENTIFIER.exec(c.recv ?? '')?.[0];
       const holder = Object.entries(fn.locals).find(([, l]) => c.start >= l.start && c.end <= l.end)?.[0];
 
       return {
@@ -541,23 +702,20 @@ export function findInterfaces(
     const local = (name: string) => fn.locals[name] ?? file.top.locals[name];
 
     if (file.lang === 'typescript') {
-      const web = imports(file, /^(express|fastify|hono|koa|@koa\/router|koa-router|@fastify|hono\/)/);
+      const web = imports(file, WEB_PACKAGE);
 
-      const httpLib = imports(
-        file,
-        /^(axios|got|ky|undici|node-fetch|superagent|@angular\/common\/http|@nestjs\/axios|node:https?|https?)$/,
-      );
+      const httpLib = imports(file, HTTP_CLIENT_PACKAGE);
 
       const isRouter = (recv: string | undefined) => {
         const id = lastId(recv);
         const l = local(id)?.text;
 
-        if (l && /\b(express|Router|fastify|Fastify|Hono|Koa|KoaRouter)\s*(<[^>]*>)?\(/.test(l)) return true;
+        if (l && ROUTER_CREATION.test(l)) return true;
         const p = fn.params.find((x) => x.name === id)?.type;
 
-        if (p && /Router|Express|Application|FastifyInstance|Hono/.test(p)) return true;
+        if (p && ROUTER_TYPE.test(p)) return true;
 
-        return web && !l?.includes('axios') && /^(app|router|server|fastify|\w*[rR]outer|\w*App)$/.test(id);
+        return web && !l?.includes('axios') && ROUTER_NAME.test(id);
       };
 
       /** Instance axios et son baseURL éventuel. */
@@ -566,7 +724,7 @@ export function findInterfaces(
 
         const inRange = (u: Fn, a: number, b: number) => {
           const c = u.calls.find(
-            (x) => x.name === 'create' && /^axios$/i.test(x.recv ?? '') && x.start >= a && x.end <= b,
+            (x) => x.name === 'create' && AXIOS.test(x.recv ?? '') && x.start >= a && x.end <= b,
           );
 
           return (
@@ -594,10 +752,10 @@ export function findInterfaces(
 
         const init = type?.fields.find((f) => f.name === id)?.init;
 
-        if (/^axios\.create/i.test(init ?? '')) {
+        if (AXIOS_CREATION.test(init ?? '')) {
           const c = type!.methods
             .find((m) => m.name === '<init>')
-            ?.calls.find((x) => /^axios$/i.test(x.recv ?? '') && x.name === 'create');
+            ?.calls.find((x) => AXIOS.test(x.recv ?? '') && x.name === 'create');
 
           return {
             base: c?.args[0]?.props?.baseURL
@@ -619,8 +777,7 @@ export function findInterfaces(
 
         if (l) {
           const c = target!.top.calls.find(
-            (x) =>
-              x.name === 'create' && /^axios$/i.test(x.recv ?? '') && x.start >= l.start && x.end <= l.end,
+            (x) => x.name === 'create' && AXIOS.test(x.recv ?? '') && x.start >= l.start && x.end <= l.end,
           );
 
           if (c)
@@ -639,14 +796,14 @@ export function findInterfaces(
         const [a0, a1] = c.args;
 
         if (c.recv && (VERBS.test(c.name) || c.name === 'all')) {
-          const chain = /\.route\((['"`])(.*?)\1\)/.exec(c.recv);
+          const chain = ROUTE_CALL.exec(c.recv);
 
           if (chain && web) {
             routes.push({
               call: c,
               s,
               line: c.line,
-              scope: { ...scopeOf(c), vars: [/^\w+/.exec(c.recv)![0], fn.name] },
+              scope: { ...scopeOf(c), vars: [LEADING_WORD.exec(c.recv)![0], fn.name] },
               tech: 'Express',
               method: c.name,
               path: chain[2],
@@ -659,12 +816,12 @@ export function findInterfaces(
           if (a0?.str && c.args.length >= 2 && isRouter(c.recv)) {
             const p = str(a0, s).value;
 
-            if (/^(\/|\*|$|\{)/.test(p)) {
-              const tech = imports(file, /fastify/)
+            if (ROUTE_PATH.test(p)) {
+              const tech = imports(file, FASTIFY_PACKAGE)
                 ? 'Fastify'
-                : imports(file, /^hono/)
+                : imports(file, HONO_PACKAGE)
                   ? 'Hono'
-                  : imports(file, /koa/)
+                  : imports(file, KOA_PACKAGE)
                     ? 'Koa'
                     : 'Express';
 
@@ -679,7 +836,7 @@ export function findInterfaces(
                 tech,
                 method: c.name === 'all' ? 'any' : c.name,
                 path: p,
-                handler: /^[\w.]+$/.test(h) ? h : undefined,
+                handler: HANDLER_REFERENCE.test(h) ? h : undefined,
                 payload: {},
               });
 
@@ -692,19 +849,15 @@ export function findInterfaces(
             const id = lastId(c.recv);
             const ft = type?.fields.find((f) => f.name === id)?.type ?? '';
 
-            if (
-              inst ||
-              /HttpClient|HttpService|Axios|Got\b/.test(ft) ||
-              (httpLib && /^(axios|got|ky|superagent|request|undici)$|[hH]ttp|[aA]xios/.test(id))
-            )
+            if (inst || HTTP_CLIENT_TYPE.test(ft) || (httpLib && HTTP_CLIENT_NAME.test(id)))
               client(
                 s,
                 c.line,
-                /HttpService/.test(ft)
+                NEST_HTTP_SERVICE.test(ft)
                   ? 'HttpService'
-                  : /HttpClient/.test(ft)
+                  : ANGULAR_HTTP_CLIENT.test(ft)
                     ? 'HttpClient'
-                    : inst || /axios/i.test(id)
+                    : inst || AXIOS_NAME.test(id)
                       ? 'axios'
                       : id,
                 c.name,
@@ -734,7 +887,7 @@ export function findInterfaces(
         if (!c.recv && c.name === 'fetch' && a0 && !users.length)
           client(s, c.line, 'fetch', verbOf(a1, s), str(a0, s));
 
-        if (!c.recv && /^(axios|got|ky)$/.test(c.name) && a0) {
+        if (!c.recv && HTTP_CLIENT_FUNCTION.test(c.name) && a0) {
           const o = a0.props ?? a1?.props;
 
           client(
@@ -761,15 +914,15 @@ export function findInterfaces(
         // Montages : app.use('/x', router) ; fastify.register(plugin, { prefix }) ; app.route('/x', sub)
         const isReg = c.name === 'register';
 
-        if (/^(use|register|route)$/.test(c.name) && c.args.length && isRouter(c.recv)) {
+        if (ROUTER_MOUNT.test(c.name) && c.args.length && isRouter(c.recv)) {
           const prefix = isReg
             ? str(a1?.props?.prefix, s).value
-            : c.args.length > 1 && a0.str && /^\//.test(str(a0, s).value)
+            : c.args.length > 1 && a0.str && LEADING_SLASH.test(str(a0, s).value)
               ? str(a0, s).value
               : '';
 
           const t = isReg ? a0 : c.args[c.args.length - 1];
-          const name = /^([\w$]+)/.exec(t.text)?.[1];
+          const name = LEADING_REFERENCE.exec(t.text)?.[1];
 
           if (name) {
             const imp = file.imports.find((i) => i.local === name);
@@ -791,14 +944,14 @@ export function findInterfaces(
                 target: {
                   file: tf?.path ?? file.path,
                   names,
-                  range: /=>|^function/.test(t.text) ? [t.start, t.end] : undefined,
+                  range: INLINE_FUNCTION.test(t.text) ? [t.start, t.end] : undefined,
                 },
               });
           }
         }
 
         // --- Messagerie
-        const kafka = imports(file, /kafka/i) || /producer|consumer/i.test(c.recv ?? '');
+        const kafka = imports(file, KAFKA_PACKAGE) || KAFKA_CLIENT_NAME.test(c.recv ?? '');
 
         if (c.name === 'send' && kafka && a0?.props?.topic)
           msg(s, c.line, 'publish', 'kafka', str(a0.props.topic, s));
@@ -811,36 +964,25 @@ export function findInterfaces(
           );
         const field = type?.fields.find((f) => f.name === lastId(c.recv));
 
-        if (
-          /^(emit|send)$/.test(c.name) &&
-          a0?.str &&
-          field &&
-          /Client(Kafka|Proxy|RMQ|Nats)/.test(field.type)
-        )
+        if (NEST_CLIENT_METHOD.test(c.name) && a0?.str && field && NEST_CLIENT_TYPE.test(field.type))
           msg(s, c.line, 'publish', nestTransport(file), str(a0, s));
-        if (imports(file, /^amqplib/)) amqp(s, c);
-        if (imports(file, /^nats$|^@nats-io/) && /^(publish|request|subscribe)$/.test(c.name) && a0?.str)
+        if (imports(file, AMQP_PACKAGE)) amqp(s, c);
+        if (imports(file, NATS_PACKAGE) && NATS_METHOD.test(c.name) && a0?.str)
           msg(s, c.line, c.name === 'subscribe' ? 'subscribe' : 'publish', 'nats', str(a0, s));
-        if (imports(file, /^i?oredis$|^redis$/) && /^p?(publish|subscribe)$/i.test(c.name) && a0?.str)
-          msg(s, c.line, /publish/i.test(c.name) ? 'publish' : 'subscribe', 'redis', str(a0, s));
-        if (imports(file, /^mqtt/) && /^(publish|subscribe)$/.test(c.name) && a0?.str)
+        if (imports(file, REDIS_PACKAGE) && REDIS_PUBSUB_METHOD.test(c.name) && a0?.str)
+          msg(s, c.line, PUBLISH_METHOD.test(c.name) ? 'publish' : 'subscribe', 'redis', str(a0, s));
+        if (imports(file, MQTT_PACKAGE) && PUBSUB_METHOD.test(c.name) && a0?.str)
           msg(s, c.line, c.name as 'publish' | 'subscribe', 'mqtt', str(a0, s));
-        if (c.isNew && imports(file, /^bull(mq)?$/) && /^(Queue|Worker)$/.test(c.name) && a0?.str)
+        if (c.isNew && imports(file, BULL_PACKAGE) && BULL_CLASS.test(c.name) && a0?.str)
           msg(s, c.line, c.name === 'Queue' ? 'publish' : 'subscribe', 'bullmq', str(a0, s));
-        if (
-          c.isNew &&
-          /^(SendMessage|SendMessageBatch|ReceiveMessage)Command$/.test(c.name) &&
-          a0?.props?.QueueUrl
-        )
+        if (c.isNew && SQS_COMMAND.test(c.name) && a0?.props?.QueueUrl)
           msg(s, c.line, c.name[0] === 'S' ? 'publish' : 'subscribe', 'sqs', str(a0.props.QueueUrl, s));
         if (c.isNew && c.name === 'PublishCommand' && a0?.props?.TopicArn)
           msg(s, c.line, 'publish', 'sns', str(a0.props.TopicArn, s));
       }
     }
 
-    if (
-      file.lang === 'typescript' ? imports(file, /^(node:)?https?2?$/) : fn.name === 'shouldInterceptRequest'
-    )
+    if (file.lang === 'typescript' ? imports(file, NODE_HTTP_PACKAGE) : fn.name === 'shouldInterceptRequest')
       for (const r of written(fn)) {
         now = { range: r.range };
         http(s, r.line, 'server', file.lang === 'java' ? 'WebView' : 'Node', r.method, r.path);
@@ -863,7 +1005,7 @@ export function findInterfaces(
           .map((c) => ix.str(c.args[0].str, file, u, type)),
       )[0];
 
-      const stream = imports(file, /kafka\.streams/);
+      const stream = imports(file, KAFKA_STREAMS_PACKAGE);
 
       for (const c of fn.calls) {
         now = { call: c };
@@ -871,27 +1013,21 @@ export function findInterfaces(
         const recv = c.recv ?? '';
 
         if (REST[c.name] && a0) client(s, c.line, 'RestTemplate', REST[c.name], str(a0, s));
-        else if (c.name === 'exchange' && a1 && /HttpMethod\./.test(a1.text))
+        else if (c.name === 'exchange' && a1 && HTTP_METHOD_CONSTANT.test(a1.text))
           client(s, c.line, 'RestTemplate', a1.text.split('.').pop()!, str(a0, s));
-        else if (/^(put|delete)$/.test(c.name) && /rest/i.test(recv) && a0?.str)
+        else if (REST_TEMPLATE_VOID_METHOD.test(c.name) && REST_CLIENT_NAME.test(recv) && a0?.str)
           client(s, c.line, 'RestTemplate', c.name, str(a0, s));
-        else if (
-          c.name === 'uri' &&
-          a0?.str &&
-          /\.(get|post|put|delete|patch|head)\(\)$|\.method\(HttpMethod\.\w+\)$/.test(recv)
-        ) {
-          const v =
-            /\.(get|post|put|delete|patch|head)\(\)$/.exec(recv)?.[1] ??
-            /HttpMethod\.(\w+)\)$/.exec(recv)![1];
+        else if (c.name === 'uri' && a0?.str && WEB_CLIENT_CHAIN.test(recv)) {
+          const v = WEB_CLIENT_METHOD.exec(recv)?.[1] ?? WEB_CLIENT_METHOD_CONSTANT.exec(recv)![1];
 
           client(s, c.line, 'WebClient', v, str(a0, s), baseCall);
         } else if (
           c.name === 'create' &&
           recv === 'URI' &&
-          imports(file, /^java\.net/) &&
-          fn.calls.some((x) => x.name === 'newBuilder' && /HttpRequest/.test(x.recv ?? ''))
+          imports(file, JAVA_NET_PACKAGE) &&
+          fn.calls.some((x) => x.name === 'newBuilder' && JAVA_HTTP_REQUEST.test(x.recv ?? ''))
         ) {
-          const v = fn.calls.find((x) => /^(GET|POST|PUT|DELETE|method)$/.test(x.name));
+          const v = fn.calls.find((x) => JAVA_REQUEST_METHOD.test(x.name));
 
           client(
             s,
@@ -900,9 +1036,9 @@ export function findInterfaces(
             v?.name === 'method' ? str(v.args[0], s).value : (v?.name ?? 'GET'),
             str(a0, s),
           );
-        } else if (c.name === 'url' && imports(file, /okhttp3/) && a0?.str) {
+        } else if (c.name === 'url' && imports(file, OKHTTP_PACKAGE) && a0?.str) {
           const v = fn.calls.find(
-            (x) => /^(get|post|put|delete|patch)$/.test(x.name) && /Builder|builder/.test(x.recv ?? ''),
+            (x) => LOWERCASE_HTTP_METHOD.test(x.name) && REQUEST_BUILDER.test(x.recv ?? ''),
           );
 
           client(s, c.line, 'OkHttp', v?.name ?? 'GET', str(a0, s));
@@ -913,11 +1049,7 @@ export function findInterfaces(
           fn.params.find((p) => p.name === lastId(recv))?.type ??
           '';
 
-        if (
-          c.name === 'send' &&
-          /KafkaTemplate|KafkaOperations/.test(rt || recv.replace(/^k/, 'K')) &&
-          a0?.str
-        )
+        if (c.name === 'send' && KAFKA_TEMPLATE_TYPE.test(rt || recv.replace(LEADING_K, 'K')) && a0?.str)
           msg(
             s,
             c.line,
@@ -927,64 +1059,58 @@ export function findInterfaces(
             contract(s, payloadType(s, c.args[c.args.length - 1]), undefined),
           );
         if (c.isNew && c.name === 'ProducerRecord' && a0?.str) msg(s, c.line, 'publish', 'kafka', str(a0, s));
-        if (c.name === 'subscribe' && imports(file, /kafka\.clients/) && a0)
+        if (c.name === 'subscribe' && imports(file, KAFKA_CLIENTS_PACKAGE) && a0)
           many(a0, s).forEach((t) => msg(s, c.line, 'subscribe', 'kafka', t));
         if (stream && c.name === 'stream' && a0?.str) msg(s, c.line, 'subscribe', 'kafka', str(a0, s));
         if (stream && c.name === 'to' && a0?.str) msg(s, c.line, 'publish', 'kafka', str(a0, s));
 
-        if (
-          /^(convertAndSend|convertSendAndReceive|send)$/.test(c.name) &&
-          /Rabbit|Amqp/i.test(rt || recv) &&
-          a0?.str
-        ) {
+        if (TEMPLATE_SEND_METHOD.test(c.name) && RABBIT_TYPE.test(rt || recv) && a0?.str) {
           if (c.args.length >= 3)
             msg(s, c.line, 'publish', 'rabbitmq', str(a1, s), { exchange: str(a0, s).value });
           else msg(s, c.line, 'publish', 'rabbitmq', str(a0, s));
         }
 
-        if (c.name === 'convertAndSend' && /Jms/i.test(rt || recv))
+        if (c.name === 'convertAndSend' && JMS_TYPE.test(rt || recv))
           msg(s, c.line, 'publish', 'jms', str(a0, s));
-        if (/^send/.test(c.name) && /SqsTemplate/.test(rt) && a0?.str)
+        if (SEND_PREFIX.test(c.name) && SQS_TEMPLATE_TYPE.test(rt) && a0?.str)
           msg(s, c.line, 'publish', 'sqs', str(a0, s));
       }
     }
 
     if (file.lang === 'rust') {
-      const actix = imports(file, /^(actix_web|rocket)/);
+      const actix = imports(file, RUST_MACRO_WEB_PACKAGE);
 
       for (const a of fn.annotations)
-        if (VERBS.test(a.name) && (actix || /actix_web::|rocket::/.test(a.text)) && a.args[0]?.str)
+        if (VERBS.test(a.name) && (actix || RUST_MACRO_WEB_PATH.test(a.text)) && a.args[0]?.str)
           routes.push({
             s,
             line: fn.line,
             scope: { file: file.path, start: -1, vars: [fn.name] },
-            tech: imports(file, /^rocket/) ? 'Rocket' : 'actix-web',
+            tech: imports(file, ROCKET_PACKAGE) ? 'Rocket' : 'actix-web',
             method: a.name,
             path: str(a.args[0], s).value,
             handler: fn.name,
             payload: rustContract(s, fn),
           });
-      const web = imports(file, /^(axum|actix_web|rocket|poem)/);
+      const web = imports(file, RUST_WEB_PACKAGE);
 
       // `reqwest::get(…)` s'écrit souvent en chemin complet, sans `use`.
       const reqw =
-        imports(file, /^(reqwest|ureq|surf)/) ||
-        fn.calls.some((c) => /^(reqwest|ureq|surf)\b/.test(c.recv ?? ''));
+        imports(file, RUST_HTTP_CLIENT_PACKAGE) ||
+        fn.calls.some((c) => RUST_HTTP_CLIENT_CALL.test(c.recv ?? ''));
 
       for (const c of fn.calls) {
         now = { call: c };
         const [a0, a1] = c.args;
         const recv = c.recv ?? '';
-        const scoped = /^(?:web::)?scope\("([^"]*)"\)/.exec(recv)?.[1];
-        const res = /^(?:web::)?resource\("([^"]*)"\)/.exec(recv)?.[1];
+        const scoped = ACTIX_SCOPE.exec(recv)?.[1];
+        const res = ACTIX_RESOURCE.exec(recv)?.[1];
 
         if (web && c.name === 'route' && (a1 || res !== undefined)) {
           const text = (res !== undefined ? a0 : a1)?.text ?? '';
           const path = res ?? joinPath(scoped ?? '', str(a0, s).value);
 
-          for (const m of text.matchAll(
-            /\b(get|post|put|delete|patch|any)\s*(?:\(\)\s*\.to)?\s*\(\s*([\w:]*)/g,
-          )) {
+          for (const m of text.matchAll(AXUM_METHOD_HANDLER)) {
             const name = m[2].split('::').pop()!;
 
             // `web::me` : le module départage les fonctions homonymes ; `use web::me` aussi.
@@ -1013,7 +1139,7 @@ export function findInterfaces(
               s,
               line: c.line,
               scope: scopeOf(c),
-              tech: imports(file, /^actix/) ? 'actix-web' : 'axum',
+              tech: imports(file, ACTIX_PACKAGE) ? 'actix-web' : 'axum',
               method: m[1],
               path,
               handler: name || undefined,
@@ -1022,16 +1148,14 @@ export function findInterfaces(
           }
         }
 
-        if (web && /^(nest|merge|service|configure|mount|nest_service)$/.test(c.name) && a0) {
-          const withPath = /^(nest|mount|nest_service)$/.test(c.name);
+        if (web && RUST_ROUTER_MOUNT.test(c.name) && a0) {
+          const withPath = RUST_PREFIXED_MOUNT.test(c.name);
           const t = withPath ? a1 : a0;
           const prefix = withPath ? str(a0, s).value : (scoped ?? '');
 
           if (t) {
             const names =
-              t.text
-                .match(/\w+/g)
-                ?.filter((x) => !/^(routes|web|Router|new|scope)$/.test(x) || x === lastId(t.text)) ?? [];
+              t.text.match(WORDS)?.filter((x) => !RUST_ROUTER_WORD.test(x) || x === lastId(t.text)) ?? [];
 
             const l = fn.locals[t.text];
 
@@ -1044,7 +1168,7 @@ export function findInterfaces(
 
             for (const tf of files) {
               // `orders::router()` : le segment de module départage les fonctions homonymes.
-              const mod = /(\w+)::\w+(\(|$)/.exec(t.text)?.[1];
+              const mod = MODULE_FUNCTION.exec(t.text)?.[1];
               const m = ix.byPath.get(tf)!.module;
 
               if (tf !== file.path && mod && mod !== 'crate' && !m.split('::').includes(mod)) continue;
@@ -1062,22 +1186,22 @@ export function findInterfaces(
           }
         }
 
-        if (reqw && VERBS.test(c.name) && a0?.str && /client|http|reqwest|ureq|surf|agent/i.test(recv)) {
+        if (reqw && VERBS.test(c.name) && a0?.str && RUST_HTTP_CLIENT_NAME.test(recv)) {
           const u = str(a0, s);
 
-          if (/\/|\{/.test(u.value)) client(s, c.line, /ureq/.test(recv) ? 'ureq' : 'reqwest', c.name, u);
+          if (SLASH_OR_BRACE.test(u.value))
+            client(s, c.line, UREQ_CRATE.test(recv) ? 'ureq' : 'reqwest', c.name, u);
         }
 
-        if (reqw && c.name === 'request' && a1?.str && /Method::/.test(a0.text))
+        if (reqw && c.name === 'request' && a1?.str && RUST_METHOD_CONSTANT.test(a0.text))
           client(s, c.line, 'reqwest', a0.text.split('::').pop()!, str(a1, s));
-        if (c.name === 'to' && /^(FutureRecord|BaseRecord)/.test(recv))
-          msg(s, c.line, 'publish', 'kafka', str(a0, s));
-        if (c.name === 'subscribe' && imports(file, /rdkafka/) && a0)
+        if (c.name === 'to' && RDKAFKA_RECORD.test(recv)) msg(s, c.line, 'publish', 'kafka', str(a0, s));
+        if (c.name === 'subscribe' && imports(file, RDKAFKA_CRATE) && a0)
           many(a0, s).forEach((t) => msg(s, c.line, 'subscribe', 'kafka', t));
-        if (imports(file, /^lapin/)) amqp(s, c);
-        if (imports(file, /nats/) && /^(publish|request|subscribe|queue_subscribe)$/.test(c.name) && a0?.str)
-          msg(s, c.line, /subscribe/.test(c.name) ? 'subscribe' : 'publish', 'nats', str(a0, s));
-        if (imports(file, /^redis/) && /^(publish|subscribe)$/.test(c.name) && a0?.str)
+        if (imports(file, LAPIN_CRATE)) amqp(s, c);
+        if (imports(file, NATS_CRATE) && RUST_NATS_METHOD.test(c.name) && a0?.str)
+          msg(s, c.line, SUBSCRIBE_METHOD.test(c.name) ? 'subscribe' : 'publish', 'nats', str(a0, s));
+        if (imports(file, REDIS_CRATE) && PUBSUB_METHOD.test(c.name) && a0?.str)
           msg(s, c.line, c.name as 'publish' | 'subscribe', 'redis', str(a0, s));
       }
     }
@@ -1093,7 +1217,7 @@ export function findInterfaces(
   function amqp(s: Site, c: Call) {
     const [a0, a1, a2] = c.args;
 
-    if (/^(publish|basic_publish)$/.test(c.name) && a1) {
+    if (AMQP_PUBLISH_METHOD.test(c.name) && a1) {
       const ex = str(a0, s).value;
       const rk = str(a1, s);
 
@@ -1101,8 +1225,8 @@ export function findInterfaces(
     }
 
     if (c.name === 'sendToQueue' && a0) msg(s, c.line, 'publish', 'rabbitmq', str(a0, s));
-    if (/^(consume|basic_consume)$/.test(c.name) && a0) msg(s, c.line, 'subscribe', 'rabbitmq', str(a0, s));
-    if (/^(bindQueue|queue_bind)$/.test(c.name) && a1)
+    if (AMQP_CONSUME_METHOD.test(c.name) && a0) msg(s, c.line, 'subscribe', 'rabbitmq', str(a0, s));
+    if (AMQP_BIND_METHOD.test(c.name) && a1)
       bindings.push({ queue: str(a0, s).value, exchange: str(a1, s).value, key: a2 ? str(a2, s).value : '' });
   }
 
@@ -1110,19 +1234,19 @@ export function findInterfaces(
     if (!a) return undefined;
 
     return (
-      /^new (\w+)/.exec(a.text)?.[1] ??
+      NEW_TYPE.exec(a.text)?.[1] ??
       s.fn.params.find((p) => p.name === a.text)?.type ??
-      /^new (\w+)/.exec(s.fn.locals[a.text]?.text ?? '')?.[1]
+      NEW_TYPE.exec(s.fn.locals[a.text]?.text ?? '')?.[1]
     );
   }
 
   function rustContract(s: Site, fn: Fn): Partial<InterfacePoint> {
-    const body = fn.params.find((p) => /\bJson\s*</.test(p.type))?.type;
+    const body = fn.params.find((p) => JSON_PARAMETER.test(p.type))?.type;
 
     return contract(
       s,
       body,
-      fn.ret && /Json\s*</.test(fn.ret) ? /Json\s*<([\s\S]*)>/.exec(fn.ret)![1] : undefined,
+      fn.ret && JSON_RETURN.test(fn.ret) ? JSON_RETURN_CONTENT.exec(fn.ret)![1] : undefined,
     );
   }
 
@@ -1135,10 +1259,10 @@ export function findInterfaces(
   >();
 
   for (const [file, src] of tree.readAll(allFiles.filter((f) => f.endsWith('.proto')))) {
-    const clean = src.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ''));
-    const pkg = /^\s*package\s+([\w.]+)/m.exec(clean)?.[1] ?? '';
+    const clean = src.replace(LINE_COMMENT, '').replace(BLOCK_COMMENT, (m) => m.replace(NOT_NEW_LINE, ''));
+    const pkg = PROTO_PACKAGE.exec(clean)?.[1] ?? '';
 
-    for (const m of clean.matchAll(/\bservice\s+(\w+)\s*\{/g)) {
+    for (const m of clean.matchAll(PROTO_SERVICE)) {
       let depth = 1;
       let i = m.index + m[0].length;
       const start = i;
@@ -1146,7 +1270,7 @@ export function findInterfaces(
       for (; i < clean.length && depth; i++) depth += clean[i] === '{' ? 1 : clean[i] === '}' ? -1 : 0;
       const rpcs: Record<string, string> = {};
 
-      for (const r of clean.slice(start, i).matchAll(/rpc\s+(\w+)\s*\(([^)]*)\)\s*returns\s*\(([^)]*)\)/g))
+      for (const r of clean.slice(start, i).matchAll(PROTO_RPC))
         rpcs[`rpc.${r[1]}`] = `${r[2].trim()} → ${r[3].trim()}`;
 
       protos.set(m[1], {
@@ -1178,7 +1302,7 @@ export function findInterfaces(
       const s: Site = { file, fn: file.top, type: t };
 
       for (const e of t.extends) {
-        const n = /(\w+)ImplBase$/.exec(head(e))?.[1];
+        const n = GRPC_BASE_CLASS.exec(head(e))?.[1];
 
         if (n)
           add(s, t.line, {
@@ -1212,15 +1336,14 @@ export function findInterfaces(
       for (const c of s.fn.calls) {
         now = { call: c };
 
-        const stub =
-          /^new(Blocking|Future|BlockingV2)?Stub$/.test(c.name) && /(\w+)Grpc$/.exec(c.recv ?? '')?.[1];
+        const stub = GRPC_STUB_FACTORY.test(c.name) && GRPC_CLASS.exec(c.recv ?? '')?.[1];
 
         if (stub) rpc(s, c.line, 'client', 'grpc-java', stub);
 
         const cl = c.isNew
-          ? /(\w+)Client$/.exec(c.name)?.[1]
-          : s.file.lang === 'rust' && /^(connect|new)$/.test(c.name)
-            ? /(\w+)Client(::<.*>)?$/.exec(c.recv ?? '')?.[1]
+          ? GRPC_NODE_CLIENT.exec(c.name)?.[1]
+          : s.file.lang === 'rust' && RUST_CLIENT_CONSTRUCTOR.test(c.name)
+            ? GRPC_RUST_CLIENT.exec(c.recv ?? '')?.[1]
             : undefined;
 
         if (cl) rpc(s, c.line, 'client', s.file.lang === 'rust' ? 'tonic' : 'grpc-js', cl);
@@ -1230,7 +1353,7 @@ export function findInterfaces(
             c.line,
             'server',
             'grpc-js',
-            /(\w+?)(Service)?(\.service)?$/.exec(c.args[0]?.text ?? '')?.[0].replace(/\.service$/, '') ?? '',
+            NEST_GRPC_SERVICE.exec(c.args[0]?.text ?? '')?.[0].replace(SERVICE_SUFFIX, '') ?? '',
           );
         if (c.name === 'getService' && c.args[0]?.str)
           rpc(s, c.line, 'client', 'NestJS gRPC', str(c.args[0], s).value);
@@ -1257,16 +1380,16 @@ export function findInterfaces(
         p.role !== 'client' ||
         x.file.lang !== 'typescript' ||
         seen.has(x.fn) ||
-        !/^(\/\{\})*\/?$/.test(p.path!)
+        !ONLY_ROOT_OR_PLACEHOLDERS.test(p.path!)
       )
         continue;
       const text = a.props ? (a.props.url?.text ?? '') : a.text;
 
       const index = x.fn.params.findIndex(
         (q) =>
-          new RegExp(`(?<![\\w$.])${q.name.replace(/\W/g, '')}(?![\\w$])`).test(text) &&
-          /path|url|uri|endpoint|href|route|resource/i.test(q.name) &&
-          /^(string.*|)$/.test(q.type),
+          new RegExp(`(?<![\\w$.])${q.name.replace(NON_WORD, '')}(?![\\w$])`).test(text) &&
+          URL_PARAMETER_NAME.test(q.name) &&
+          STRING_OR_UNTYPED.test(q.type),
       );
 
       if (index >= 0) wraps.set(x.fn, { index, tech: p.tech, method: p.method!, open: c.name === 'fetch' });
@@ -1341,11 +1464,11 @@ const NOISE =
 
 const tokens = (s: string) =>
   s
-    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
+    .replace(CAMEL_CASE_BOUNDARY, '$1 $2')
     .toLowerCase()
-    .split(/[^a-z\d]+/)
+    .split(NON_ALPHANUMERIC)
     .filter((t) => t && !NOISE.test(t))
-    .map((t) => t.replace(/s$/, ''));
+    .map((t) => t.replace(PLURAL_S, ''));
 
 export function projectFromHints(projects: Project[], hints: string[], host?: string): Project | undefined {
   const names = projects.map((p) => ({
@@ -1380,9 +1503,9 @@ export const channelMatches = (pattern: string, channel: string, tech: string): 
   if (tech !== 'nats' && tech !== 'mqtt' && tech !== 'rabbitmq') return false;
 
   const re = pattern
-    .split(/[./]/)
+    .split(TOPIC_SEPARATOR)
     .map((s) =>
-      s === '*' || s === '+' ? '[^./]+' : s === '>' || s === '#' ? '.*' : s.replace(/[^\w-]/g, '\\$&'),
+      s === '*' || s === '+' ? '[^./]+' : s === '>' || s === '#' ? '.*' : s.replace(REGEX_SPECIAL, '\\$&'),
     )
     .join('[./]');
 

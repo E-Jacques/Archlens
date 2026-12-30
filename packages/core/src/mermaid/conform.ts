@@ -1,6 +1,13 @@
 import type { Loc, Snapshot } from '../model.ts';
 import type { Diagram } from './parse.ts';
 
+const NON_ALPHANUMERIC = /[^a-z0-9]/g;
+const MARKUP_TAG = /<[^>]*>/g;
+const MESSAGE_PREFIX = /^message /;
+const METHOD_NAME = /([\w$]+)\s*\(/;
+const LAST_NAME = /([\w$]+)\s*$/;
+const TYPE_SUFFIX = /:.*$/;
+
 export interface Deviation {
   key: string;
   kind: 'imprévu' | 'manquant' | 'inconnu';
@@ -14,7 +21,7 @@ export interface Conformity {
   respected: number;
 }
 
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+const norm = (s: string) => s.toLowerCase().replace(NON_ALPHANUMERIC, '');
 
 /** Compare un diagramme d'architecture cible au code réel. */
 export function conform(s: Snapshot, d: Diagram): Conformity {
@@ -51,10 +58,7 @@ function modules(s: Snapshot, d: Diagram): Conformity {
   const label = new Map<string, string>();
 
   for (const n of [...d.nodes, ...d.groups]) {
-    const first = n.label
-      .split('\n')[0]
-      .replace(/<[^>]*>/g, '')
-      .trim();
+    const first = n.label.split('\n')[0].replace(MARKUP_TAG, '').trim();
 
     label.set(n.id, first);
     const e = elements.get(norm(first)) ?? elements.get(norm(n.id));
@@ -142,7 +146,7 @@ function modules(s: Snapshot, d: Diagram): Conformity {
     if (!known.has(a) || !known.has(b) || wanted.has(k) || a === b) continue;
     // Un lien par message direct est couvert si le canal intermédiaire est dessiné.
     if (
-      /^message /.test(v.how) &&
+      MESSAGE_PREFIX.test(v.how) &&
       !v.how.includes(', ') &&
       s.links.some(
         (l) =>
@@ -190,7 +194,7 @@ function classes(s: Snapshot, d: Diagram): Conformity {
     res.matched.push({ node: n.label, element: t.id });
 
     for (const m of n.members) {
-      const name = /([\w$]+)\s*\(/.exec(m)?.[1] ?? /([\w$]+)\s*$/.exec(m.replace(/:.*$/, ''))?.[1];
+      const name = METHOD_NAME.exec(m)?.[1] ?? LAST_NAME.exec(m.replace(TYPE_SUFFIX, ''))?.[1];
 
       if (!name || m.startsWith('…') || t.variants.includes(name)) continue;
       if (

@@ -2,8 +2,10 @@
 import type { TypeDecl } from '../../model.ts';
 import type { Act, Ctx, View, ViewAdapter } from '../ports.ts';
 
+const CAMEL_CASE_BOUNDARY = /([a-z\d])([A-Z])/g;
+
 const words = (s: string) => {
-  const t = s.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase();
+  const t = s.replace(CAMEL_CASE_BOUNDARY, '$1 $2').toLowerCase();
 
   return t[0].toUpperCase() + t.slice(1);
 };

@@ -23,6 +23,12 @@ import type { Diagram } from '../mermaid/parse.ts';
 import type { RawChange } from '../source/tree.ts';
 import { audit, projectName, type KeyedFinding } from './audit.ts';
 
+const OPTIONAL_TYPE = /\?$|Option|Optional/;
+const LAST_WORD = /[A-Z][a-z]+$/;
+
+const BUILD_FILE =
+  /(^|\/)(pom\.xml|Cargo\.toml|package\.json|project\.json|nx\.json|(build|settings)\.gradle(\.kts)?|tsconfig[\w.-]*\.json|pnpm-workspace\.yaml|(docker-)?compose[\w.-]*\.ya?ml|archlens\.json|\.?eslint.*)$/;
+
 export interface FileChange extends RawChange {
   project: string;
   /** `structure` : à lire. `interne` : aucun effet visible hors du fichier. */
@@ -312,7 +318,7 @@ export function review(
     for (const [k, v] of Object.entries(n.shape))
       if (!(k in p.shape)) {
         details.push(`+ ${k} : ${v}`);
-        if (k.startsWith('requête') && !/\?$|Option|Optional/.test(v)) breaking = true;
+        if (k.startsWith('requête') && !OPTIONAL_TYPE.test(v)) breaking = true;
       }
 
     if (!details.length) continue;
@@ -597,7 +603,7 @@ export function review(
       ),
     );
 
-    const suffix = /[A-Z][a-z]+$/.exec(t.name)?.[0];
+    const suffix = LAST_WORD.exec(t.name)?.[0];
 
     const fam =
       suffix && suffix !== t.name ? mates.filter((o) => o.name.endsWith(suffix) && o.name !== suffix) : [];
@@ -669,11 +675,7 @@ export function review(
     const f: FileChange = { ...c, project: proj.id, impact: 'autre', reasons: [], weight: 0 };
 
     if (!isSource(c.path)) {
-      if (
-        /(^|\/)(pom\.xml|Cargo\.toml|package\.json|project\.json|nx\.json|(build|settings)\.gradle(\.kts)?|tsconfig[\w.-]*\.json|pnpm-workspace\.yaml|(docker-)?compose[\w.-]*\.ya?ml|archlens\.json|\.?eslint.*)$/.test(
-          c.path,
-        )
-      ) {
+      if (BUILD_FILE.test(c.path)) {
         f.impact = 'build';
         f.weight = 3;
 

@@ -14,9 +14,24 @@ import type {
   TypeKind,
 } from '../model.ts';
 
+const COMMENT_NODE = /^(?:line_|block_)?comment$/;
+const COMMENT_START = /\/[/*]/;
+const LINE_BREAK = /\s*\n\s*/g;
+const MEMBER_DOT = / ?\.\s*(?=\w)/g;
+const BLANKS = /\s+/g;
+const PARENTHESIZED = /^\((.*)\)$/;
+const COMMENT_SUFFIX = /comment$/;
+const SWITCH_BRANCH = /^(switch_case|switch_default|switch_block_statement_group|switch_rule|match_arm)$/;
+const CASE_KEYWORD = /^case\s+/;
+const DEFAULT_CASE = /^(default|_)$/;
+const FINAL_SEMICOLON = /;$/;
+const UPPERCASE_START = /^[A-Z]/;
+const TYPE_COLON = /^:\s*/;
+const TYPE_OR_ANNOTATION = /type|annotation/;
+
 export type N = Node;
 
-const isNote = (n: N): boolean => /^(?:line_|block_)?comment$/.test(n.type);
+const isNote = (n: N): boolean => COMMENT_NODE.test(n.type);
 
 /** Les enfants qui portent du code. Un commentaire peut se glisser partout dans l'arbre : il n'est jamais un enfant. */
 export const kids = (n: N | null | undefined): N[] =>
@@ -30,7 +45,7 @@ export const lit = (s: string): Str => [{ lit: s }];
 
 /** Le texte d'un nœud, sans les commentaires qu'il contient. */
 function bareText(n: N): string {
-  if (!/\/[/*]/.test(n.text)) return n.text;
+  if (!COMMENT_START.test(n.text)) return n.text;
   let out = '';
   let at = n.startIndex;
 
@@ -45,12 +60,7 @@ function bareText(n: N): string {
 
 /** Texte compact : sans commentaires, sans retours ligne ni blancs autour des points d'une chaîne fluide. */
 export const compact = (n: N | null | undefined, max = 600): string =>
-  n
-    ? bareText(n)
-        .replace(/\s*\n\s*/g, ' ')
-        .replace(/ ?\.\s*(?=\w)/g, '.')
-        .slice(0, max)
-    : '';
+  n ? bareText(n).replace(LINE_BREAK, ' ').replace(MEMBER_DOT, '.').slice(0, max) : '';
 
 export const emptyFn = (name: string, kind: Fn['kind'], n: N): Fn => ({
   name,
@@ -139,8 +149,8 @@ export const LOOP_CALLS = new Set([
 
 const short = (n: N | null | undefined): string => {
   const t = compact(n)
-    .replace(/\s+/g, ' ')
-    .replace(/^\((.*)\)$/, (all, x: string) => (balanced(x) ? x : all));
+    .replace(BLANKS, ' ')
+    .replace(PARENTHESIZED, (all, x: string) => (balanced(x) ? x : all));
 
   return t.length > 90 ? `${t.slice(0, 89)}…` : t;
 };
@@ -172,7 +182,7 @@ function flow(n: N, fn: Fn): void {
   };
 
   const inner = (x: N | null) =>
-    x?.type === 'else_clause' ? (kids(x).find((k) => !/comment$/.test(k.type)) ?? null) : x;
+    x?.type === 'else_clause' ? (kids(x).find((k) => !COMMENT_SUFFIX.test(k.type)) ?? null) : x;
 
   switch (n.type) {
     case 'if_statement':
@@ -204,8 +214,7 @@ function flow(n: N, fn: Fn): void {
       const on = short(fld(n, 'value') ?? fld(n, 'condition'));
 
       for (const c of kids(fld(n, 'body'))) {
-        if (!/^(switch_case|switch_default|switch_block_statement_group|switch_rule|match_arm)$/.test(c.type))
-          continue;
+        if (!SWITCH_BRANCH.test(c.type)) continue;
 
         const mark =
           c.type === 'switch_case'
@@ -214,9 +223,9 @@ function flow(n: N, fn: Fn): void {
               ? fld(c, 'pattern')
               : kids(c).find((k) => k.type === 'switch_label');
 
-        const text = short(mark).replace(/^case\s+/, '');
+        const text = short(mark).replace(CASE_KEYWORD, '');
 
-        add('si', n.startIndex, !text || /^(default|_)$/.test(text) ? '' : `${on} : ${text}`, c);
+        add('si', n.startIndex, !text || DEFAULT_CASE.test(text) ? '' : `${on} : ${text}`, c);
       }
 
       return;
@@ -235,7 +244,7 @@ function flow(n: N, fn: Fn): void {
     case 'while_expression':
     case 'do_statement':
     case 'loop_expression': {
-      const c = short(fld(n, 'condition')).replace(/;$/, '');
+      const c = short(fld(n, 'condition')).replace(FINAL_SEMICOLON, '');
 
       return add('boucle', n.startIndex, c ? `tant que ${c}` : 'répéter', fld(n, 'body'));
     }
@@ -259,7 +268,8 @@ export function collect(root: N | null, fn: Fn, hooks: BodyHooks): void {
   while (stack.length) {
     const n = stack.pop()!;
 
-    if ((n.type === 'type_identifier' || n.type === 'identifier') && /^[A-Z]/.test(n.text)) refs.add(n.text);
+    if ((n.type === 'type_identifier' || n.type === 'identifier') && UPPERCASE_START.test(n.text))
+      refs.add(n.text);
     flow(n, fn);
     if (hooks.visit(n, fn) === false) continue;
     const c = n.namedChildren;
@@ -277,7 +287,7 @@ export const mkLocal = (n: N, h: BodyHooks, type?: N | null): Local => ({
   str: h.str(n),
   start: n.startIndex,
   end: n.endIndex,
-  ...(type ? { type: compact(type).replace(/^:\s*/, '') } : {}),
+  ...(type ? { type: compact(type).replace(TYPE_COLON, '') } : {}),
 });
 
 export const mkCall = (n: N, name: string, recv: string | undefined, args: Arg[], isNew = false): Call => ({
@@ -314,6 +324,6 @@ export const identsIn = (n: N): string[] => {
   if (n.type === 'identifier' || n.type === 'shorthand_property_identifier_pattern') return [n.text];
 
   return kids(n)
-    .filter((k) => !/type|annotation/.test(k.type))
+    .filter((k) => !TYPE_OR_ANNOTATION.test(k.type))
     .flatMap(identsIn);
 };

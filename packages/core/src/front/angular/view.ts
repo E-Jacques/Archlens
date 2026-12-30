@@ -4,6 +4,64 @@ import * as P from '../../posix.ts';
 import type { Act, Ctx, Show, View, ViewAdapter } from '../ports.ts';
 import { parseTemplate, type Block, type Piece, type Tag, type Text } from './template.ts';
 
+const CAMEL_CASE_BOUNDARY = /([a-z\d])([A-Z])/g;
+const QUESTION_MARK = /\?/;
+const TERNARY_STRING = /[?:]\s*'([^']+)'/g;
+const OUTER_QUOTES = /^['"`]|['"`]$/g;
+
+const STRING_OR_NAME =
+  /('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`)|(?<![\w$.])(?:this\.)?([A-Za-z_$][\w$]*)/g;
+
+const OBJECT_POSITION = /([{,(])\s*$/;
+const OBJECT_KEY_COLON = /^\s*:/;
+const INSIDE_OBJECT = /\{[^}]*$/;
+const TERNARY = /\?[^?.]/;
+const TERNARY_WITH_STRING = /\?\s*['"]/;
+const DOUBLE_QUOTES = /"/g;
+const TEMPLATE_STRING = /^`.*`$/;
+const TEMPLATE_HOLE = /\$\{.*?\}/g;
+const STRING_CONCATENATION = /^\s*'|\+\s*'/;
+const PLUS = /\s*\+\s*/;
+const SINGLE_QUOTED = /^'([^']*)'$/;
+const REPEATED_ELLIPSIS = /…(\s*…)+/g;
+const PIPE = /(?<!\|)\|(?!\|)\s*[\w$]+(\s*:\s*)?/g;
+const INTERPOLATION = /\{\{(.*?)\}\}/g;
+const ICON_TAG = /^(mat-)?icon$|-icon$/i;
+const BLANKS = /\s+/g;
+const TRANSPARENT_BLOCK = /^(for|if)$/;
+const ICON_LIKE_TAG = /icon/i;
+const LIGATURE_NAME = /^[a-z_\d]+$/;
+const ACTION_TAG = /button|^a$|item|label|chip|segment|option|tab|link|summary/i;
+const LETTER_OR_DIGIT = /[\p{L}\d]/u;
+const INTERPOLATED_REFERENCE = /\{\{\s*([\w$.()]+)/g;
+const IDENTIFIERS = /[A-Za-z_$][\w$]*/g;
+const BUTTON_TAG = /button/i;
+const FOR_MICROSYNTAX = /let\s+(\w+)\s+of\s+([^;]+)/;
+const AS_ALIAS = /\bas\s+(\w+)/;
+const AS_CLAUSE = /\bas\s+\w+/;
+const REFERENCE_OR_LET = /^#|^let-/;
+const COMPONENT_SUFFIX = /Component$/;
+const EVENT_BINDING = /^\((?!\()([\w.@-]+)\)$/;
+const TWO_WAY_BINDING = /^\[\(([\w.-]+)\)\]$/;
+const PROPERTY_BINDING = /^\[(?!\()([\w.@-]+)\]$/;
+const ROUTE_ARRAY = /^\[\s*['"]\.{0,2}\//;
+const HREF = /^href$/;
+const ABSOLUTE_PATH = /^\/(?!\/)/;
+const EVENT_CONTROL_CALL = /^\$event\.(stop|prevent)\w+\(\)$/;
+const CALLED_MEMBER = /([\w$]+)?\.?\b([\w$]+)\(/;
+const WRITE_METHOD = /^(set|emit|update|next|toggle)$/;
+const SUBMIT_EVENT = /submit/i;
+const ICON_VARIANT = /-(outline|sharp|filled)$/;
+const DASHES = /[-_]/g;
+const OUTER_BRACKETS = /^\[|\]$/g;
+const BINDING_SIGIL = /^[(*#]/;
+const MEMBER_OR_CALL = /[.(]/;
+const IGNORED_ATTRIBUTE = /^(class|style|track|formControl\w*|formGroup\w*|breakpoints|initialBreakpoint)\b/;
+const INTERPOLATION_START = /\{\{/;
+const FOR_BLOCK = /^\s*(\w+)\s+of\s+(.+?)(;|$)/;
+const CONDITION_BLOCK = /^(if|else if|switch|case)$/;
+const BLOCK_ALIAS = /;\s*as\s+/;
+
 const isTag = (p: Piece): p is Tag => 'tag' in p;
 const isText = (p: Piece): p is Text => 'text' in p;
 
@@ -12,14 +70,14 @@ export const component = (t: TypeDecl) =>
 const short = (s: string, n = 46) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
 const words = (s: string) => {
-  const t = s.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase();
+  const t = s.replace(CAMEL_CASE_BOUNDARY, '$1 $2').toLowerCase();
 
   return t[0].toUpperCase() + t.slice(1);
 };
 
 /** `{{ ouvert ? 'Fermer' : 'Ouvrir' }}` se lit « Fermer / Ouvrir ». */
 const either = (e: string) =>
-  (/\?/.test(e) ? [...e.matchAll(/[?:]\s*'([^']+)'/g)].map((m) => m[1]).join(' / ') : '') || '…';
+  (QUESTION_MARK.test(e) ? [...e.matchAll(TERNARY_STRING)].map((m) => m[1]).join(' / ') : '') || '…';
 
 const selectors = new WeakMap<object, Map<string, TypeDecl[]>>();
 
@@ -31,7 +89,7 @@ function childOf(cx: Ctx, tag: Tag, from: TypeDecl): TypeDecl | undefined {
     m = new Map();
 
     for (const t of cx.ix.types)
-      for (const s of (component(t)?.props.selector?.text ?? '').replace(/^['"`]|['"`]$/g, '').split(',')) {
+      for (const s of (component(t)?.props.selector?.text ?? '').replace(OUTER_QUOTES, '').split(',')) {
         const k = s.trim();
 
         if (k) (m.get(k) ?? m.set(k, []).get(k)!).push(t);
@@ -64,19 +122,17 @@ type Scope = Map<string, string>;
 
 /** `item.id` avec `item` tiré de `items()` → `(this.items()).id`. */
 function rewrite(expr: string, scope: Scope, has: (n: string) => boolean): string {
-  return expr.replace(
-    /('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`)|(?<![\w$.])(?:this\.)?([A-Za-z_$][\w$]*)/g,
-    (all, str: string | undefined, id: string, at: number) => {
-      if (str) return str;
-      const before = /([{,(])\s*$/.exec(expr.slice(0, at))?.[1];
-      const after = expr.slice(at + all.length);
+  return expr.replace(STRING_OR_NAME, (all, str: string | undefined, id: string, at: number) => {
+    if (str) return str;
+    const before = OBJECT_POSITION.exec(expr.slice(0, at))?.[1];
+    const after = expr.slice(at + all.length);
 
-      if (before && before !== '(' && /^\s*:/.test(after) && /\{[^}]*$/.test(expr.slice(0, at))) return all;
-      if (scope.has(id)) return scope.get(id) || all;
+    if (before && before !== '(' && OBJECT_KEY_COLON.test(after) && INSIDE_OBJECT.test(expr.slice(0, at)))
+      return all;
+    if (scope.has(id)) return scope.get(id) || all;
 
-      return has(id) ? `this.${id}` : all;
-    },
-  );
+    return has(id) ? `this.${id}` : all;
+  });
 }
 
 /** Gestes sans libellé à l'écran. */
@@ -94,24 +150,24 @@ const GESTURE: Record<string, string> = {
 
 /** Le texte d'une expression : `'Retirer ' + nom + ' de la liste'` → « Retirer … de la liste ». */
 function spoken(v: string): string | undefined {
-  if (/\?[^?.]/.test(v) && /\?\s*['"]/.test(v)) {
-    const e = either(v.replace(/"/g, "'"));
+  if (TERNARY.test(v) && TERNARY_WITH_STRING.test(v)) {
+    const e = either(v.replace(DOUBLE_QUOTES, "'"));
 
     return e === '…' ? undefined : e;
   }
 
-  if (/^`.*`$/.test(v)) return v.slice(1, -1).replace(/\$\{.*?\}/g, '…');
-  if (!/^\s*'|\+\s*'/.test(v)) return undefined;
+  if (TEMPLATE_STRING.test(v)) return v.slice(1, -1).replace(TEMPLATE_HOLE, '…');
+  if (!STRING_CONCATENATION.test(v)) return undefined;
 
   return v
-    .split(/\s*\+\s*/)
-    .map((x) => /^'([^']*)'$/.exec(x.trim())?.[1] ?? '…')
+    .split(PLUS)
+    .map((x) => SINGLE_QUOTED.exec(x.trim())?.[1] ?? '…')
     .join('')
-    .replace(/…(\s*…)+/g, '…')
+    .replace(REPEATED_ELLIPSIS, '…')
     .trim();
 }
 
-const noPipe = (s: string) => s.replace(/(?<!\|)\|(?!\|)\s*[\w$]+(\s*:\s*)?/g, ' , ');
+const noPipe = (s: string) => s.replace(PIPE, ' , ');
 
 export const angularView: ViewAdapter = {
   entering: /^(constructor|ngOnInit|ngAfterViewInit|ngOnChanges|ionViewWillEnter|ionViewDidEnter)$/,
@@ -120,7 +176,7 @@ export const angularView: ViewAdapter = {
     const out: View = { acts: [], shows: [], children: [] };
 
     if (!c) return out;
-    const url = c.props.templateUrl?.text.replace(/^['"`]|['"`]$/g, '');
+    const url = c.props.templateUrl?.text.replace(OUTER_QUOTES, '');
     const file = url ? P.normalize(P.join(P.dirname(view.file), url)) : view.file;
     const src = url ? cx.html(file) : c.props.template?.text;
 
@@ -140,9 +196,9 @@ export const angularView: ViewAdapter = {
       ps
         .map((p) =>
           isText(p)
-            ? p.text.replace(/\{\{(.*?)\}\}/g, (_, e: string) => either(e))
+            ? p.text.replace(INTERPOLATION, (_, e: string) => either(e))
             : isTag(p)
-              ? /^(mat-)?icon$|-icon$/i.test(p.tag)
+              ? ICON_TAG.test(p.tag)
                 ? ''
                 : words1(p.kids)
               : p.block === 'let'
@@ -151,11 +207,11 @@ export const angularView: ViewAdapter = {
         )
         .filter(Boolean)
         .join(' ')
-        .replace(/\s+/g, ' ')
+        .replace(BLANKS, ' ')
         .trim();
 
     const nested = (ps: Piece[]): boolean =>
-      ps.some((p) => !isText(p) && ((!isTag(p) && /^(for|if)$/.test(p.block)) || nested(p.kids)));
+      ps.some((p) => !isText(p) && ((!isTag(p) && TRANSPARENT_BLOCK.test(p.block)) || nested(p.kids)));
 
     const literal = spoken;
 
@@ -164,9 +220,9 @@ export const angularView: ViewAdapter = {
         if (isText(p)) continue;
 
         const n =
-          isTag(p) && /icon/i.test(p.tag)
+          isTag(p) && ICON_LIKE_TAG.test(p.tag)
             ? (attr(p, 'name', 'icon') ??
-              /^[a-z_\d]+$/.exec(
+              LIGATURE_NAME.exec(
                 p.kids
                   .map((q) => (isText(q) ? q.text : ''))
                   .join('')
@@ -192,14 +248,11 @@ export const angularView: ViewAdapter = {
     };
 
     const said = (t: Tag): string => {
-      const own =
-        /button|^a$|item|label|chip|segment|option|tab|link|summary/i.test(t.tag) || !nested(t.kids)
-          ? words1(t.kids)
-          : '';
+      const own = ACTION_TAG.test(t.tag) || !nested(t.kids) ? words1(t.kids) : '';
 
       return short(
         attr(t, 'aria-label') ??
-          (/[\p{L}\d]/u.test(own) && own.length < 70 ? own : undefined) ??
+          (LETTER_OR_DIGIT.test(own) && own.length < 70 ? own : undefined) ??
           attr(t, 'actionLabel', 'label', 'heading', 'title', 'placeholder', 'alt', 'name') ??
           '',
       );
@@ -208,10 +261,10 @@ export const angularView: ViewAdapter = {
     /** Un bouton qui n'affiche qu'une valeur porte le nom de cette valeur. */
     const shown = (t: Tag): string => {
       const e = t.kids.flatMap((k) =>
-        isText(k) ? [...k.text.matchAll(/\{\{\s*([\w$.()]+)/g)].map((m) => m[1]) : [],
+        isText(k) ? [...k.text.matchAll(INTERPOLATED_REFERENCE)].map((m) => m[1]) : [],
       )[0];
 
-      const v = e?.match(/[A-Za-z_$][\w$]*/g)?.at(-1);
+      const v = e?.match(IDENTIFIERS)?.at(-1);
 
       return v ?? '';
     };
@@ -219,7 +272,7 @@ export const angularView: ViewAdapter = {
     const submit = (t: Tag): string => {
       const find = (ps: Piece[]): string => {
         for (const p of ps) {
-          if (isTag(p) && /button/i.test(p.tag) && attr(p, 'type') !== 'button' && said(p)) return said(p);
+          if (isTag(p) && BUTTON_TAG.test(p.tag) && attr(p, 'type') !== 'button' && said(p)) return said(p);
 
           if (!isText(p)) {
             const r = find(p.kids);
@@ -241,7 +294,7 @@ export const angularView: ViewAdapter = {
         const code = (e: string, s = sc) => rewrite(noPipe(e), s, has);
 
         if (isText(p)) {
-          const found = [...p.text.matchAll(/\{\{(.*?)\}\}/g)].map((m) => code(m[1]));
+          const found = [...p.text.matchAll(INTERPOLATION)].map((m) => code(m[1]));
 
           for (const f of found) out.shows.push({ code: f, at: loc(p.line) });
           continue;
@@ -263,7 +316,7 @@ export const angularView: ViewAdapter = {
 
         for (const [k, v] of p.attrs) {
           if (k === '*ngFor') {
-            const m = /let\s+(\w+)\s+of\s+([^;]+)/.exec(v);
+            const m = FOR_MICROSYNTAX.exec(v);
 
             if (m) {
               inner = new Map(inner).set(m[1], `(${code(m[2])})`);
@@ -273,33 +326,33 @@ export const angularView: ViewAdapter = {
 
           if (k === '*ngIf') {
             const [e] = v.split(';');
-            const as = /\bas\s+(\w+)/.exec(v)?.[1];
+            const as = AS_ALIAS.exec(v)?.[1];
 
-            if (as) inner = new Map(inner).set(as, `(${code(e.replace(/\bas\s+\w+/, ''))})`);
-            out.shows.push({ code: code(e.replace(/\bas\s+\w+/, '')), at: loc(p.line) });
+            if (as) inner = new Map(inner).set(as, `(${code(e.replace(AS_CLAUSE, ''))})`);
+            out.shows.push({ code: code(e.replace(AS_CLAUSE, '')), at: loc(p.line) });
           }
 
-          if (/^#|^let-/.test(k)) inner = new Map(inner).set(k.replace(/^#|^let-/, ''), '');
+          if (REFERENCE_OR_LET.test(k)) inner = new Map(inner).set(k.replace(REFERENCE_OR_LET, ''), '');
         }
 
         const now = (e: string) => code(e, inner);
         const child = childOf(cx, p, view);
 
         if (child && !out.children.includes(child)) out.children.push(child);
-        const part = child ? words(child.name.replace(/Component$/, '')) : '';
+        const part = child ? words(child.name.replace(COMPONENT_SUFFIX, '')) : '';
         const label = said(p) || part;
         const reads: string[] = [];
 
         for (const [k, v] of p.attrs) {
-          const on = /^\((?!\()([\w.@-]+)\)$/.exec(k)?.[1];
-          const two = /^\[\(([\w.-]+)\)\]$/.exec(k)?.[1];
-          const bind = /^\[(?!\()([\w.@-]+)\]$/.exec(k)?.[1];
+          const on = EVENT_BINDING.exec(k)?.[1];
+          const two = TWO_WAY_BINDING.exec(k)?.[1];
+          const bind = PROPERTY_BINDING.exec(k)?.[1];
 
           if (
             k === 'routerLink' ||
             bind === 'routerLink' ||
-            (bind && /^\[\s*['"]\.{0,2}\//.test(v)) ||
-            (/^href$/.test(k) && /^\/(?!\/)/.test(v))
+            (bind && ROUTE_ARRAY.test(v)) ||
+            (HREF.test(k) && ABSOLUTE_PATH.test(v))
           )
             out.acts.push({
               label,
@@ -308,10 +361,10 @@ export const angularView: ViewAdapter = {
               at: loc(p.line),
               link: bind ? now(v) : `'${v}'`,
             });
-          else if (on && v && !/^\$event\.(stop|prevent)\w+\(\)$/.test(v)) {
-            const f = /([\w$]+)?\.?\b([\w$]+)\(/.exec(v);
-            const h = f && /^(set|emit|update|next|toggle)$/.test(f[2]) ? (f[1] ?? on) : f?.[2];
-            const what = /submit/i.test(on) ? submit(p) || label : label;
+          else if (on && v && !EVENT_CONTROL_CALL.test(v)) {
+            const f = CALLED_MEMBER.exec(v);
+            const h = f && WRITE_METHOD.test(f[2]) ? (f[1] ?? on) : f?.[2];
+            const what = SUBMIT_EVENT.test(on) ? submit(p) || label : label;
             const sign = icon(p.kids);
 
             out.acts.push({
@@ -322,7 +375,7 @@ export const angularView: ViewAdapter = {
                     GESTURE[on] ||
                     (shown(p) && words(shown(p))) ||
                     (sign
-                      ? `Icône ${words(sign.replace(/-(outline|sharp|filled)$/, '').replace(/[-_]/g, ' ')).toLowerCase()}`
+                      ? `Icône ${words(sign.replace(ICON_VARIANT, '').replace(DASHES, ' ')).toLowerCase()}`
                       : words(h ?? on)),
               event: on,
               code: now(v),
@@ -333,10 +386,10 @@ export const angularView: ViewAdapter = {
                     from: child,
                     given: Object.fromEntries(
                       p.attrs.flatMap(([a, x]) => {
-                        const n = a.replace(/^\[|\]$/g, '');
+                        const n = a.replace(OUTER_BRACKETS, '');
                         const s = a === n ? x : spoken(x);
 
-                        return s && !/^[(*#]/.test(a) ? [[n, s]] : [];
+                        return s && !BINDING_SIGIL.test(a) ? [[n, s]] : [];
                       }),
                     ),
                   }
@@ -344,7 +397,7 @@ export const angularView: ViewAdapter = {
             });
           } else if (two && v) {
             reads.push(now(v));
-            if (has(v.split(/[.(]/)[0]))
+            if (has(v.split(MEMBER_OR_CALL)[0]))
               out.acts.push({
                 label: label || words(v),
                 event: 'saisie',
@@ -352,11 +405,9 @@ export const angularView: ViewAdapter = {
                 at: loc(p.line),
               });
           } else if (bind && v) {
-            if (
-              !/^(class|style|track|formControl\w*|formGroup\w*|breakpoints|initialBreakpoint)\b/.test(bind)
-            )
-              reads.push(now(v));
-          } else if (/\{\{/.test(v)) reads.push(...[...v.matchAll(/\{\{(.*?)\}\}/g)].map((m) => now(m[1])));
+            if (!IGNORED_ATTRIBUTE.test(bind)) reads.push(now(v));
+          } else if (INTERPOLATION_START.test(v))
+            reads.push(...[...v.matchAll(INTERPOLATION)].map((m) => now(m[1])));
         }
 
         for (const x of reads) out.shows.push({ code: x, at: loc(p.line) });
@@ -368,15 +419,15 @@ export const angularView: ViewAdapter = {
       let inner = sc;
 
       if (p.block === 'for') {
-        const m = /^\s*(\w+)\s+of\s+(.+?)(;|$)/.exec(p.expr);
+        const m = FOR_BLOCK.exec(p.expr);
 
         if (m) {
           inner = new Map(sc).set(m[1], `(${code(m[2])})`);
           for (const v of ['$index', '$first', '$last', '$count', '$odd', '$even']) inner.set(v, '');
           out.shows.push({ code: code(m[2]), at: loc(p.line) });
         }
-      } else if (/^(if|else if|switch|case)$/.test(p.block) && p.expr) {
-        const [e, as] = p.expr.split(/;\s*as\s+/);
+      } else if (CONDITION_BLOCK.test(p.block) && p.expr) {
+        const [e, as] = p.expr.split(BLOCK_ALIAS);
 
         if (as) inner = new Map(sc).set(as.trim(), `(${code(e)})`);
         if (p.block !== 'case') out.shows.push({ code: code(e), at: loc(p.line) });

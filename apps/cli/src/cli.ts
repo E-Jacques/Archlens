@@ -23,6 +23,10 @@ import { html } from '@archlens/ui/html.ts';
 import { serve } from './server.ts';
 import { interactive, openInBrowser, terminal } from './start.ts';
 
+const DIACRITICS = /[\u0300-\u036f]/g;
+const NON_ALPHANUMERIC = /[^a-z0-9]+/g;
+const OUTER_DASHES = /^-|-$/g;
+
 const HELP = `archlens : comprendre et relire l'architecture d'un dépôt (TypeScript, Rust, Java)
 
 Pour commencer
@@ -65,10 +69,10 @@ const COMMANDS = ['analyze', 'review', 'explain', 'export', 'import', 'decide'];
 const slug = (s: string) =>
   s
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(DIACRITICS, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
+    .replace(NON_ALPHANUMERIC, '-')
+    .replace(OUTER_DASHES, '')
     .slice(0, 60) || 'depot';
 
 type Format = 'md' | 'html' | 'json' | 'mermaid';

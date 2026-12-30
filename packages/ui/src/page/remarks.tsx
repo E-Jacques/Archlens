@@ -9,16 +9,22 @@ import { byId, D, projects, types, V } from './data.ts';
 import { Modal } from './parts.tsx';
 import { persist, repaint, saved, ui } from './state.ts';
 
+const MEMBER_NAME = /^(?:new |valeur )*([^(:]+)/;
+const NOT_A_MEMBER = /^(hérite de|réalise|annotation|réglages|déclaration|devient|n’est) /;
+const METHOD_SIGNATURE = /^[^:]*\(/;
+const CLOSING_PARENTHESIS = /\)$/;
+const EMPTY_CALL = /\(\)$/;
+
 const touches = byId(D?.touches ?? []);
 
 export const remarks = (): Remark[] => (saved.remarks ??= []);
 
 // ---------------------------------------------------------------- Ce que désigne une clé
-const nameOf = (s: string) => /^(?:new |valeur )*([^(:]+)/.exec(s)?.[1].trim() ?? s;
+const nameOf = (s: string) => MEMBER_NAME.exec(s)?.[1].trim() ?? s;
 
 export const typeKey = (id: string): string => `t:${id}`;
 export const memberKey = (id: string, text: string): string =>
-  `m:${id}|${/^(hérite de|réalise|annotation|réglages|déclaration|devient|n’est) /.test(text) ? '' : `${nameOf(text)}${/^[^:]*\(/.test(text) ? '()' : ''}`}`;
+  `m:${id}|${NOT_A_MEMBER.test(text) ? '' : `${nameOf(text)}${METHOD_SIGNATURE.test(text) ? '()' : ''}`}`;
 export const projectKey = (id: string): string => `p:${id}`;
 export const placeKey = (at: { file: string; line: number }, name: string): string =>
   `e:${at.file}|${at.line}|${name}`;
@@ -69,8 +75,8 @@ function targetOf(key: string): Target | undefined {
   const own = c?.parts.find((p) => memberKey('', p.text).endsWith(`|${name}`))?.status;
 
   return {
-    nature: /\)$/.test(name) ? 'méthode' : 'propriété',
-    nom: name.replace(/\(\)$/, ''),
+    nature: CLOSING_PARENTHESIS.test(name) ? 'méthode' : 'propriété',
+    nom: name.replace(EMPTY_CALL, ''),
     classe: x.name,
     module,
     fichier: x.file,

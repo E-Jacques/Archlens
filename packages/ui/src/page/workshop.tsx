@@ -11,6 +11,9 @@ import { sourceOf } from './modules.tsx';
 import { Diagram, Page, type DiagramResult } from './parts.tsx';
 import { ui } from './state.ts';
 
+const MERMAID_FENCE = /^[ \t]*```\s*mermaid[^\n]*\n([\s\S]*?)^[ \t]*```/m;
+const ERROR_LINE = /line (\d+)/i;
+
 const rows = (id: string) => typesOf(id);
 
 const all: [string, () => string][] = [
@@ -70,13 +73,13 @@ export function Workshop() {
     if (!f) return;
     const s = await f.text();
 
-    put(/^[ \t]*```\s*mermaid[^\n]*\n([\s\S]*?)^[ \t]*```/m.exec(s)?.[1] ?? s);
+    put(MERMAID_FENCE.exec(s)?.[1] ?? s);
     toast(`${f.name} importé`);
   };
 
   const blank = !src.trim();
   const error = blank ? undefined : result.error;
-  const line = error && /line (\d+)/i.exec(error.message)?.[1];
+  const line = error && ERROR_LINE.exec(error.message)?.[1];
   const svg = blank ? undefined : result.svg;
 
   const copySvg = () => {

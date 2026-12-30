@@ -4,6 +4,13 @@ import type { View } from '@archlens/core/report/view.ts';
 import { UserError } from '@archlens/core/source/tree.ts';
 import type { LocalHost } from './protocol.ts';
 
+const SCRIPT_END = /<\/(script)/gi;
+const COMMENT_START = /<!--/g;
+const LESS_THAN = /</g;
+const LINE_SEPARATOR = /\u2028/g;
+const PARAGRAPH_SEPARATOR = /\u2029/g;
+const MARKUP_CHARACTER = /[<&]/g;
+
 // Dans l'appli publiée, l'interface est à côté du programme ; dans le dépôt, elle est dans packages/ui/dist.
 const DIR = ['./ui/', '../dist/']
   .map((d) => new URL(d, import.meta.url))
@@ -22,13 +29,13 @@ export function asset(name: 'page.js' | 'home.js' | 'mermaid.js' | 'style.css' |
 }
 
 /** Neutralise toute fermeture de balise présente dans du JS ou du JSON incorporé. */
-const inScript = (s: string) => s.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--');
+const inScript = (s: string) => s.replace(SCRIPT_END, '<\\/$1').replace(COMMENT_START, '<\\!--');
 
 const inJson = (x: unknown) =>
   JSON.stringify(x)
-    .replace(/</g, '\\u003c')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
+    .replace(LESS_THAN, '\\u003c')
+    .replace(LINE_SEPARATOR, '\\u2028')
+    .replace(PARAGRAPH_SEPARATOR, '\\u2029');
 
 const HEAD = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">`;
 const THEME = `<script>try{var t=localStorage.getItem("archlens:theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>`;
@@ -42,7 +49,7 @@ export function html(
 
   return `<!DOCTYPE html>
 <html lang="fr"><head>${HEAD}
-<title>${title.replace(/[<&]/g, (c) => (c === '<' ? '&lt;' : '&amp;'))}</title>
+<title>${title.replace(MARKUP_CHARACTER, (c) => (c === '<' ? '&lt;' : '&amp;'))}</title>
 ${THEME}
 <style>${asset('style.css')}</style></head>
 <body><div id="app"></div>

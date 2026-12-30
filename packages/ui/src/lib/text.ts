@@ -1,15 +1,16 @@
 import { options, type VNode } from 'preact';
 
+const SPACE_BEFORE_PUNCTUATION = / (?=[?!:;»])/g;
+const SPACE_AFTER_QUOTE = /« /g;
+const DIACRITICS = /[\u0300-\u036f]/g;
+
 /** Espaces insécables du français : jamais de « ? » ou de « » » seul en début de ligne. */
-export const typo = (s: string): string => s.replace(/ (?=[?!:;»])/g, '\u00a0').replace(/« /g, '«\u00a0');
+export const typo = (s: string): string =>
+  s.replace(SPACE_BEFORE_PUNCTUATION, '\u00a0').replace(SPACE_AFTER_QUOTE, '«\u00a0');
 export const VERBATIM = /^(code|pre|textarea|option)$/;
 export const n = (c: number, s: string, p = s + 's'): string => `${c} ${c > 1 ? p : s}`;
 export const uniq = <T>(xs: Iterable<T>): T[] => [...new Set(xs)];
-export const plain = (s: string): string =>
-  s
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
+export const plain = (s: string): string => s.normalize('NFD').replace(DIACRITICS, '').toLowerCase();
 export const capital = (s: string): string => s[0].toUpperCase() + s.slice(1);
 export const lastOf = (p: string): string => p.slice(p.lastIndexOf('/') + 1);
 

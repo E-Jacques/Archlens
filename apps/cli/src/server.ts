@@ -23,6 +23,11 @@ import {
 import { asset, homeHtml, html } from '@archlens/ui/html.ts';
 import type { Folder, Message, Request } from '@archlens/ui/protocol.ts';
 
+const COOKIE_SEPARATOR = /;\s*/;
+const TOKEN = /^[\w-]+$/;
+const VIEW_ROUTE = /^GET \/vue\/([0-9a-f]{16})$/;
+const REPOSITORY_NAME = /^[\w.-]+\/[\w.-]+$/;
+
 const API = process.env.ARCHLENS_GITHUB_API ?? 'https://api.github.com/';
 const MAX_ARCHIVE = 1e9;
 const KEPT = 12;
@@ -214,7 +219,7 @@ export async function serve(
     if (
       !same(
         q.headers.cookie
-          ?.split(/;\s*/)
+          ?.split(COOKIE_SEPARATOR)
           .find((c) => c.startsWith(`${cookie}=`))
           ?.slice(cookie.length + 1),
       )
@@ -241,7 +246,7 @@ export async function serve(
     if (route === 'POST /api/compte') {
       const { token: t } = JSON.parse(await body(q)) as { token?: unknown };
 
-      if (t !== undefined && (typeof t !== 'string' || !/^[\w-]+$/.test(t)))
+      if (t !== undefined && (typeof t !== 'string' || !TOKEN.test(t)))
         return json(r, { error: 'Jeton invalide.' }, 400);
       token.set(t);
 
@@ -300,7 +305,7 @@ export async function serve(
       return json(r, await publish(gh, write, request.repo, request.number, x.remarks, x.sha));
     }
 
-    const v = /^GET \/vue\/([0-9a-f]{16})$/.exec(route)?.[1];
+    const v = VIEW_ROUTE.exec(route)?.[1];
 
     if (v) {
       const x = views.get(v);
@@ -410,7 +415,7 @@ function parseRequest(x: any): Request {
       : { kind: 'branche', base: ref(x.base) };
   if (
     x?.kind === 'distant' &&
-    /^[\w.-]+\/[\w.-]+$/.test(x.repo) &&
+    REPOSITORY_NAME.test(x.repo) &&
     (x.number === undefined || (Number.isInteger(x.number) && x.number > 0))
   )
     return x.number ? { kind: 'distant', repo: x.repo, number: x.number } : { kind: 'distant', repo: x.repo };

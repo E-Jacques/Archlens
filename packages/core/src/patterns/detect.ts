@@ -4,6 +4,85 @@ import { isDouble } from '../analysis/resolver.ts';
 import { lacking } from './clues.ts';
 import { Shapes } from './shapes.ts';
 
+const WRAPPED_VALUE = /^(?:Some|Ok|Rc::clone|Arc::clone)\(/;
+const REFERENCE_SIGILS = /^[(&*!]+(mut\s+)?/;
+const OWN_FIELD = /^(?:this|self)\.(#?\w+)/;
+const LEADING_IDENTIFIER = /^[A-Za-z_$][\w$]*/;
+const EMPTY_RETURN = /^(void|\(\))$/;
+const INSTANCE_CONSTANT = /^INSTANCE$/i;
+const LAZY_INITIALIZATION = /if\s*\(|\?\?=|\|\|=/;
+const SYNCHRONIZED_OR_VOLATILE = /synchronized|volatile/;
+const SYNCHRONIZED = /synchronized/;
+const RUST_LAZY_CELL = /\b(OnceLock|OnceCell|Lazy|LazyLock|LazyStatic)\s*<([\s\S]*)>/;
+const BUILDER_WORD = /\bBuilder\b/;
+const RETURNS_THIS = /return this\b/;
+const BUILD_METHOD = /^(build|create|finish|toQuery|getResult|construct|make)\w*$/;
+const NO_RETURN = /^(void|\(\)|)$/;
+const BUILDER_NAME = /Builder$/;
+const VALIDATION = /throw |Err\(|requireNonNull|ok_or|Result</;
+const CLONE_METHOD = /^(clone|copy|clone_box|box_clone|duplicate)$/;
+const CLONEABLE = /^Cloneable$/;
+
+const ITERATOR_TYPE =
+  /^(Iterator|Iterable|IterableIterator|AsyncIterator|AsyncIterable|ListIterator|Generator|IntoIterator|DoubleEndedIterator|Stream)$/;
+
+const ITERATOR_SYMBOL = /Symbol\.(async)?[iI]terator/;
+const TYPE_ARGUMENT = /<([\s\S]+)>/;
+const ITERABLE_TYPE = /Iterable|IntoIterator/;
+const VISIT_METHOD = /^(visit|on|enter)([A-Z_]\w*)?$/;
+const ACCEPT_METHOD = /^(accept|visit|walk)/;
+const INTERPRET_METHOD = /^(interpret|evaluate|eval|solve)$/;
+const CACHE_HINT = /cach/i;
+const LAZY_HINT = /lazy/i;
+const REMOTE_HINT = /remote/i;
+const NEXT_FIELD = /^_?(next|successor|nextHandler|suivant|next_handler)/i;
+const PROXY_NAME = /(Proxy|Cach(ing|ed)|Lazy|Remote|Secured?|Protected|Guard|Authoriz)/i;
+const DECORATOR_NAME = /Decorator|Logging|Metric|Retry|With/i;
+const SUCCESSOR_NAME = /next|successor|suivant/i;
+const SET_NEXT_METHOD = /^set_?next/i;
+const COMMAND_METHOD = /^(execute|run|undo|redo|call|perform|apply|invoke)$/;
+const UNDO_METHOD = /^(undo|unexecute|rollback|revert)$/;
+const COMMAND_NAME = /(Command|Action|Task|Job|Operation)$/;
+const UNDO_WORD = /undo/;
+const ADD_METHOD = /^(add|push|set|append|insert|push_back|addLast|computeIfAbsent|offer|entry)$/;
+const SPREAD = /\.\.\./;
+const CALLBACK_CALL = /^(accept|run|apply|call|handle)$/;
+const OPENING_PARENTHESIS = /^\(/;
+const REMOVE_METHOD = /^(un|remove|detach|off|dispose)/i;
+const RETURNS_FUNCTION = /\breturn\s*(\(\)|function)/;
+const OBSERVER_NAME = /(Listener|Observer|Subscriber|Handler|Callback|Sink|Watcher)/i;
+const NOTIFY_METHOD = /^(notify|emit|publish|fire|dispatch|broadcast)/i;
+const SUBSCRIBE_METHOD = /^(subscribe|on|attach|register|listen)/i;
+const EVENT_EMITTER = /^EventEmitter2?$/;
+const EVENT_LISTENER_ANNOTATION = /^(Transactional)?EventListener$/;
+const RESTORE_METHOD = /restore|rollback|load/i;
+const MEMENTO_NAME = /(Memento|Snapshot|SavedState|Checkpoint)/i;
+const SAVE_METHOD = /^(save|snapshot|createMemento|checkpoint|capture)/i;
+const ROLLBACK_METHOD = /^(restore|rollback|undo)/i;
+const MEDIATOR_NAME = /(Mediator|ChatRoom|Coordinator|Hub|Dialog)/i;
+const CREATOR_NAME = /Factory|Creator/;
+const BRANCHING = /\b(if|switch|match|case|\?)\b|\?/;
+const FACTORY_CALL = /Factory|create|make|^from|^for|^of/i;
+const TRANSITION_CALL = /set_?state|transition|change_?state|goTo/i;
+const STATE_NAME_OR_STATUS = /State|Status|Phase|Etat/;
+const STATE_NAME = /State|Etat|Phase/;
+
+const STRATEGY_NAME =
+  /(Strategy|Policy|Algorithm|Calculator|Comparator|Rule|Provider|Formatter|Parser|Encoder|Serializer|Validator|Matcher)$/i;
+
+const PORT_NAME = /(Repository|Dao|Store|Gateway|Port|Service|Client|Factory|Listener|Handler)$/i;
+const SELF_WORD = /^(this|self)$/;
+
+const VALUE_TYPE =
+  /^(string|number|boolean|String|Integer|Long|Double|BigDecimal|Boolean|int|long|double|float|char|byte|short|bool|str|u\d+|i\d+|f\d+|usize|isize|Date|Instant|Duration|UUID|Logger|any|unknown|Clock|PhantomData|Object|Uuid|DateTime|LocalDate|LocalDateTime|AtomicU64|AtomicUsize)$/;
+
+const ADAPTER_NAME = /(Adapter|Adaptor|Wrapper|Bridge)$/;
+const CONTROLLER_ANNOTATION = /^(Rest)?Controller$/;
+const FACADE_NAME = /(Facade|Orchestrator|Gateway)$/;
+const CACHE_LOOKUP = /^(get|has|containsKey|contains_key|computeIfAbsent|entry|putIfAbsent)$/;
+const SETTER = /^set[A-Z_]/;
+const FLYWEIGHT_NAME = /(Factory|Pool|Cache|Registry|Flyweight)/;
+
 const MANY =
   /\[\]|\b(List|ArrayList|LinkedList|Set|HashSet|Map|HashMap|BTreeMap|Vec|VecDeque|Array|ReadonlyArray|Collection|Queue|Deque|Iterable|CopyOnWriteArrayList|ConcurrentHashMap|Stack|EnumMap|TreeMap|DashMap)\b/;
 
@@ -70,11 +149,11 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
 
   /** D'où vient l'objet désigné par cette expression : champ, paramètre, élément d'une collection ? */
   const origin = (expr: string, fn: Fn, t: TypeDecl, depth = 0): Origin | undefined => {
-    const e = expr.replace(/^(?:Some|Ok|Rc::clone|Arc::clone)\(/, '').replace(/^[(&*!]+(mut\s+)?/, '');
-    const m = /^(?:this|self)\.(#?\w+)/.exec(e);
+    const e = expr.replace(WRAPPED_VALUE, '').replace(REFERENCE_SIGILS, '');
+    const m = OWN_FIELD.exec(e);
 
     if (m) return { field: m[1], each: false };
-    const id = /^[A-Za-z_$][\w$]*/.exec(e)?.[0];
+    const id = LEADING_IDENTIFIER.exec(e)?.[0];
 
     if (!id || depth > 4) return undefined;
 
@@ -124,7 +203,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
   const own = (t: TypeDecl) => pub(t).filter((m) => m.visibility !== 'private');
 
   const sig = (m: Fn) =>
-    `${m.name}(${m.params.map((p) => p.type || p.name).join(', ')})${m.ret && !/^(void|\(\))$/.test(m.ret) ? ` → ${m.ret}` : ''}`;
+    `${m.name}(${m.params.map((p) => p.type || p.name).join(', ')})${m.ret && !EMPTY_RETURN.test(m.ret) ? ` → ${m.ret}` : ''}`;
 
   const sigs = (t: TypeDecl, n = 3) =>
     own(t)
@@ -216,7 +295,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       t.kind === 'enum' &&
       t.lang === 'java' &&
       t.variants.length === 1 &&
-      /^INSTANCE$/i.test(t.variants[0])
+      INSTANCE_CONSTANT.test(t.variants[0])
     )
       emit(
         'Singleton',
@@ -244,13 +323,13 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       undefined;
 
     if (!access && !(st[0].visibility === 'public' && st[0].readonly)) continue;
-    const lazy = access && /if\s*\(|\?\?=|\|\|=/.test(access.body);
+    const lazy = access && LAZY_INITIALIZATION.test(access.body);
 
     const sync =
       t.lang !== 'java' ||
       !lazy ||
-      /synchronized|volatile/.test(access!.body + st[0].type) ||
-      /synchronized/.test(access!.body);
+      SYNCHRONIZED_OR_VOLATILE.test(access!.body + st[0].type) ||
+      SYNCHRONIZED.test(access!.body);
 
     emit(
       'Singleton',
@@ -303,7 +382,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
 
   for (const f of ix.files.filter((x) => x.lang === 'rust'))
     for (const s of f.statics) {
-      const m = /\b(OnceLock|OnceCell|Lazy|LazyLock|LazyStatic)\s*<([\s\S]*)>/.exec(s.type);
+      const m = RUST_LAZY_CELL.exec(s.type);
       const t = m && ix.typeIn(m[2], { file: f.path });
 
       if (t)
@@ -330,7 +409,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       (a) =>
         a.name === 'Builder' ||
         a.name === 'SuperBuilder' ||
-        (a.name === 'derive' && /\bBuilder\b/.test(a.text)),
+        (a.name === 'derive' && BUILDER_WORD.test(a.text)),
     );
 
     if (lombok)
@@ -349,23 +428,21 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
 
       return (
         m.params.length > 0 &&
-        (r === t.name ||
-          m.ret === 'this' ||
-          (t.lang === 'typescript' && !m.ret && /return this\b/.test(m.body)))
+        (r === t.name || m.ret === 'this' || (t.lang === 'typescript' && !m.ret && RETURNS_THIS.test(m.body)))
       );
     });
 
     const make = own(t).filter(
       (m) =>
-        /^(build|create|finish|toQuery|getResult|construct|make)\w*$/.test(m.name) &&
+        BUILD_METHOD.test(m.name) &&
         !fluent.includes(m) &&
-        !/^(void|\(\)|)$/.test(m.ret ?? (t.lang === 'typescript' ? '?' : '')),
+        !NO_RETURN.test(m.ret ?? (t.lang === 'typescript' ? '?' : '')),
     );
 
     if (fluent.length < 2 || !make.length) continue;
-    const named = /Builder$/.test(t.name);
+    const named = BUILDER_NAME.test(t.name);
     const product = ix.typeIn(make[0].ret, t) ?? ix.creates(make[0], t.file).map((c) => c.type)[0];
-    const checks = /throw |Err\(|requireNonNull|ok_or|Result</.test(make[0].body + (make[0].ret ?? ''));
+    const checks = VALIDATION.test(make[0].body + (make[0].ret ?? ''));
 
     emit(
       'Builder',
@@ -398,12 +475,10 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
   }
 
   for (const t of types) {
-    const cl = own(t).find(
-      (m) => /^(clone|copy|clone_box|box_clone|duplicate)$/.test(m.name) && m.params.length === 0,
-    );
+    const cl = own(t).find((m) => CLONE_METHOD.test(m.name) && m.params.length === 0);
 
     if (!cl) continue;
-    const cloneable = t.implements.some((i) => /^Cloneable$/.test(head(i)));
+    const cloneable = t.implements.some((i) => CLONEABLE.test(head(i)));
     const subs = ix.allSubs(t).filter((s) => own(s).some((m) => m.name === cl.name));
 
     if (supers(t).some((s) => own(s).some((m) => m.name === cl.name))) continue;
@@ -426,21 +501,17 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
   const iters: { t: TypeDecl; r: string; ev: string; use: string }[] = [];
 
   for (const t of types) {
-    const it = [...t.implements, ...t.extends].find((i) =>
-      /^(Iterator|Iterable|IterableIterator|AsyncIterator|AsyncIterable|ListIterator|Generator|IntoIterator|DoubleEndedIterator|Stream)$/.test(
-        head(i),
-      ),
-    );
+    const it = [...t.implements, ...t.extends].find((i) => ITERATOR_TYPE.test(head(i)));
 
-    const sym = t.methods.find((m) => /Symbol\.(async)?[iI]terator/.test(m.name));
+    const sym = t.methods.find((m) => ITERATOR_SYMBOL.test(m.name));
 
     if (!it && !sym) continue;
     if (it && head(it) === 'Stream' && t.lang !== 'rust') continue;
-    const item = it ? /<([\s\S]+)>/.exec(it)?.[1] : undefined;
+    const item = it ? TYPE_ARGUMENT.exec(it)?.[1] : undefined;
 
     iters.push({
       t,
-      r: /Iterable|IntoIterator/.test(it ?? '') || sym ? 'Agrégat' : 'Itérateur',
+      r: ITERABLE_TYPE.test(it ?? '') || sym ? 'Agrégat' : 'Itérateur',
       ev: it ? `\`${t.name}\` implémente \`${it}\`` : `\`${t.name}\` définit [Symbol.iterator]`,
       use:
         t.lang === 'java'
@@ -471,16 +542,14 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
   }
 
   for (const v of types.filter((t) => t.isAbstract || ix.subs(t).length)) {
-    const visits = pub(v).filter((m) => /^(visit|on|enter)([A-Z_]\w*)?$/.test(m.name) && m.params.length > 0);
+    const visits = pub(v).filter((m) => VISIT_METHOD.test(m.name) && m.params.length > 0);
 
     if (visits.length < 2) continue;
 
     const elements = types.filter(
       (t) =>
         t !== v &&
-        pub(t).some(
-          (m) => /^(accept|visit|walk)/.test(m.name) && m.params.some((p) => ix.typeIn(p.type, t) === v),
-        ),
+        pub(t).some((m) => ACCEPT_METHOD.test(m.name) && m.params.some((p) => ix.typeIn(p.type, t) === v)),
     );
 
     const conc = elements.filter((e) => !e.isAbstract);
@@ -516,7 +585,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
   }
 
   for (const t of types.filter((x) => x.isAbstract)) {
-    const m = pub(t).find((x) => /^(interpret|evaluate|eval|solve)$/.test(x.name));
+    const m = pub(t).find((x) => INTERPRET_METHOD.test(x.name));
 
     if (!m) continue;
     const subs = concrete(t);
@@ -563,11 +632,11 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
     if (fieldsOf(d).some((f) => KEYED.test(f.f.type) && deleg.some((m) => callsOn(m, d, f.f.name).length)))
       return 'cache';
     if (hint)
-      return /cach/i.test(hint)
+      return CACHE_HINT.test(hint)
         ? 'cache'
-        : /lazy/i.test(hint)
+        : LAZY_HINT.test(hint)
           ? 'chargement à la demande'
-          : /remote/i.test(hint)
+          : REMOTE_HINT.test(hint)
             ? 'accès distant'
             : 'droits';
     if (creates) return 'chargement à la demande';
@@ -644,7 +713,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
 
       if (!deleg.length) continue;
 
-      if (/^_?(next|successor|nextHandler|suivant|next_handler)/i.test(one.f.name)) {
+      if (NEXT_FIELD.test(one.f.name)) {
         chain(s, d, one.f.name, deleg[0]);
         continue;
       }
@@ -655,7 +724,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
         ix.creates(m, d.file).some((c) => c.type !== d && (c.type === one.type || ix.isSub(c.type, s))),
       );
 
-      const hint = /(Proxy|Cach(ing|ed)|Lazy|Remote|Secured?|Protected|Guard|Authoriz)/i.exec(d.name)?.[1];
+      const hint = PROXY_NAME.exec(d.name)?.[1];
 
       if (hint || creates || (!one.type!.isAbstract && one.type !== s))
         w.proxy.push({
@@ -685,7 +754,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
         s,
         0.75 +
           (subjects.length ? 0.1 : 0) +
-          (all.length > 1 || all.some((d) => /Decorator|Logging|Metric|Retry|With/i.test(d.name)) ? 0.1 : 0),
+          (all.length > 1 || all.some((d) => DECORATOR_NAME.test(d.name)) ? 0.1 : 0),
         [
           role('Composant', s),
           ...subjects.map((x) => role('Composant concret', x)),
@@ -781,18 +850,18 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
             pub(s).some((b) => b.name === fn.name && callsOn(b, s, nf.f.name).length)),
       );
 
-    if (m && (/next|successor|suivant/i.test(nf.f.name) || pub(s).some((x) => /^set_?next/i.test(x.name))))
+    if (m && (SUCCESSOR_NAME.test(nf.f.name) || pub(s).some((x) => SET_NEXT_METHOD.test(x.name))))
       chain(s, s, nf.f.name, m.fn);
   }
 
   // ================================================================ Command, Observer, Memento, Mediator
 
   for (const t of types.filter((x) => x.isAbstract && own(x).length > 0 && own(x).length <= 5)) {
-    const ex = own(t).find((m) => /^(execute|run|undo|redo|call|perform|apply|invoke)$/.test(m.name));
+    const ex = own(t).find((m) => COMMAND_METHOD.test(m.name));
 
     if (!ex || taken.has(t.id)) continue;
-    const undo = own(t).some((m) => /^(undo|unexecute|rollback|revert)$/.test(m.name));
-    const named = /(Command|Action|Task|Job|Operation)$/.test(t.name);
+    const undo = own(t).some((m) => UNDO_METHOD.test(m.name));
+    const named = COMMAND_NAME.test(t.name);
     const cs = concrete(t);
 
     if (!cs.length || !(undo || (named && ex.params.length <= 1))) continue;
@@ -806,7 +875,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
     );
 
     const caller = inv.filter((x) =>
-      x.methods.some((m) => m.calls.some((c) => c.name === ex.name || /undo/.test(c.name))),
+      x.methods.some((m) => m.calls.some((c) => c.name === ex.name || UNDO_WORD.test(c.name))),
     );
 
     if (!caller.length && !undo) continue;
@@ -855,10 +924,8 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
         (m) =>
           (m.kind === 'method' &&
             m.params.length &&
-            callsOn(m, s, f.f.name).some((c) =>
-              /^(add|push|set|append|insert|push_back|addLast|computeIfAbsent|offer|entry)$/.test(c.name),
-            )) ||
-          m.assigns.some((a) => m.kind === 'method' && a.field === f.f.name && /\.\.\./.test(a.value)),
+            callsOn(m, s, f.f.name).some((c) => ADD_METHOD.test(c.name))) ||
+          m.assigns.some((a) => m.kind === 'method' && a.field === f.f.name && SPREAD.test(a.value)),
       );
 
       const notif = s.methods.filter(
@@ -868,24 +935,22 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
           callsOn(m, s, f.f.name, true).some((c) =>
             o && !cb
               ? own(o).some((x) => x.name === c.name)
-              : !c.recv || /^(accept|run|apply|call|handle)$/.test(c.name) || /^\(/.test(c.recv ?? ''),
+              : !c.recv || CALLBACK_CALL.test(c.name) || OPENING_PARENTHESIS.test(c.recv ?? ''),
           ),
       );
 
       if (!adders.length || !notif.length) continue;
 
       const off =
-        s.methods.find((m) => /^(un|remove|detach|off|dispose)/i.test(m.name)) ??
-        (/\breturn\s*(\(\)|function)/.test(adders[0].body) ? adders[0] : undefined);
+        s.methods.find((m) => REMOVE_METHOD.test(m.name)) ??
+        (RETURNS_FUNCTION.test(adders[0].body) ? adders[0] : undefined);
 
       const obs = o && !cb ? concrete(o) : [];
 
       const evt =
-        /(Listener|Observer|Subscriber|Handler|Callback|Sink|Watcher)/i.test(
-          (o?.name ?? '') + f.f.name + f.f.type,
-        ) ||
-        /^(notify|emit|publish|fire|dispatch|broadcast)/i.test(notif[0].name) ||
-        /^(subscribe|on|attach|register|listen)/i.test(adders[0].name);
+        OBSERVER_NAME.test((o?.name ?? '') + f.f.name + f.f.type) ||
+        NOTIFY_METHOD.test(notif[0].name) ||
+        SUBSCRIBE_METHOD.test(adders[0].name);
 
       emit(
         'Observer',
@@ -914,7 +979,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       break;
     }
 
-    if (s.lang === 'typescript' && s.extends.some((e) => /^EventEmitter2?$/.test(head(e)))) {
+    if (s.lang === 'typescript' && s.extends.some((e) => EVENT_EMITTER.test(head(e)))) {
       const ev = [
         ...new Set(
           s.methods.flatMap((m) =>
@@ -941,7 +1006,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
 
   for (const t of types.filter((x) => x.lang === 'java'))
     for (const m of t.methods)
-      if (m.annotations.some((a) => /^(Transactional)?EventListener$/.test(a.name))) {
+      if (m.annotations.some((a) => EVENT_LISTENER_ANNOTATION.test(a.name))) {
         const e = ix.typeIn(m.params[0]?.type, t);
 
         if (e) (heard.get(e) ?? heard.set(e, []).get(e)!).push({ t, m });
@@ -986,17 +1051,14 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
           x !== s &&
           x.params.length === 1 &&
           ix.typeIn(x.params[0].type, o) === m &&
-          (x.assigns.length || /restore|rollback|load/i.test(x.name)),
+          (x.assigns.length || RESTORE_METHOD.test(x.name)),
       );
 
       return r ? [{ s, r, m }] : [];
     });
 
     for (const { s, r, m } of pairs) {
-      const hint =
-        /(Memento|Snapshot|SavedState|Checkpoint)/i.test(m.name) ||
-        /^(save|snapshot|createMemento|checkpoint|capture)/i.test(s.name) ||
-        /^(restore|rollback|undo)/i.test(r.name);
+      const hint = MEMENTO_NAME.test(m.name) || SAVE_METHOD.test(s.name) || ROLLBACK_METHOD.test(r.name);
 
       if (!hint) continue;
       const care = types.filter((t) => t !== o && fieldsOf(t).some((f) => f.type === m));
@@ -1043,7 +1105,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
     emit(
       'Mediator',
       m,
-      0.58 + (/(Mediator|ChatRoom|Coordinator|Hub|Dialog)/i.test(m.name) ? 0.25 : 0) + (itf ? 0.1 : 0),
+      0.58 + (MEDIATOR_NAME.test(m.name) ? 0.25 : 0) + (itf ? 0.1 : 0),
       [
         ...(itf ? [role('Médiateur', itf)] : []),
         role('Médiateur concret', m),
@@ -1164,10 +1226,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       emit(
         'Factory Method',
         t,
-        0.65 +
-          (uses ? 0.2 : 0) +
-          (slots[0].by.length > 1 ? 0.1 : 0) +
-          (/Factory|Creator/.test(t.name) ? 0.05 : 0),
+        0.65 + (uses ? 0.2 : 0) + (slots[0].by.length > 1 ? 0.1 : 0) + (CREATOR_NAME.test(t.name) ? 0.05 : 0),
         [
           role('Créateur', t),
           ...slots[0].by.map((s) => role('Créateur concret', s)),
@@ -1217,7 +1276,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       ),
     ];
 
-    if (made.length < 2 || !/\b(if|switch|match|case|\?)\b|\?/.test(c.fn.body)) continue;
+    if (made.length < 2 || !BRANCHING.test(c.fn.body)) continue;
 
     const holder: PatternRole = {
       role: 'Fabrique',
@@ -1229,7 +1288,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
     emit(
       'Factory Method',
       p,
-      0.8 + (/Factory|create|make|^from|^for|^of/i.test(c.name) ? 0.1 : 0),
+      0.8 + (FACTORY_CALL.test(c.name) ? 0.1 : 0),
       [holder, role('Produit', p), ...made.map((m) => role('Produit concret', m))],
       [`\`${c.name}()\` choisit entre ${names(made)}`],
       [
@@ -1349,20 +1408,18 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
           m.params.some(
             (p) =>
               ctx.some((c) => ix.typeIn(p.type, i) === c.t) &&
-              m.calls.some(
-                (c) => c.recv === p.name && /set_?state|transition|change_?state|goTo/i.test(c.name),
-              ),
+              m.calls.some((c) => c.recv === p.name && TRANSITION_CALL.test(c.name)),
           ),
       ),
     );
 
-    const st = ctx.find((c) => c.reassign && (back.length || /State|Status|Phase|Etat/.test(s.name)));
+    const st = ctx.find((c) => c.reassign && (back.length || STATE_NAME_OR_STATUS.test(s.name)));
 
     if (st) {
       emit(
         'State',
         st.t,
-        0.65 + (/State|Etat|Phase/.test(s.name) ? 0.2 : 0) + (back.length ? 0.1 : 0),
+        0.65 + (STATE_NAME.test(s.name) ? 0.2 : 0) + (back.length ? 0.1 : 0),
         [role('Contexte', st.t), role('État', s), ...impl.map((i) => role('État concret', i))],
         [
           `\`${st.reassign!.name}()\` remplace \`${st.f!.f.name}\``,
@@ -1401,12 +1458,9 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       continue;
     }
 
-    const algo =
-      /(Strategy|Policy|Algorithm|Calculator|Comparator|Rule|Provider|Formatter|Parser|Encoder|Serializer|Validator|Matcher)$/i.test(
-        s.name,
-      );
+    const algo = STRATEGY_NAME.test(s.name);
 
-    const port = /(Repository|Dao|Store|Gateway|Port|Service|Client|Factory|Listener|Handler)$/i.test(s.name);
+    const port = PORT_NAME.test(s.name);
     const reg = ctx.find((c) => c.f?.many);
     const real = [...impl.filter((i) => !isDouble(i)), ...objects];
 
@@ -1492,7 +1546,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
             m.isAbstract || m.kind !== 'method'
               ? []
               : m.calls
-                  .filter((c) => (!c.recv || /^(this|self)$/.test(c.recv)) && hooks.has(c.name))
+                  .filter((c) => (!c.recv || SELF_WORD.test(c.recv)) && hooks.has(c.name))
                   .map((c) => c.name),
           ),
         ],
@@ -1518,8 +1572,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
     );
   }
 
-  const PRIM =
-    /^(string|number|boolean|String|Integer|Long|Double|BigDecimal|Boolean|int|long|double|float|char|byte|short|bool|str|u\d+|i\d+|f\d+|usize|isize|Date|Instant|Duration|UUID|Logger|any|unknown|Clock|PhantomData|Object|Uuid|DateTime|LocalDate|LocalDateTime|AtomicU64|AtomicUsize)$/;
+  const PRIM = VALUE_TYPE;
 
   for (const a of types.filter((t) => !t.isAbstract && ['class', 'struct'].includes(t.kind))) {
     const target = supers(a).find((s) => s.isAbstract && own(s).length);
@@ -1546,7 +1599,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
         (x) => x.ms.length && x.renamed && x.f.type !== target && !(x.f.type && ix.isSub(x.f.type, target)),
       );
 
-    const named = /(Adapter|Adaptor|Wrapper|Bridge)$/.test(a.name);
+    const named = ADAPTER_NAME.test(a.name);
     const ext = cand[0] && !cand[0].f.type;
     const thin = cand[0] && cand[0].ms.every((m) => m.endLine - m.line < 12);
 
@@ -1627,7 +1680,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       ['class', 'struct'].includes(x.kind) &&
       !taken.has(x.id) &&
       !fronting.has(x.id) &&
-      !x.annotations.some((a) => /^(Rest)?Controller$/.test(a.name)),
+      !x.annotations.some((a) => CONTROLLER_ANNOTATION.test(a.name)),
   )) {
     const sub = fieldsOf(t).filter(
       (f) =>
@@ -1644,7 +1697,7 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       (m) => new Set(sub.filter((f) => callsOn(m, t, f.f.name).length).map((f) => f.type)).size >= 2,
     );
 
-    const named = /(Facade|Orchestrator|Gateway)$/.test(t.name);
+    const named = FACADE_NAME.test(t.name);
 
     if (!orch.length || kinds.size < (named ? 2 : 4)) continue;
     if (sub.some((f) => fieldsOf(f.type!).some((g) => g.type === t))) continue;
@@ -1668,22 +1721,20 @@ export function detectPatterns(ix: Index, edges: TypeEdge[]): PatternInstance[] 
       (x) =>
         x.params.length &&
         ix.typeIn(x.ret, t) === cache.type &&
-        callsOn(x, t, cache.f.name).some((c) =>
-          /^(get|has|containsKey|contains_key|computeIfAbsent|entry|putIfAbsent)$/.test(c.name),
-        ) &&
+        callsOn(x, t, cache.f.name).some((c) => CACHE_LOOKUP.test(c.name)) &&
         ix.creates(x, t.file).some((c) => c.type === cache.type || ix.isSub(c.type, cache.type!)),
     );
 
     if (!m) continue;
 
     const mutable = [cache.type!, ...ix.allSubs(cache.type!)].some((x) =>
-      x.methods.some((y) => /^set[A-Z_]/.test(y.name)),
+      x.methods.some((y) => SETTER.test(y.name)),
     );
 
     emit(
       'Flyweight',
       t,
-      0.7 + (/(Factory|Pool|Cache|Registry|Flyweight)/.test(t.name) ? 0.15 : 0) - (mutable ? 0.15 : 0),
+      0.7 + (FLYWEIGHT_NAME.test(t.name) ? 0.15 : 0) - (mutable ? 0.15 : 0),
       [role('Fabrique de flyweights', t), role('Flyweight', cache.type!)],
       [
         `\`${m.name}()\` réutilise une instance de \`${cache.f.name}\` ou la crée`,

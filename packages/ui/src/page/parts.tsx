@@ -15,6 +15,8 @@ import { SIGN, TONE } from './delta.ts';
 import { showProject, showType } from './sheets.tsx';
 import { openSheet, ui, type Surface } from './state.ts';
 
+const INLINE_CODE = /(`[^`]+`)/;
+
 export const TONES = TONE;
 export const SIGNS = SIGN;
 export type Kids = ComponentChildren;
@@ -95,7 +97,7 @@ export function Rich({ children }: { children: string }) {
   return (
     <>
       {children
-        .split(/(`[^`]+`)/)
+        .split(INLINE_CODE)
         .filter(Boolean)
         .map((x) => {
           if (x.startsWith('`')) return <code>{x.slice(1, -1)}</code>;

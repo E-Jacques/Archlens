@@ -3,6 +3,15 @@ import type { Arg, Call, FileFacts, Fn, Loc, TypeDecl } from '../model.ts';
 import type { Index } from '../analysis/index.ts';
 import { Resolver, type Target } from '../analysis/resolver.ts';
 
+const OBJECT_TABLE_TYPE = /\[\]|\b(Array|Record|Partial|ReadonlyArray)</;
+const NEW_TYPE = /^new ([\w$]+)/;
+const IDENTIFIER = /^[\w$]+$/;
+const DOLLARS = /\$/g;
+const FRAMEWORK_ENTRY = /^(Component|Controller|RestController)$/;
+const LAST_WORD = /[A-Z][a-z]*$/;
+const LOWERCASE = /[a-z]/;
+const TRAILING_UNDERSCORE = /_$/;
+
 /** Une réalisation d'un contrat : une classe, ou un objet littéral typé. */
 export interface Variant {
   name: string;
@@ -86,7 +95,7 @@ export class Shapes {
 
         if (whole) this.#consts.set(`${file.path}|${name}`, { contract: t, variant: whole });
         // Une table de variantes : `const RULES: Rule[] = [{ check() {} }, …]`.
-        else if (/\[\]|\b(Array|Record|Partial|ReadonlyArray)</.test(o.type))
+        else if (OBJECT_TABLE_TYPE.test(o.type))
           for (const [k, a] of o.value.items?.map((a, i): [string, Arg] => [`${name}[${i}]`, a]) ??
             Object.entries(o.value.props ?? {}).map(([k, a]): [string, Arg] => [`${name}.${k}`, a]))
             keep(k, a);
@@ -208,7 +217,7 @@ export class Shapes {
     return out;
   }
   #part(a: Arg, file: FileFacts): { contract: TypeDecl; variant: Variant }[] {
-    const made = /^new ([\w$]+)/.exec(a.text)?.[1];
+    const made = NEW_TYPE.exec(a.text)?.[1];
 
     if (made) {
       const t = this.#ix.resolve(made, file.path);
@@ -219,7 +228,7 @@ export class Shapes {
         : [];
     }
 
-    if (!/^[\w$]+$/.test(a.text)) return [];
+    if (!IDENTIFIER.test(a.text)) return [];
     const own = this.#consts.get(`${file.path}|${a.text}`);
 
     if (own) return [own];
@@ -242,7 +251,8 @@ export class Shapes {
       if (
         tables.filter(
           (t) =>
-            sees(u.file, t) && new RegExp(`(?<![\\w$.])${t.replace(/\$/g, '\\$')}(?![\\w$])`).test(u.fn.body),
+            sees(u.file, t) &&
+            new RegExp(`(?<![\\w$.])${t.replace(DOLLARS, '\\$')}(?![\\w$])`).test(u.fn.body),
         ).length >= need
       )
         return { name: label(u), loc: at(u) };
@@ -290,7 +300,7 @@ export class Shapes {
         u.fn.kind === 'module' ||
         u.fn.kind === 'constructor' ||
         u.type?.ui ||
-        u.type?.annotations.some((a) => /^(Component|Controller|RestController)$/.test(a.name))
+        u.type?.annotations.some((a) => FRAMEWORK_ENTRY.test(a.name))
       )
         continue;
       const home = dirOf(u.file.path);
@@ -350,9 +360,9 @@ function common(names: string[]): string | undefined {
 
   const s = names[0]
     .slice(0, n)
-    .replace(/[A-Z][a-z]*$/, (tail) => (names.every((x) => !/[a-z]/.test(x[n] ?? '')) ? tail : ''));
+    .replace(LAST_WORD, (tail) => (names.every((x) => !LOWERCASE.test(x[n] ?? '')) ? tail : ''));
 
-  return s.length > 2 ? s.replace(/_$/, '') : undefined;
+  return s.length > 2 ? s.replace(TRAILING_UNDERSCORE, '') : undefined;
 }
 
 /** Dossiers sans ce qu'ils ont tous en commun : `packages/core/src/review` → `review`. */

@@ -11,6 +11,9 @@ import { showProject, showSystem, showType } from './sheets.tsx';
 import { go, openVisit, repaint, reviewComment, toggleTheme, ui } from './state.ts';
 import { TABS } from './tabs.ts';
 
+const NON_CAPITALS = /[^A-Z]/g;
+const BLANKS = /\s+/;
+
 interface Entry {
   kind: string;
   label: string;
@@ -113,14 +116,14 @@ const index = (): Hit[] =>
     right: x.sub ? `${x.kind}, ${x.sub}` : x.kind,
     hay: plain(`${x.label} ${x.sub ?? ''} ${x.kind}`),
     name: plain(x.label),
-    caps: x.label.replace(/[^A-Z]/g, '').toLowerCase(),
+    caps: x.label.replace(NON_CAPITALS, '').toLowerCase(),
   })));
 
 function find(text: string): Hit[] {
   const s = plain(text.trim());
 
   if (!s) return index().slice(0, points.length ? 7 : 6);
-  const words = s.split(/\s+/);
+  const words = s.split(BLANKS);
 
   const rank = (x: Hit) =>
     x.name === s

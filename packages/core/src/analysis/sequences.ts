@@ -16,6 +16,19 @@ import type { Command } from './commands.ts';
 import { matchHttp, type PointSite } from './interfaces.ts';
 import { isLambda, isRef, Resolver, type Target } from './resolver.ts';
 
+const BLANKS = /\s+/g;
+const CONSTRUCTOR_NAME = /^(new|default)$/;
+const OUTER_BRACES = /^\{\s*|\s*\}$/g;
+const FIELD_READ = /^(?:return )?&?(?:mut )?((?:this|self)\.)?#?(\w+);?$/;
+const FIELD_WRITE = /^(this\.|self\.)\w+ = \w+;?( return (this|self);)?$/;
+const RUST_FUTURE = /^impl\s+Future<Output\s*=\s*([\s\S]*)>$/;
+const EMPTY_RETURN = /^(void|Void|undefined|never|\(\)|Promise|Observable)$/;
+const RETURNS_VALUE = /\breturn\s+(?!;|undefined\b|this;)\S/;
+const LOCAL_HOST = /^(localhost|\d|\{)/;
+const OWNER_AND_MEMBER = /^(.*)(?:\.|::)([#\w$]+)$/;
+const RECEIVER_AND_MEMBER = /^(.*)\.([#\w$]+)$/;
+const EXTRACTOR_PATTERN = /^\w+\((?:mut )?(\w+)\)$/;
+
 /** Ceux dont un argument peut être une fonction donnée par son nom : `orders.map(toDto)`. */
 const TAKES_FN =
   /^(then|catch|finally|map|forEach|for_each|flatMap|flat_map|filter|reduce|some|every|find|and_then|tap|pipe)$/;
@@ -24,24 +37,19 @@ const TAKES_FN =
 const WRAPS_ERROR = /^(map_err|ok_or_else|orElseThrow|unwrap_or_else)$/;
 const MAX_STEPS = 220;
 const MAX_DEPTH = 24;
-const bare = (s: string) => s.replace(/\s+/g, ' ').trim();
+const bare = (s: string) => s.replace(BLANKS, ' ').trim();
 const cutAt = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
 /** Rend un champ tel quel, le range, ou construit l'objet : rien à raconter. */
 function trivial({ fn, owner, file }: Target): boolean {
-  if (file.lang === 'rust' && owner && fn.isStatic && /^(new|default)$/.test(fn.name)) return true;
+  if (file.lang === 'rust' && owner && fn.isStatic && CONSTRUCTOR_NAME.test(fn.name)) return true;
   if (fn.calls.length || !fn.body || !owner) return false;
 
-  const b = bare(fn.body)
-    .replace(/^\{\s*|\s*\}$/g, '')
-    .trim();
+  const b = bare(fn.body).replace(OUTER_BRACES, '').trim();
 
-  const read = /^(?:return )?&?(?:mut )?((?:this|self)\.)?#?(\w+);?$/.exec(b);
+  const read = FIELD_READ.exec(b);
 
-  return (
-    (!!read && (!!read[1] || owner.fields.some((f) => f.name === read[2]))) ||
-    /^(this\.|self\.)\w+ = \w+;?( return (this|self);)?$/.test(b)
-  );
+  return (!!read && (!!read[1] || owner.fields.some((f) => f.name === read[2]))) || FIELD_WRITE.test(b);
 }
 
 type Item = { start: number; end: number; call?: Call; flows?: Flow[]; kids: Item[] };
@@ -88,7 +96,7 @@ const MANY = /^(?:Flux|Multi|Flowable)<([\s\S]*)>$/;
 function given(f: Fn): { ret?: string; async?: boolean } {
   let r = f.ret?.trim() ?? '';
   let later = !!f.isAsync;
-  const rust = /^impl\s+Future<Output\s*=\s*([\s\S]*)>$/.exec(r);
+  const rust = RUST_FUTURE.exec(r);
 
   if (rust) {
     r = rust[1];
@@ -104,8 +112,8 @@ function given(f: Fn): { ret?: string; async?: boolean } {
     later = true;
   }
 
-  if (/^(void|Void|undefined|never|\(\)|Promise|Observable)$/.test(r) || f.kind === 'constructor') r = '';
-  else if (!r && /\breturn\s+(?!;|undefined\b|this;)\S/.test(f.body)) r = 'résultat';
+  if (EMPTY_RETURN.test(r) || f.kind === 'constructor') r = '';
+  else if (!r && RETURNS_VALUE.test(f.body)) r = 'résultat';
 
   return { ...(r ? { ret: r } : {}), ...(later ? { async: true } : {}) };
 }
@@ -170,12 +178,7 @@ export function answers(
         const known = [...new Set(hit.map((m) => names.get(m.server.project)!))];
 
         r = {
-          name:
-            known.length === 1
-              ? known[0]
-              : q.host && !/^(localhost|\d|\{)/.test(q.host)
-                ? q.host
-                : 'API externe',
+          name: known.length === 1 ? known[0] : q.host && !LOCAL_HOST.test(q.host) ? q.host : 'API externe',
           next: hit.length === 1 ? hit[0].server.key : undefined,
         };
       }
@@ -306,7 +309,7 @@ export function sequencer(
 
         for (const a of args)
           if (isRef(a.text) && rs.ref(a.text, at)) {
-            const m = /^(.*)(?:\.|::)([#\w$]+)$/.exec(a.text);
+            const m = OWNER_AND_MEMBER.exec(a.text);
 
             refs.push({
               name: m ? m[2] : a.text,
@@ -319,7 +322,7 @@ export function sequencer(
           }
 
         if (c.name === 'bind' && c.recv && rs.ref(c.recv, at)) {
-          const m = /^(.*)\.([#\w$]+)$/.exec(c.recv);
+          const m = RECEIVER_AND_MEMBER.exec(c.recv);
 
           refs.push({
             name: m ? m[2] : c.recv,
@@ -437,7 +440,7 @@ export function sequencer(
       const call: SeqCall = {
         to,
         name: t.fn.name,
-        text: `${t.fn.name}(${cutAt(t.fn.params.map((q) => /^\w+\((?:mut )?(\w+)\)$/.exec(q.name)?.[1] ?? (q.name[0] === '{' ? '{…}' : q.name)).join(', '), 44)})`,
+        text: `${t.fn.name}(${cutAt(t.fn.params.map((q) => EXTRACTOR_PATTERN.exec(q.name)?.[1] ?? (q.name[0] === '{' ? '{…}' : q.name)).join(', '), 44)})`,
         sig: signature(t.fn),
         ...given(t.fn),
         code: '',

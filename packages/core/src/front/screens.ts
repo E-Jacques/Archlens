@@ -29,6 +29,37 @@ import { reactState } from './react/state.ts';
 import { reactView } from './react/view.ts';
 import type { Act, Ctx, Route, Routing, Show, Stack } from './ports.ts';
 
+const THIS_CALL_CHAIN = /(?<![\w$.])this((?:\??\.[#\w$]+)+)\(/g;
+const QUESTION_MARKS = /\?/g;
+const ANY_QUOTE = /['"`]/;
+const THIS_MEMBERS = /(?<![\w$.])this\.(#?[\w$]+)/g;
+const CALL_OR_BLANK = /[(\s]/;
+const EXPRESSION_END = /[\w$)\]]/;
+const NON_NULL_ACCESS = /^!\s*[.[()]/;
+const MEMBER_ACCESS = /^\s*\??\.\s*([#\w$]+)/;
+const OUTER_QUOTES = /^['"`]|['"`]$/g;
+const VIEW_SUFFIX = /(Component|Page|Screen|(?<=.)Route)$/;
+const CAMEL_CASE_BOUNDARY = /([a-z\d])([A-Z])/g;
+const ANONYMOUS_VIEW = /^(Route|default|)$/;
+const PARAMETER_SEGMENT = /^[:*]/;
+const DASHES = /-/g;
+const STATE_KIND = /^(état|chargement)$/;
+const OPTIONAL_MARK = /\?$/;
+const READ_METHOD = /^(GET|ANY)$/;
+const THIS_READ = /(?<![\w$.])this\.(#?[\w$]+)((?:\(\))?(?:[?!]?\.[#\w$]+)?)/g;
+const LAST_MEMBER = /\.([#\w$]+)$/;
+const ACTIVATED_ROUTE = /ActivatedRoute/;
+const THIS_READ_WITH_MEMBER = /(?<![\w$.])this\.(#?[\w$]+)(?:\(\))?(?:[?!]?\.([#\w$]+))?/g;
+const THIS_PREFIX = /^this\./;
+const OUTSIDE_NODE = /^[gxs]:/;
+const SHARED_NODE = /^[gx]:/;
+const EMIT_CALL = /\.emit\(/;
+const THIS_EMIT_CALL = /this\.\w+\.emit\(/;
+const THIS_CALL_ONLY = /^this\.([\w$#]+)\([^;]*\)$/;
+const SIGNAL_READ = /(?<![\w$.])this\.(#?[\w$]+)\(\)/g;
+const THIS_CALL = /this\.([\w$#]+)\(/;
+const FIRST_STRING = /^[^'"`]*['"`]([^'"`]+)['"`]/;
+
 /** Une combinaison d'outils, et ce qui la signale dans un dépôt. */
 const STACKS: { used(ix: Index): boolean; stack: Stack }[] = [
   {
@@ -62,8 +93,8 @@ const tie = (m: Map<string, Link>, from: string, to: string, kind: Link['kind'])
 function handler(name: string, code: string, at: Loc): Fn {
   const calls: Call[] = [];
 
-  for (const m of code.matchAll(/(?<![\w$.])this((?:\??\.[#\w$]+)+)\(/g)) {
-    const path = m[1].replace(/\?/g, '').split('.').filter(Boolean);
+  for (const m of code.matchAll(THIS_CALL_CHAIN)) {
+    const path = m[1].replace(QUESTION_MARKS, '').split('.').filter(Boolean);
     const open = m.index + m[0].length;
     let d = 1;
     let q = '';
@@ -85,7 +116,7 @@ function handler(name: string, code: string, at: Loc): Fn {
         continue;
       }
 
-      if (/['"`]/.test(c)) q = c;
+      if (ANY_QUOTE.test(c)) q = c;
       else if ('([{'.includes(c)) d++;
       else if (')]}'.includes(c)) {
         d--;
@@ -144,7 +175,7 @@ function after(code: string, i: number): number {
       continue;
     }
 
-    if (/['"`]/.test(c)) q = c;
+    if (ANY_QUOTE.test(c)) q = c;
     else if ('([{'.includes(c)) d++;
     else if (')]}'.includes(c)) {
       if (!d) return i + 1;
@@ -156,16 +187,16 @@ function after(code: string, i: number): number {
 }
 
 function accesses(code: string): Access[] {
-  return [...code.matchAll(/(?<![\w$.])this\.(#?[\w$]+)/g)].map((m): Access => {
+  return [...code.matchAll(THIS_MEMBERS)].map((m): Access => {
     let i = m.index + m[0].length;
     const path: string[] = [];
     let open = 0;
     let call: string | undefined;
 
     // Parenthèses de groupement juste avant : la lecture reprend après elles.
-    for (let k = m.index - 1; k >= 0 && /[(\s]/.test(code[k]); k--)
+    for (let k = m.index - 1; k >= 0 && CALL_OR_BLANK.test(code[k]); k--)
       if (code[k] === '(') {
-        if (/[\w$)\]]/.test(code.slice(0, k).trimEnd().at(-1) ?? '')) break;
+        if (EXPRESSION_END.test(code.slice(0, k).trimEnd().at(-1) ?? '')) break;
         open++;
       }
 
@@ -177,12 +208,12 @@ function accesses(code: string): Access[] {
         continue;
       }
 
-      if (rest[0] === '!' && /^!\s*[.[()]/.test(rest)) {
+      if (rest[0] === '!' && NON_NULL_ACCESS.test(rest)) {
         i++;
         continue;
       }
 
-      const id = /^\s*\??\.\s*([#\w$]+)/.exec(rest);
+      const id = MEMBER_ACCESS.exec(rest);
 
       if (id) {
         i += id[0].length;
@@ -229,7 +260,7 @@ export function front(
     const here = new Set(all);
 
     const wanted = ix.types.flatMap((t) => {
-      const u = component(t)?.props.templateUrl?.text.replace(/^['"`]|['"`]$/g, '');
+      const u = component(t)?.props.templateUrl?.text.replace(OUTER_QUOTES, '');
       const p = u && P.normalize(P.join(P.dirname(t.file), u));
 
       return p && here.has(p) ? [p] : [];
@@ -264,20 +295,18 @@ function trace(
   const titleOf = (r: Route) => {
     if (r.title) return r.title;
 
-    const n = r.view.name
-      .replace(/(Component|Page|Screen|(?<=.)Route)$/, '')
-      .replace(/([a-z\d])([A-Z])/g, '$1 $2');
+    const n = r.view.name.replace(VIEW_SUFFIX, '').replace(CAMEL_CASE_BOUNDARY, '$1 $2');
 
-    if (!/^(Route|default|)$/.test(n)) return n;
+    if (!ANONYMOUS_VIEW.test(n)) return n;
 
     // Un composant sans vrai nom : l'adresse en dit plus.
     const last =
       r.path
         .split('/')
-        .filter((x) => x && !/^[:*]/.test(x))
+        .filter((x) => x && !PARAMETER_SEGMENT.test(x))
         .at(-1) ?? 'accueil';
 
-    return last[0].toUpperCase() + last.slice(1).replace(/-/g, ' ');
+    return last[0].toUpperCase() + last.slice(1).replace(DASHES, ' ');
   };
 
   const keyOf = (r: Route) => {
@@ -326,9 +355,9 @@ function trace(
   };
 
   const holds = (t: TypeDecl) =>
-    lineage(t).some((x) => x.fields.some((f) => /^(état|chargement)$/.test(state.member(f).kind)));
+    lineage(t).some((x) => x.fields.some((f) => STATE_KIND.test(state.member(f).kind)));
 
-  const typeOf = (f: Field, t: TypeDecl) => rs.type(f.type.replace(/\?$/, ''), t.file)?.t;
+  const typeOf = (f: Field, t: TypeDecl) => rs.type(f.type.replace(OPTIONAL_MARK, ''), t.file)?.t;
 
   /** Appels écrits dans la valeur d'un champ. */
   const initCalls = (f: Field, t: TypeDecl): Target | undefined => {
@@ -383,7 +412,7 @@ function trace(
     });
 
   const reads = (ps: Iterable<InterfacePoint>) =>
-    [...ps].filter((p) => p.kind === 'http' && /^(GET|ANY)$/.test(p.method!));
+    [...ps].filter((p) => p.kind === 'http' && READ_METHOD.test(p.method!));
 
   const screens = routing.routes.map((r): Screen => {
     route = r;
@@ -456,8 +485,7 @@ function trace(
     const read = (text: string, t: TypeDecl): Source => {
       const s = none();
 
-      for (const m of text.matchAll(/(?<![\w$.])this\.(#?[\w$]+)((?:\(\))?(?:[?!]?\.[#\w$]+)?)/g))
-        pour(s, member(t, m[1], /\.([#\w$]+)$/.exec(m[2])?.[1]));
+      for (const m of text.matchAll(THIS_READ)) pour(s, member(t, m[1], LAST_MEMBER.exec(m[2])?.[1]));
       const f = fileOf(ix, t);
 
       for (const [, name] of text.matchAll(isScreaming))
@@ -505,7 +533,7 @@ function trace(
         const g = typeOf(x.f, x.t);
 
         if (g) pour(s, service(g, then));
-        else if (/ActivatedRoute/.test(x.f.type))
+        else if (ACTIVATED_ROUTE.test(x.f.type))
           s.nodes.add(
             put({ id: 'url', side: 'global', name: 'Adresse', note: 'paramètres de la route', code: '' }),
           );
@@ -575,7 +603,7 @@ function trace(
         seen.add(n);
 
         const again = (text: string) => {
-          for (const m of text.matchAll(/(?<![\w$.])this\.(#?[\w$]+)(?:\(\))?(?:[?!]?\.([#\w$]+))?/g)) {
+          for (const m of text.matchAll(THIS_READ_WITH_MEMBER)) {
             const y = fieldOf(t, m[1]);
 
             if (y && state.member(y.f).kind === 'service') {
@@ -708,7 +736,7 @@ function trace(
           const x = fieldOf(self, w);
           const kind = x && state.member(x.f).kind;
 
-          if (kind && /^(état|chargement)$/.test(kind)) {
+          if (kind && STATE_KIND.test(kind)) {
             if (inside.has(self.id)) {
               const m = member(self, w);
 
@@ -721,7 +749,7 @@ function trace(
         }
 
         for (const a of c.args)
-          if (/^this\./.test(a.text) && isRef(a.text)) {
+          if (THIS_PREFIX.test(a.text) && isRef(a.text)) {
             const t = rs.ref(a.text, at);
 
             if (t) go(t);
@@ -736,7 +764,7 @@ function trace(
     const signature = (m: Map<string, Link>) => [...m.keys()].sort().join('|');
 
     const beyond = (m: Map<string, Link>) =>
-      [...m.values()].some((l) => /^[gxs]:/.test(l.to) || /^[gx]:/.test(l.from));
+      [...m.values()].some((l) => OUTSIDE_NODE.test(l.to) || SHARED_NODE.test(l.from));
 
     const commit = (node: string, m: Map<string, Link>, sequence?: ScreenUse['sequence']) => {
       m.forEach((l, k) => {
@@ -782,18 +810,18 @@ function trace(
       else run(at, id, sink, new Set());
 
       const emits =
-        /\.emit\(/.test(a.code) ||
+        EMIT_CALL.test(a.code) ||
         at.fn.calls.some((c) => {
           const n = rs.call(c, at);
 
-          return !!n && /this\.\w+\.emit\(/.test(n.fn.body);
+          return !!n && THIS_EMIT_CALL.test(n.fn.body);
         });
 
       // Un composant React réutilisable transmet souvent un geste sans rien en faire : c'est son parent qui agit.
       if (t.ui && !sink.size && (within || (a.link && !a.label))) return;
       if (within && !beyond(sink) && (emits || t.project !== r.view.project)) return;
       // Une méthode qui fait plusieurs choses se montre ; sinon l'action mène droit à ce qu'elle fait.
-      const single = /^this\.([\w$#]+)\([^;]*\)$/.exec(a.code.trim())?.[1];
+      const single = THIS_CALL_ONLY.exec(a.code.trim())?.[1];
       const m = single && methodOf(t, single);
       const direct = [...sink.values()].filter((l) => l.from === id);
 
@@ -817,7 +845,7 @@ function trace(
         codes.get(id)?.forEach((c, k) => mark(h, k, c));
         codes.delete(id);
 
-        for (const [, n] of m.fn.body.matchAll(/(?<![\w$.])this\.(#?[\w$]+)\(\)/g)) {
+        for (const [, n] of m.fn.body.matchAll(SIGNAL_READ)) {
           const x = fieldOf(t, n);
 
           if (x && state.member(x.f).kind === 'état')
@@ -926,7 +954,7 @@ function trace(
 
           if (
             !src.nodes.size ||
-            (within && ![...src.nodes].some((n) => /^[gx]:/.test(n)) && !beyond(src.links))
+            (within && ![...src.nodes].some((n) => SHARED_NODE.test(n)) && !beyond(src.links))
           )
             continue;
           const k = `${what}|${name}`;
@@ -1071,7 +1099,7 @@ function trace(
       const re = new RegExp(`this\\.${event}\\.emit\\(`);
 
       const x = seenViews.get(from.id)?.acts.find((b) => {
-        const m = /this\.([\w$#]+)\(/.exec(b.code)?.[1];
+        const m = THIS_CALL.exec(b.code)?.[1];
 
         return re.test(b.code) || (!!m && re.test(methodOf(from, m)?.fn.body ?? ''));
       });
@@ -1079,11 +1107,7 @@ function trace(
       if (!x) return undefined;
       // Le texte du bouton est souvent donné par le parent, ou par la valeur de départ du composant.
       if (x.value)
-        return (
-          a.given?.[x.value] ??
-          /^[^'"`]*['"`]([^'"`]+)['"`]/.exec(fieldOf(from, x.value)?.f.init ?? '')?.[1] ??
-          x.label
-        );
+        return a.given?.[x.value] ?? FIRST_STRING.exec(fieldOf(from, x.value)?.f.init ?? '')?.[1] ?? x.label;
 
       return (depth < 4 ? buttonOf(x, depth + 1) : undefined) ?? x.label;
     };

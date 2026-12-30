@@ -1,6 +1,8 @@
 import { uniq } from '../lib/text.ts';
 import { points, R, V, type InterfaceRow, type Loc } from './data.ts';
 
+const EXCHANGE_RULE = /^(INTERFACE|CANAL|CONTRAT|APPEL)/;
+
 interface Site {
   project: string;
   handler?: string;
@@ -229,7 +231,7 @@ export function exchanges(): Exchange[] {
     x.bad
       ? points.findIndex(
           ({ f }) =>
-            /^(INTERFACE|CANAL|CONTRAT|APPEL)/.test(f.rule) &&
+            EXCHANGE_RULE.test(f.rule) &&
             f.locs.some((l) => x.sites.some((s) => s.loc?.file === l.file && s.loc.line === l.line)),
         )
       : -1;

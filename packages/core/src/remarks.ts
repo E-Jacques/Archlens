@@ -1,5 +1,8 @@
 // Les remarques d'une relecture : à qui elles s'adressent, sous quelle forme un agent les lit, et où elles se posent dans une pull request.
 
+const MEMBER_NATURE = /^(propriété|méthode)$/;
+const HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(\d+)/;
+
 export type Nature = 'propriété' | 'méthode' | 'classe' | 'fonction' | 'module' | 'fichier' | 'élément';
 /** Ce sur quoi porte une remarque. `classe` : celle d'un membre. Pas de `ligne` pour ce que la branche a retiré. */
 export interface Target {
@@ -41,7 +44,7 @@ export const GUIDE = [
 
 export type Scope =
   'membre' | 'plusieurs membres d’une classe' | 'classe' | 'module' | 'fichier' | 'plusieurs éléments';
-const member = (t: Target) => /^(propriété|méthode)$/.test(t.nature);
+const member = (t: Target) => MEMBER_NATURE.test(t.nature);
 
 /** Ce que vise une remarque, dans son ensemble. */
 export function scopeOf(ts: Target[]): Scope {
@@ -97,7 +100,7 @@ export function linesOf(patch: string | undefined): Set<number> {
   let at = 0;
 
   for (const l of (patch ?? '').split('\n')) {
-    const m = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
+    const m = HUNK_HEADER.exec(l);
 
     if (m) {
       at = Number(m[1]);

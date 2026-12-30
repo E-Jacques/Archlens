@@ -42,6 +42,11 @@ import { TABS } from './tabs.ts';
 import { Visit } from './visit.tsx';
 import { Workshop } from './workshop.tsx';
 
+const TEXT_FIELD = /^(INPUT|TEXTAREA|SELECT)$/;
+const VERDICT_KEY = /^[123]$/;
+const TAB_KEY = /^[1-7]$/;
+const VISIT_KEY = /^[rg]$/i;
+
 const openHelp = () => {
   ui.help = true;
   repaint();
@@ -307,7 +312,7 @@ addEventListener('keydown', (e) => {
 
   const t = e.target as HTMLInputElement;
 
-  if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && t.type !== 'checkbox') return;
+  if (TEXT_FIELD.test(t.tagName) && t.type !== 'checkbox') return;
 
   if (k.toLowerCase() === 'c') {
     e.preventDefault();
@@ -325,11 +330,11 @@ addEventListener('keydown', (e) => {
     setView(ui.view === 'relief' ? 'plan' : 'relief');
   else if (open) return;
   else if (screen() === 'revue') {
-    if (/^[123]$/.test(k)) judge(Object.keys(VERDICT)[Number(k) - 1] as Verdict);
+    if (VERDICT_KEY.test(k)) judge(Object.keys(VERDICT)[Number(k) - 1] as Verdict);
     else if (k === 'ArrowRight') step(visitAt() + 1);
     else if (k === 'ArrowLeft') step(visitAt() - 1);
-  } else if (/^[1-7]$/.test(k)) go(TABS[Number(k) - 1].id);
-  else if (/^[rg]$/i.test(k) && points.length) openVisit();
+  } else if (TAB_KEY.test(k)) go(TABS[Number(k) - 1].id);
+  else if (VISIT_KEY.test(k) && points.length) openVisit();
 });
 
 /** Bouton retour d'Android : ferme ce qui est ouvert, sinon laisse l'app reculer d'un écran. */

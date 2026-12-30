@@ -9,6 +9,9 @@ import {
   type SourceTree,
 } from '@archlens/core/source/tree.ts';
 
+const BLANKS = /\s+/;
+const RENAMED_OR_COPIED = /^[RC]/;
+
 const SKIP_DIRS = new Set([
   'node_modules',
   '.git',
@@ -106,7 +109,7 @@ export class GitTree implements SourceTree {
     // ls-tree depuis un sous-dossier donne des chemins relatifs à ce sous-dossier.
     for (const line of splitZ(git(this.root, ['ls-tree', '-r', '-z', '-l', this.sha]))) {
       const tab = line.indexOf('\t');
-      const [mode, type, sha, size] = line.slice(0, tab).split(/\s+/);
+      const [mode, type, sha, size] = line.slice(0, tab).split(BLANKS);
       const file = line.slice(tab + 1);
 
       if (type !== 'blob' || mode === '120000' || Number(size) > MAX_FILE || ALWAYS_SKIP.test(file)) continue;
@@ -190,7 +193,7 @@ export function gitChanges(root: string, baseSha: string, headSha?: string): Raw
   for (let i = 0; i < ns.length - 1;) {
     const st = ns[i++];
 
-    if (/^[RC]/.test(st)) {
+    if (RENAMED_OR_COPIED.test(st)) {
       const from = ns[i++];
       const path = ns[i++];
 

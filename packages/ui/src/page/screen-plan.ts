@@ -6,6 +6,8 @@ import { NOTE, wide, type Arrow, type Block, type Lit, type Plan, type Point, ty
 import { arrange } from './delta.ts';
 import { pname } from './map.ts';
 
+const REQUEST_LABEL = /^([A-Z{}]+) (\S+)$/;
+
 declare const dagre: Dagre;
 
 // ---------------------------------------------------------------- Tous les écrans
@@ -258,7 +260,7 @@ export const EVENT: Record<string, string> = {
 
 /** `GET /v1/orders` : la méthode, puis l'adresse. */
 export const route = (n: ScreenNodeView): [string, string] | undefined => {
-  const m = n.side === 'externe' ? /^([A-Z{}]+) (\S+)$/.exec(n.name) : null;
+  const m = n.side === 'externe' ? REQUEST_LABEL.exec(n.name) : null;
 
   return m ? [m[1], m[2]] : undefined;
 };

@@ -4,6 +4,17 @@ import { isSource, isTest } from '../extract/index.ts';
 import { msig, type Review } from './diff.ts';
 import { projectName } from './audit.ts';
 
+const SELF_PREFIX = /^(this|self)\./;
+const SHORT_RECEIVER = /^[\w.]{1,30}$/;
+const INHERITANCE_TEXT = /^(hérite de|réalise) /;
+const VALUE_PREFIX = /^valeur /;
+const TSX_FILE = /\.tsx$/;
+const UPPERCASE_START = /^[A-Z]/;
+const HOOK_NAME = /^use[A-Z]/;
+const ADDED_OR_REMOVED_MARK = /^[+−] /;
+const CHANGE_MARK = /^[+−~] /;
+const INHERITED_TYPE = /^(?:hérite de|réalise) ([\w$.]+)/;
+
 export type Status = 'ajouté' | 'retiré' | 'modifié';
 /** Une ligne de changement à l'intérieur d'un élément. */
 export interface Part {
@@ -112,11 +123,11 @@ const whyQuiet = (path: string) =>
             : undefined;
 
 const callName = (c: Fn['calls'][number]) => {
-  const recv = c.recv?.replace(/^(this|self)\./, '');
+  const recv = c.recv?.replace(SELF_PREFIX, '');
 
   return c.isNew
     ? `new ${c.name}`
-    : recv && /^[\w.]{1,30}$/.test(recv) && recv !== 'this' && recv !== 'self'
+    : recv && SHORT_RECEIVER.test(recv) && recv !== 'this' && recv !== 'self'
       ? `${recv}.${c.name}`
       : c.name;
 };
@@ -192,11 +203,11 @@ const show = (f: TypeDecl['fields'][number]) =>
 type TypeParts = { marks: Part[]; methods: Part[]; fields: Part[]; values: Part[] };
 
 const flat = (p: TypeParts) => [
-  ...p.marks.filter((x) => /^(hérite de|réalise) /.test(x.text)),
+  ...p.marks.filter((x) => INHERITANCE_TEXT.test(x.text)),
   ...p.methods,
   ...p.fields,
   ...p.values,
-  ...p.marks.filter((x) => !/^(hérite de|réalise) /.test(x.text)),
+  ...p.marks.filter((x) => !INHERITANCE_TEXT.test(x.text)),
 ];
 
 function typeParts(a: TypeDecl, b: TypeDecl): TypeParts {
@@ -258,7 +269,7 @@ function typeParts(a: TypeDecl, b: TypeDecl): TypeParts {
 /** Une classe ajoutée ou retirée montre tout ce qu'elle contient ; une classe modifiée, seulement ce qui bouge. */
 function classNode(t: TypeDecl, status?: Status, p?: TypeParts): ClassNode {
   const rows = (xs: Part[]): Row[] =>
-    xs.map((x) => ({ status: x.status, text: x.text.replace(/^valeur /, '') }));
+    xs.map((x) => ({ status: x.status, text: x.text.replace(VALUE_PREFIX, '') }));
 
   const whole = status === 'ajouté' || status === 'retiré';
   const [fields, methods] = [[...t.fields.map(show), ...t.variants], realMethods(t).map(label)];
@@ -283,7 +294,11 @@ function classNode(t: TypeDecl, status?: Status, p?: TypeParts): ClassNode {
 }
 
 const kindOf = (f: Fn, path: string) =>
-  /\.tsx$/.test(path) && /^[A-Z]/.test(f.name) ? 'composant' : /^use[A-Z]/.test(f.name) ? 'hook' : 'fonction';
+  TSX_FILE.test(path) && UPPERCASE_START.test(f.name)
+    ? 'composant'
+    : HOOK_NAME.test(f.name)
+      ? 'hook'
+      : 'fonction';
 
 const POINT = { server: 'route', client: 'appel', publish: 'message émis', subscribe: 'message écouté' };
 
@@ -408,7 +423,7 @@ export function delta(r: Review): Delta {
         from: c.from,
         parts: c.reasons.map((x) => ({
           status: x.startsWith('+') ? 'ajouté' : x.startsWith('−') ? 'retiré' : undefined,
-          text: x.replace(/^[+−] /, ''),
+          text: x.replace(ADDED_OR_REMOVED_MARK, ''),
         })),
         dependents: 0,
       });
@@ -519,7 +534,7 @@ export function delta(r: Review): Delta {
           : d.startsWith('~')
             ? 'modifié'
             : undefined,
-      text: d.replace(/^[+−~] /, ''),
+      text: d.replace(CHANGE_MARK, ''),
     }));
 
     touches.push({
@@ -651,7 +666,7 @@ export function delta(r: Review): Delta {
 
   for (const c of nodes.values())
     c.marks = c.marks.filter((m) => {
-      const p = /^(?:hérite de|réalise) ([\w$.]+)/.exec(m.text)?.[1].split('.').pop();
+      const p = INHERITED_TYPE.exec(m.text)?.[1].split('.').pop();
 
       return !p || !drawn.has(`${c.id}\n${p}`);
     });

@@ -3,6 +3,8 @@ import type { Status } from './delta.ts';
 import type { Review } from './diff.ts';
 import { sequenceViews, type SequenceView } from './sequences.ts';
 
+const NODE_ID = /^([mgh]:)([^|]+)(.*)$/;
+
 /** Une méthode ou une donnée d'un bloc qui change. */
 export interface Change {
   status: Status;
@@ -93,7 +95,7 @@ export function screenViews(head: Snapshot, r?: Review): ScreenView[] {
   );
 
   const now = (id: string) => {
-    const m = /^([mgh]:)([^|]+)(.*)$/.exec(id);
+    const m = NODE_ID.exec(id);
 
     return m ? `${m[1]}${types.get(m[2]) ?? m[2]}${m[3]}` : id;
   };

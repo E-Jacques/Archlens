@@ -1,6 +1,54 @@
 import type { Arg, Call, FileFacts, Fn, TypeDecl } from '../model.ts';
 import { idents, type Index } from './index.ts';
 
+const TEST_DOUBLE_PATH = /(^|\/)(testing|test|mocks?|fakes?)(\/|\.)/i;
+
+const INLINE_FUNCTION =
+  /^(async\s+)?(\([^)]*\)|[\w$]+)\s*(:\s*[^=]+)?(=>|->)|^(async\s+)?function\b|^(move\s+)?(async\s+(move\s+)?)?\|/;
+
+const REFERENCE = /^[A-Za-z_$][\w$]*((\.|::)[#\w$]+)*$/;
+const LITERAL_WORD = /^(true|false|null|undefined|this|self|None)$/;
+const TYPE_MODIFIERS = /^(&\s*('\w+\s+)?(mut\s+)?|dyn\s+|impl\s+|readonly\s+|final\s+|\?\s*extends\s+)+/;
+const PARENTHESIZED = /^\(.*\)$/;
+const ARRAY_SUFFIX = /\[\]$/;
+const TYPE_NAME = /^[\w$.:]+/;
+const PATH_SEPARATOR = /::|\./;
+const SIMPLE_NAME = /^[\w$.]+$/;
+const MAP_SUFFIX = /Map$/;
+const UNION = /\|/;
+const DASHES = /-/g;
+const CRATE_PATH_ROOT = /^(crate|self|super)$/;
+const UNARY_PREFIX = /^(await\s+|&\s*(mut\s+)?|\*)/;
+const TRANSPARENT_SUFFIX = /(\?|!|\.await|\.clone\(\)|\.as_ref\(\)|\.borrow(_mut)?\(\))$/;
+const TYPE_CAST = /^([\s\S]+?)\s+as\s+([\w$.<>[\]]+)$/;
+const NEW_TYPE = /^new\s+([\w$.]+)/;
+const NEW_KEYWORD = /^new\s+/;
+const LEADING_NAME = /^[#\w$]+/;
+const ANGULAR_INJECT = /^inject\(\s*[A-Z][\w$]*\s*[,)]/;
+const FIRST_ARGUMENT = /\(\s*([\w$]+)/;
+const OPENING_PARENTHESIS = /^\(/;
+const OUTER_PARENTHESES = /^\(|\)$/g;
+const INDEX_SUFFIX = /\[.*$/;
+const OPENING_BRACKET = /\[/;
+const GET_STATE_CALL = /^getState\(/;
+const LOWERCASE_START = /^[a-z_]/;
+const UPPERCASE_START = /^[A-Z]/;
+const LEADING_WORD = /^\w+/;
+const INDEX_ACCESS = /\[[^\]]*\]$/;
+const TRANSPARENT_CALL = /^(new|default|lock|read|write|unwrap|expect)$/;
+const OPTIONAL_MARK = /\?$/;
+const CALL_OR_BODY = /[({]/;
+const GENERIC_TYPE = /^[\w:]+</;
+const SELF_RETURN = /^(this|Self)$/;
+const RETURNED_EXPRESSION = /\breturn\s+([^;\n]+)/g;
+const MEMBER_NAME = /^[#\w$]+$/;
+const OWNER_IN_ID = /#(.+)\.\w+$/;
+const LOWERCASE_PATH = /^[a-z_][\w:]*$/;
+const SELF_WORD = /^(this|self)$/;
+const MUTATE_CALL = /^mutate(Async)?$/;
+const THIS_FIELD = /^this\.([\w$]+)$/;
+const OWNER_AND_MEMBER = /^(.*)(?:\.|::)([#\w$]+)$/;
+
 /** Une méthode ou une fonction du dépôt. `self` : la classe de l'objet, qui peut hériter de la méthode. */
 export interface Target {
   file: FileFacts;
@@ -27,15 +75,9 @@ const UNBOX =
 const DOUBLE = /^(InMemory|Fake|Mock|Stub|Dummy|Noop)|(Mock|Fake|Stub|InMemory|Double)$/;
 
 /** Un double de test, par son nom ou son dossier. */
-export const isDouble = (t: TypeDecl): boolean =>
-  DOUBLE.test(t.name) || /(^|\/)(testing|test|mocks?|fakes?)(\/|\.)/i.test(t.file);
-export const isLambda = (text: string) =>
-  /^(async\s+)?(\([^)]*\)|[\w$]+)\s*(:\s*[^=]+)?(=>|->)|^(async\s+)?function\b|^(move\s+)?(async\s+(move\s+)?)?\|/.test(
-    text,
-  );
-export const isRef = (text: string) =>
-  /^[A-Za-z_$][\w$]*((\.|::)[#\w$]+)*$/.test(text) &&
-  !/^(true|false|null|undefined|this|self|None)$/.test(text);
+export const isDouble = (t: TypeDecl): boolean => DOUBLE.test(t.name) || TEST_DOUBLE_PATH.test(t.file);
+export const isLambda = (text: string) => INLINE_FUNCTION.test(text);
+export const isRef = (text: string) => REFERENCE.test(text) && !LITERAL_WORD.test(text);
 
 /** Coupe `a.b(c.d()).e` en `a`, `b(c.d())`, `e`. */
 function segments(text: string): string[] {
@@ -110,38 +152,36 @@ export class Resolver {
   ): Val | undefined {
     if (!text || depth > 6) return undefined;
 
-    const s = text
-      .trim()
-      .replace(/^(&\s*('\w+\s+)?(mut\s+)?|dyn\s+|impl\s+|readonly\s+|final\s+|\?\s*extends\s+)+/, '');
+    const s = text.trim().replace(TYPE_MODIFIERS, '');
 
-    if (/^\(.*\)$/.test(s)) return this.type(s.slice(1, -1), file, params, depth + 1);
+    if (PARENTHESIZED.test(s)) return this.type(s.slice(1, -1), file, params, depth + 1);
 
-    if (/\[\]$/.test(s)) {
+    if (ARRAY_SUFFIX.test(s)) {
       const v = this.type(s.slice(0, -2), file, params, depth + 1);
 
       return v && { t: v.t, box: true };
     }
 
-    const name = /^[\w$.:]+/.exec(s)?.[0].split(/::|\./).pop() ?? '';
+    const name = TYPE_NAME.exec(s)?.[0].split(PATH_SEPARATOR).pop() ?? '';
     const own = params[name] ? undefined : this.#ix.resolve(name, file);
 
     if (own) {
       // `type LoanId = Loan['id']` ou `type Repo = JpaRepo` : on suit l'alias simple.
       const alias = own.kind === 'alias' && own.fields[0]?.name === '=' ? own.fields[0].type : undefined;
 
-      return (alias && /^[\w$.]+$/.test(alias) && this.type(alias, own.file, {}, depth + 1)) || { t: own };
+      return (alias && SIMPLE_NAME.test(alias) && this.type(alias, own.file, {}, depth + 1)) || { t: own };
     }
 
     if (params[name]) return this.type(params[name], file, {}, depth + 1);
     const args = generics(s);
 
     if (BOX.test(name) || THIN.test(name)) {
-      const v = this.type(args.at(/Map$/.test(name) ? -1 : 0), file, params, depth + 1);
+      const v = this.type(args.at(MAP_SUFFIX.test(name) ? -1 : 0), file, params, depth + 1);
 
       return v && { t: v.t, box: v.box || BOX.test(name) };
     }
 
-    if (/\|/.test(s) && !args.length)
+    if (UNION.test(s) && !args.length)
       for (const p of s.split('|')) {
         const v = this.type(p, file, params, depth + 1);
 
@@ -274,7 +314,10 @@ export class Resolver {
         : [...(use ? [use.source, use.name] : []), ...path.split('::').slice(use ? 1 : 0)].join('::')
     ).split('::');
 
-    const crate = this.#ix.projects.find((p) => p.build === 'cargo' && p.name.replace(/-/g, '_') === full[0]);
+    const crate = this.#ix.projects.find(
+      (p) => p.build === 'cargo' && p.name.replace(DASHES, '_') === full[0],
+    );
+
     const real = path === undefined ? use!.name : name;
 
     const c = this.#ix.files
@@ -285,7 +328,7 @@ export class Resolver {
 
     return (
       c.find((x) => x.file.module.split('::').at(-1) === mod) ??
-      (c.length === 1 && (crate || /^(crate|self|super)$/.test(full[0])) ? c[0] : undefined)
+      (c.length === 1 && (crate || CRATE_PATH_ROOT.test(full[0])) ? c[0] : undefined)
     );
   }
 
@@ -299,21 +342,21 @@ export class Resolver {
       was = s;
 
       s = s
-        .replace(/^(await\s+|&\s*(mut\s+)?|\*)/, () => {
+        .replace(UNARY_PREFIX, () => {
           free = true;
 
           return '';
         })
-        .replace(/(\?|!|\.await|\.clone\(\)|\.as_ref\(\)|\.borrow(_mut)?\(\))$/, '')
+        .replace(TRANSPARENT_SUFFIX, '')
         .trim();
     }
 
-    const as = /^([\s\S]+?)\s+as\s+([\w$.<>[\]]+)$/.exec(s);
+    const as = TYPE_CAST.exec(s);
 
     if (as && as[2] !== 'const') return this.type(as[2], at.file.path);
     if (isLambda(s)) return undefined;
-    const made = /^new\s+([\w$.]+)/.exec(s);
-    const segs = segments(made ? s.replace(/^new\s+/, '') : s);
+    const made = NEW_TYPE.exec(s);
+    const segs = segments(made ? s.replace(NEW_KEYWORD, '') : s);
 
     // `new a.b.Foo()` : le nom qualifié ne fait qu'un.
     if (made) segs.splice(0, made[1].split('.').length, `new ${made[1].split('.').pop()}`);
@@ -323,22 +366,22 @@ export class Resolver {
     const owner = at.owner;
     const self = at.self ?? owner;
     const first = segs[0] ?? '';
-    const id = /^[#\w$]+/.exec(first)?.[0] ?? '';
+    const id = LEADING_NAME.exec(first)?.[0] ?? '';
 
     if (first.startsWith('new ')) {
       const t = this.#ix.resolve(first.slice(4), file.path);
 
       v = t && { t };
-    } else if (/^inject\(\s*[A-Z][\w$]*\s*[,)]/.test(first))
-      v = this.type(/\(\s*([\w$]+)/.exec(first)![1], file.path);
-    else if (/^\(/.test(first)) v = this.value(first.replace(/^\(|\)$/g, ''), at, depth + 1);
+    } else if (ANGULAR_INJECT.test(first)) v = this.type(FIRST_ARGUMENT.exec(first)![1], file.path);
+    else if (OPENING_PARENTHESIS.test(first))
+      v = this.value(first.replace(OUTER_PARENTHESES, ''), at, depth + 1);
     else if (id === 'this' || id === 'self') {
       v = self && { t: self };
 
       if (id === first && segs[1] && !segs[1].includes('(') && self) {
-        v = this.#field(self, segs[1].replace(/\[.*$/, ''));
+        v = this.#field(self, segs[1].replace(INDEX_SUFFIX, ''));
         i = 1;
-        if (/\[/.test(segs[1]) && v) v = { t: v.t };
+        if (OPENING_BRACKET.test(segs[1]) && v) v = { t: v.t };
       }
     } else if (id === 'super') {
       const t = owner && this.#ix.supers(owner)[0];
@@ -346,7 +389,7 @@ export class Resolver {
       v = t && { t };
     }
     // `useCart.getState().clear()` : un magasin Zustand, hors d'un composant.
-    else if (/^getState\(/.test(segs[1] ?? '') && this.#ix.resolve(id, file.path)) {
+    else if (GET_STATE_CALL.test(segs[1] ?? '') && this.#ix.resolve(id, file.path)) {
       v = { t: this.#ix.resolve(id, file.path)! };
       i = 1;
     } else if (first.includes('(')) {
@@ -355,12 +398,12 @@ export class Resolver {
       v = r && this.result(r, depth + 1);
     } else v = this.#name(id, at, depth);
 
-    if (!v && file.lang === 'rust' && segs.length > 1 && /^[a-z_]/.test(first) && s.includes('::')) {
+    if (!v && file.lang === 'rust' && segs.length > 1 && LOWERCASE_START.test(first) && s.includes('::')) {
       // `pricing::total(…)`, `orders::Order::new(…)`
-      const k = segs.findIndex((x) => /^[A-Z]/.test(x));
+      const k = segs.findIndex((x) => UPPERCASE_START.test(x));
 
       if (k > 0) {
-        const t = this.#ix.resolve(/^\w+/.exec(segs[k])![0], file.path);
+        const t = this.#ix.resolve(LEADING_WORD.exec(segs[k])![0], file.path);
 
         v = t && { t };
         i = k;
@@ -369,7 +412,7 @@ export class Resolver {
 
         const r =
           c > 0
-            ? this.#function(/^\w+/.exec(segs[c])?.[0] ?? '', file, segs.slice(0, c).join('::'))
+            ? this.#function(LEADING_WORD.exec(segs[c])?.[0] ?? '', file, segs.slice(0, c).join('::'))
             : undefined;
 
         v = r && this.result(r, depth + 1);
@@ -377,11 +420,11 @@ export class Resolver {
       }
     }
 
-    if (/\[[^\]]*\]$/.test(first) && v && i === 0) v = { t: v.t };
+    if (INDEX_ACCESS.test(first) && v && i === 0) v = { t: v.t };
 
     for (const seg of segs.slice(i + 1)) {
       if (!v) return undefined;
-      const name = /^[#\w$]+/.exec(seg)?.[0] ?? '';
+      const name = LEADING_NAME.exec(seg)?.[0] ?? '';
 
       if (seg.includes('(')) {
         if (v.box) {
@@ -389,18 +432,15 @@ export class Resolver {
           continue;
         }
 
-        if (/^[A-Z]/.test(name)) return undefined;
+        if (UPPERCASE_START.test(name)) return undefined;
         const m = this.method(v.t, name);
 
         // En Rust, `Foo::new(…)` et `Foo::default()` rendent un Foo, même par dérivation.
         if (m) v = this.result(m, depth + 1);
-        else if (
-          !(file.lang === 'rust' && /^(new|default|lock|read|write|unwrap|expect)$/.test(name)) &&
-          !UNBOX.test(name)
-        )
+        else if (!(file.lang === 'rust' && TRANSPARENT_CALL.test(name)) && !UNBOX.test(name))
           return undefined;
       } else v = this.#field(v.t, name);
-      if (/\[[^\]]*\]$/.test(seg) && v) v = { t: v.t };
+      if (INDEX_ACCESS.test(seg) && v) v = { t: v.t };
     }
 
     return v && free && !v.box ? { t: v.t } : v;
@@ -411,7 +451,7 @@ export class Resolver {
     const f = t.fields.find((x) => x.name === name);
 
     if (f) {
-      const v = this.type(f.type.replace(/\?$/, ''), t.file, t.typeParams);
+      const v = this.type(f.type.replace(OPTIONAL_MARK, ''), t.file, t.typeParams);
 
       if (v || f.type || !f.init) return v;
 
@@ -454,7 +494,7 @@ export class Resolver {
     // Paramètre ouvert dès la signature : `State(state): State<AppState>`, `{ service }: Deps`.
     const open = fn.params.find(
       (x) =>
-        /[({]/.test(x.name) &&
+        CALL_OR_BODY.test(x.name) &&
         idents(x.name)
           .slice(x.name[0] === '{' ? 0 : 1)
           .includes(id),
@@ -465,7 +505,11 @@ export class Resolver {
 
       return (
         v &&
-        (open.name[0] === '{' ? this.#field(v.t, id) : /^[\w:]+</.test(open.type) ? v : this.#field(v.t, '0'))
+        (open.name[0] === '{'
+          ? this.#field(v.t, id)
+          : GENERIC_TYPE.test(open.type)
+            ? v
+            : this.#field(v.t, '0'))
       );
     }
 
@@ -483,7 +527,7 @@ export class Resolver {
       if (v) return v;
     }
 
-    if (/^[A-Z]/.test(id)) {
+    if (UPPERCASE_START.test(id)) {
       const t = this.#ix.resolve(id, file.path);
 
       if (t) return { t };
@@ -505,12 +549,12 @@ export class Resolver {
   result(m: Target, depth: number): Val | undefined {
     if (m.fn.ret)
       return this.type(
-        /^(this|Self)$/.test(m.fn.ret) ? m.self?.name : m.fn.ret,
+        SELF_RETURN.test(m.fn.ret) ? m.self?.name : m.fn.ret,
         m.file.path,
         m.owner?.typeParams,
       );
     if (m.file.lang !== 'typescript' || depth > 6) return undefined;
-    const r = [...m.fn.body.matchAll(/\breturn\s+([^;\n]+)/g)].at(-1)?.[1];
+    const r = [...m.fn.body.matchAll(RETURNED_EXPRESSION)].at(-1)?.[1];
 
     return r
       ? this.value(r, m, depth + 1)
@@ -524,7 +568,7 @@ export class Resolver {
     at: Target,
     depth = 0,
   ): Target | undefined {
-    if (c.isNew || !/^[#\w$]+$/.test(c.name) || c.name === 'super') return undefined;
+    if (c.isNew || !MEMBER_NAME.test(c.name) || c.name === 'super') return undefined;
     const { file, owner } = at;
     const argc = c.args.length;
 
@@ -533,7 +577,7 @@ export class Resolver {
         const own = at.self && this.method(at.self, c.name, argc);
 
         if (own) return own;
-        const outer = owner && /#(.+)\.\w+$/.exec(owner.id)?.[1];
+        const outer = owner && OWNER_IN_ID.exec(owner.id)?.[1];
         const out = outer && this.#ix.byId.get(`${owner!.file}#${outer}`);
         const near = out && this.method(out, c.name, argc);
 
@@ -561,13 +605,13 @@ export class Resolver {
       return m && { file: this.#ix.homeOf(m.owner, m.fn), fn: m.fn, owner: m.owner, self: at.self };
     }
 
-    if (/^[a-z_][\w:]*$/.test(c.recv) && !/^(this|self)$/.test(c.recv)) {
+    if (LOWERCASE_PATH.test(c.recv) && !SELF_WORD.test(c.recv)) {
       const f = this.#function(c.name, file, c.recv);
 
       if (f) return f;
     }
 
-    const sent = /^mutate(Async)?$/.test(c.name) && /^this\.([\w$]+)$/.exec(c.recv)?.[1];
+    const sent = MUTATE_CALL.test(c.name) && THIS_FIELD.exec(c.recv)?.[1];
 
     if (sent && at.self) {
       const m = this.method(at.self, `${sent}.mutate`);
@@ -582,7 +626,7 @@ export class Resolver {
   /** Une fonction désignée sans être appelée : `controller.create`, `toDto`, `this.mapper.toDto`. */
   ref(text: string, at: Target): Target | undefined {
     if (!isRef(text)) return undefined;
-    const m = /^(.*)(?:\.|::)([#\w$]+)$/.exec(text);
+    const m = OWNER_AND_MEMBER.exec(text);
 
     return this.call({ name: m ? m[2] : text, recv: m?.[1], args: [] }, at);
   }

@@ -4,6 +4,9 @@ import { DEFAULTS, type Config } from '../config.ts';
 import { conform } from '../mermaid/conform.ts';
 import type { Diagram } from '../mermaid/parse.ts';
 
+const REGEX_SPECIAL = /[.+^${}()|[\]\\?]/g;
+const STARS = /\*+/g;
+
 export type KeyedFinding = Finding & { key: string };
 
 export const projectName = (s: Snapshot, id: string): string =>
@@ -16,7 +19,7 @@ export const packageLabel = (s: Snapshot, id: string): string => {
   return `${projectName(s, p)} › ${m}`;
 };
 
-const wild = (p: string) => new RegExp(`^${p.replace(/[.+^${}()|[\]\\?]/g, '\\$&').replace(/\*+/g, '.*')}$`);
+const wild = (p: string) => new RegExp(`^${p.replace(REGEX_SPECIAL, '\\$&').replace(STARS, '.*')}$`);
 
 const RESTORE: Record<string, string> = {
   'Architecture hexagonale': 'Déclarer un port (interface) côté domaine et l’implémenter dans l’adaptateur.',

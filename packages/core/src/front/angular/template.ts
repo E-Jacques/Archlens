@@ -1,4 +1,18 @@
 // Lecture d'un gabarit Angular : balises, attributs, et blocs `@if`, `@for`, `@let`…
+
+const BLANKS = /\s+/g;
+const LETTER = /[a-zA-Z]/;
+const TAG_NAME = /^[\w:.-]+/;
+const ATTRIBUTE_NAME = /^[^\s=>/]+/;
+const ATTRIBUTE_EQUALS = /^\s*=\s*/;
+const BARE_VALUE = /^[^\s>]*/;
+const RAW_TEXT_TAG = /^(script|style|svg)$/i;
+const LET_DECLARATION = /^@(let)\s+([\w$]+)\s*=\s*/;
+const ANY_QUOTE = /["'`]/;
+
+const CONTROL_BLOCK =
+  /^@(if|else if|else|for|empty|switch|case|default|defer|placeholder|loading|error)\b\s*/;
+
 export interface Tag {
   tag: string;
   attrs: [string, string][];
@@ -55,7 +69,7 @@ export function parseTemplate(s: string): Piece[] {
   };
 
   const flush = () => {
-    const t = text.replace(/\s+/g, ' ').trim();
+    const t = text.replace(BLANKS, ' ').trim();
 
     if (t) put({ text: t, line: from });
     text = '';
@@ -90,10 +104,10 @@ export function parseTemplate(s: string): Piece[] {
       continue;
     }
 
-    if (s[i] === '<' && /[a-zA-Z]/.test(s[i + 1] ?? '')) {
+    if (s[i] === '<' && LETTER.test(s[i + 1] ?? '')) {
       flush();
       const at = line;
-      const name = /^[\w:.-]+/.exec(s.slice(i + 1, i + 80))![0];
+      const name = TAG_NAME.exec(s.slice(i + 1, i + 80))![0];
 
       go(i + 1 + name.length);
       const attrs: [string, string][] = [];
@@ -106,7 +120,7 @@ export function parseTemplate(s: string): Piece[] {
           break;
         }
 
-        const m = /^[^\s=>/]+/.exec(s.slice(i, i + 200));
+        const m = ATTRIBUTE_NAME.exec(s.slice(i, i + 200));
 
         if (!m) {
           go(i + 1);
@@ -114,7 +128,7 @@ export function parseTemplate(s: string): Piece[] {
         }
 
         go(i + m[0].length);
-        const eq = /^\s*=\s*/.exec(s.slice(i, i + 50));
+        const eq = ATTRIBUTE_EQUALS.exec(s.slice(i, i + 50));
         let v = '';
 
         if (eq) {
@@ -128,12 +142,12 @@ export function parseTemplate(s: string): Piece[] {
             v = s.slice(i + 1, to);
             go(to + 1);
           } else {
-            v = /^[^\s>]*/.exec(s.slice(i, i + 200))![0];
+            v = BARE_VALUE.exec(s.slice(i, i + 200))![0];
             go(i + Math.max(1, v.length));
           }
         }
 
-        attrs.push([m[0], v.replace(/\s+/g, ' ').trim()]);
+        attrs.push([m[0], v.replace(BLANKS, ' ').trim()]);
       }
 
       go(i + 1);
@@ -141,7 +155,7 @@ export function parseTemplate(s: string): Piece[] {
 
       put(t);
 
-      if (/^(script|style|svg)$/i.test(name) && !own) {
+      if (RAW_TEXT_TAG.test(name) && !own) {
         const e = s.indexOf(`</${name}`, i);
 
         go(e < 0 ? s.length : s.indexOf('>', e) + 1);
@@ -153,7 +167,7 @@ export function parseTemplate(s: string): Piece[] {
     }
 
     if (s[i] === '@') {
-      const m = /^@(let)\s+([\w$]+)\s*=\s*/.exec(s.slice(i, i + 200));
+      const m = LET_DECLARATION.exec(s.slice(i, i + 200));
 
       if (m) {
         flush();
@@ -165,7 +179,7 @@ export function parseTemplate(s: string): Piece[] {
 
           if (q) {
             if (c === q) q = '';
-          } else if (/["'`]/.test(c)) q = c;
+          } else if (ANY_QUOTE.test(c)) q = c;
           else if ('([{'.includes(c)) d++;
           else if (')]}'.includes(c)) d--;
           else if (c === ';' && !d) break;
@@ -176,9 +190,7 @@ export function parseTemplate(s: string): Piece[] {
         continue;
       }
 
-      const b = /^@(if|else if|else|for|empty|switch|case|default|defer|placeholder|loading|error)\b\s*/.exec(
-        s.slice(i, i + 30),
-      );
+      const b = CONTROL_BLOCK.exec(s.slice(i, i + 30));
 
       if (b) {
         flush();
@@ -191,7 +203,7 @@ export function parseTemplate(s: string): Piece[] {
 
           expr = s
             .slice(e + 1, to - 1)
-            .replace(/\s+/g, ' ')
+            .replace(BLANKS, ' ')
             .trim();
 
           e = to;

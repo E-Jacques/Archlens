@@ -25,6 +25,8 @@ import { appPlan, EVENT, everywhere, linkId, reach, screenPlan, tellers } from '
 import { drawSequence, folds, isSplit, Next, Sequences, sides } from './sequences.tsx';
 import { go, repaint, ui } from './state.ts';
 
+const METHOD_NODE = /^[hm]:(.+)\|([^|]+)$/;
+
 export const hasCases = V.screens.length + V.sequences.length > 0;
 const APPS = uniq(V.screens.map((s) => s.app));
 const API = 'api';
@@ -528,7 +530,7 @@ function OneScreen({ s, pick }: { s: ScreenView; pick?: string }) {
 
             if (!x) return undefined;
             if (x.type) return typeKey(x.type);
-            const m = /^[hm]:(.+)\|([^|]+)$/.exec(k);
+            const m = METHOD_NODE.exec(k);
 
             return m && types.has(m[1])
               ? `m:${m[1]}|${k[0] === 'h' ? `${m[2]}()` : m[2]}`

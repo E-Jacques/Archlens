@@ -3,13 +3,27 @@ import type { Review } from '../review/diff.ts';
 import { projectName } from '../review/audit.ts';
 import type { Diagram } from './parse.ts';
 
+const HASHES = /#/g;
+const DOUBLE_QUOTES = /"/g;
+const LESS_THAN = /</g;
+const GREATER_THAN = />/g;
+const LINE_BREAKS = /[\r\n]+/g;
+const NON_ALPHANUMERIC = /[^A-Za-z0-9]+/g;
+const OUTER_UNDERSCORES = /^_|_$/g;
+const BRACES = /[{}]/g;
+const BLANKS = /\s+/g;
+const RUST_TYPE_NOISE = /&mut |&|'\w+ |dyn |\bimpl /g;
+const ANGLE_BRACKETS = /[<>]/g;
+const NON_WORD = /[^\w]/g;
+const SEPARATORS = /[;#]/g;
+
 const esc = (s: string) =>
   s
-    .replace(/#/g, '#35;')
-    .replace(/"/g, '#quot;')
-    .replace(/</g, '#lt;')
-    .replace(/>/g, '#gt;')
-    .replace(/[\r\n]+/g, ' ');
+    .replace(HASHES, '#35;')
+    .replace(DOUBLE_QUOTES, '#quot;')
+    .replace(LESS_THAN, '#lt;')
+    .replace(GREATER_THAN, '#gt;')
+    .replace(LINE_BREAKS, ' ');
 
 /** Identifiants stables et valides : préfixés, sans mot réservé possible. */
 class Ids {
@@ -19,7 +33,7 @@ class Ids {
     let id = this.#m.get(key);
 
     if (!id) {
-      const base = 'n_' + (hint.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'x');
+      const base = 'n_' + (hint.replace(NON_ALPHANUMERIC, '_').replace(OUTER_UNDERSCORES, '') || 'x');
 
       id = base;
       for (let i = 2; this.#used.has(id); i++) id = `${base}_${i}`;
@@ -248,13 +262,9 @@ export function packagesMap(s: Snapshot, project: string, targets?: Targets): st
 
 const generic = (s: string) => {
   // Mermaid note les génériques ~T~ et ne gère pas bien l'imbrication avec virgules.
-  const t = s
-    .replace(/[{}]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .replace(/&mut |&|'\w+ |dyn |\bimpl /g, '')
-    .trim();
+  const t = s.replace(BRACES, ' ').replace(BLANKS, ' ').replace(RUST_TYPE_NOISE, '').trim();
 
-  return t.replace(/</g, '~').replace(/>/g, '~').replace(/"/g, "'").slice(0, 48);
+  return t.replace(LESS_THAN, '~').replace(GREATER_THAN, '~').replace(DOUBLE_QUOTES, "'").slice(0, 48);
 };
 
 const VIS = { public: '+', protected: '#', package: '~', private: '-' } as const;
@@ -288,7 +298,7 @@ export function classDiagram(s: Snapshot, types: TypeDecl[], o: ClassOptions = {
       o.marks?.get(t.id) ??
       (t.kind === 'class' ? (t.isAbstract ? 'abstract' : '') : t.kind === 'alias' ? 'type' : t.kind);
 
-    if (st) body.push(`<<${st.replace(/[<>]/g, '')}>>`);
+    if (st) body.push(`<<${st.replace(ANGLE_BRACKETS, '')}>>`);
     const fs = t.fields.filter((f) => f.name !== '=');
 
     const ms = t.methods
@@ -298,10 +308,10 @@ export function classDiagram(s: Snapshot, types: TypeDecl[], o: ClassOptions = {
     for (const v of t.variants.slice(0, nm)) body.push(v);
     if (t.kind !== 'enum')
       for (const f of fs.slice(0, nm))
-        body.push(`${VIS[f.visibility]}${generic(f.type) || 'any'} ${f.name.replace(/[^\w]/g, '')}`);
+        body.push(`${VIS[f.visibility]}${generic(f.type) || 'any'} ${f.name.replace(NON_WORD, '')}`);
     for (const m of ms.slice(0, nm))
       body.push(
-        `${VIS[m.visibility]}${m.name.replace(/[^\w]/g, '') || 'iterator'}(${m.params.map((p) => generic(p.type || p.name)).join(', ')})${m.isAbstract ? '*' : m.isStatic ? '$' : ''} ${m.ret ? generic(m.ret) : ''}`.trimEnd(),
+        `${VIS[m.visibility]}${m.name.replace(NON_WORD, '') || 'iterator'}(${m.params.map((p) => generic(p.type || p.name)).join(', ')})${m.isAbstract ? '*' : m.isStatic ? '$' : ''} ${m.ret ? generic(m.ret) : ''}`.trimEnd(),
       );
     const more = Math.max(0, fs.length - nm) + Math.max(0, ms.length - nm);
 
@@ -448,7 +458,7 @@ export function interfacesSequence(s: Snapshot): string {
     if (l.kind === 'message') {
       add(`${ids.get(`p:${l.from}`)}-)${ids.get(`c:${l.channel}`)}: émet`);
       add(`${ids.get(`c:${l.channel}`)}-)${ids.get(`p:${l.to}`)}: reçoit`);
-    } else add(`${ids.get(`p:${l.from}`)}->>${ids.get(`p:${l.to}`)}: ${l.label.replace(/[;#]/g, ' ')}`);
+    } else add(`${ids.get(`p:${l.from}`)}->>${ids.get(`p:${l.to}`)}: ${l.label.replace(SEPARATORS, ' ')}`);
   }
 
   return out.join('\n');
@@ -499,7 +509,7 @@ export function renderDiagram(d: Diagram): string {
     for (const n of d.nodes) {
       const b = [
         ...(n.stereotype ? [`<<${n.stereotype}>>`] : []),
-        ...n.members.map((m) => m.replace(/</g, '~').replace(/>/g, '~')),
+        ...n.members.map((m) => m.replace(LESS_THAN, '~').replace(GREATER_THAN, '~')),
       ];
 
       out.push(

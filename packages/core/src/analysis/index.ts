@@ -2,15 +2,43 @@ import * as P from '../posix.ts';
 import type { FileFacts, Fn, Project, Str, TypeDecl, TypeEdge } from '../model.ts';
 import type { DeclaredRef, TsPaths, Workspace } from './projects.ts';
 
-export const idents = (text: string | undefined): string[] => text?.match(/[A-Za-z_$][\w$]*/g) ?? [];
+const IDENTIFIERS = /[A-Za-z_$][\w$]*/g;
+const TYPE_PREFIX = /^[&\s]*('\w+\s+)?(mut\s+)?(dyn\s+|impl\s+)?/;
+const GENERIC_OR_BOUND = /[<([|&\s{][\s\S]*$/;
+const PATH_SEPARATOR = /::|\./;
+const OPTIONAL_MARK = /[?!]$/;
+const SELF_TYPE = /\bSelf\b/g;
+const COMPONENT_OR_HOOK = /^([A-Z_$]|with[A-Z]|use[A-Z])/;
+const CRATE_PATH_ROOT = /^(crate|self|super)$/;
+const DASHES = /-/g;
+const JS_EXTENSION = /\.(m|c)?jsx?$/;
+const CALL_PARENTHESES = /\(\)$/;
+const MEMBER_SEPARATOR = /\.|::/;
+const PRIVATE_MARK = /^#/;
+const URL_SCHEME = /^\w+:\/\//;
+const INTERPOLATION = /[$#]\{([^{}:]+)(?::([^{}]*))?\}/g;
+const THIS_FIELD = /^this\.([\w$]+)$/;
+const SELF_PREFIX = /^(this|self)\./;
+const CONSTANT_NAME = /^[A-Z][A-Z0-9_]*$/;
+const TYPE_PATH = /^[\w:]*\b[A-Z]\w*(::<.*>)?$/;
+const CONSTRUCTOR_NAME = /^(new|default|from|with_\w+|open|connect|create|builder)$/;
+const SRC_SUBFOLDER = /^src\/([^/]+)\//;
+const SHELL_FOLDER = /^(app|environments|test\w*|assets)$/;
+const SRC_PREFIX = /^src\//;
+const RUST_EXTENSION = /\.rs$/;
+const MOD_FILE = /\/mod$/;
+const CRATE_ROOT_FILE = /^(lib|main)$/;
+const SLASHES = /\//g;
+
+export const idents = (text: string | undefined): string[] => text?.match(IDENTIFIERS) ?? [];
 /** `Map<String, List<Foo>>` → `Map` ; `&mut dyn a::Foo<T>` → `Foo`. */
 export const head = (text: string): string =>
   text
-    .replace(/^[&\s]*('\w+\s+)?(mut\s+)?(dyn\s+|impl\s+)?/, '')
-    .replace(/[<([|&\s{][\s\S]*$/, '')
-    .split(/::|\./)
+    .replace(TYPE_PREFIX, '')
+    .replace(GENERIC_OR_BOUND, '')
+    .split(PATH_SEPARATOR)
     .pop()!
-    .replace(/[?!]$/, '');
+    .replace(OPTIONAL_MARK, '');
 
 export interface Resolved {
   value: string;
@@ -87,14 +115,14 @@ export class Index {
 
         for (const m of im.methods) {
           // Self désigne le type implémenté.
-          if (m.ret) m.ret = m.ret.replace(/\bSelf\b/g, t.name);
+          if (m.ret) m.ret = m.ret.replace(SELF_TYPE, t.name);
 
           for (const c of m.calls) {
             if (c.isNew && c.name === 'Self') c.name = t.name;
             if (c.recv === 'Self') c.recv = t.name;
           }
 
-          for (const p of m.params) p.type = p.type.replace(/\bSelf\b/g, t.name);
+          for (const p of m.params) p.type = p.type.replace(SELF_TYPE, t.name);
         }
 
         t.methods.push(...im.methods);
@@ -157,7 +185,7 @@ export class Index {
 
   resolve(name: string, file: string): TypeDecl | undefined {
     // `withEntities`, `useCart` : un magasin se nomme parfois comme une fonction.
-    if (!/^([A-Z_$]|with[A-Z]|use[A-Z])/.test(name)) return undefined;
+    if (!COMPONENT_OR_HOOK.test(name)) return undefined;
     const key = `${file}\0${name}`;
 
     if (this.#cache.has(key)) return this.#cache.get(key);
@@ -246,12 +274,12 @@ export class Index {
     if (imp) {
       const first = imp.source.split('::')[0];
 
-      if (/^(crate|self|super)$/.test(first))
+      if (CRATE_PATH_ROOT.test(first))
         return this.#byModule(
           rust.filter((t) => t.project === f.project),
           imp.source,
         );
-      const crate = this.projects.find((p) => p.build === 'cargo' && p.name.replace(/-/g, '_') === first);
+      const crate = this.projects.find((p) => p.build === 'cargo' && p.name.replace(DASHES, '_') === first);
 
       if (crate)
         return this.#byModule(
@@ -313,7 +341,7 @@ export class Index {
   /** Module TS → fichier interne : relatif, alias `paths` de tsconfig, ou nom de paquet du monorepo. */
   resolveTsImport(source: string, from: string): { file?: FileFacts; project: string } | undefined {
     const probe = (p: string) => {
-      const b = P.normalize(p).replace(/\.(m|c)?jsx?$/, '');
+      const b = P.normalize(p).replace(JS_EXTENSION, '');
 
       for (const c of [
         p,
@@ -382,7 +410,7 @@ export class Index {
 
       if ('lit' in part) r = this.#placeholders(part.lit, file.project, depth);
       else if (depth < 8) {
-        const last = part.ref.replace(/\(\)$/, '').split(/\.|::/).pop()!;
+        const last = part.ref.replace(CALL_PARENTHESES, '').split(MEMBER_SEPARATOR).pop()!;
         const found = this.#ref(part.ref, file, fn, type);
 
         // `this.path(id, '/login')` : les paramètres prennent la valeur donnée.
@@ -396,12 +424,12 @@ export class Index {
 
         if (found) r = this.str(s, found.file, found.fn, found.type, depth + 1);
         else if (part.dflt) r = this.str(part.dflt, file, fn, type, depth + 1);
-        const hint = last.replace(/^#/, '');
+        const hint = last.replace(PRIVATE_MARK, '');
 
         if (r) r = { ...r, hints: [...r.hints, hint], lead: [...(r.lead ?? r.hints), hint] };
         else r = { value: `{${hint}}`, hints: [hint], lead: [hint], complete: false };
       } else r = { value: '{?}', hints: [], complete: false };
-      if (!out.value.replace(/^\w+:\/\//, '').includes('/')) out.lead!.push(...(r.lead ?? r.hints));
+      if (!out.value.replace(URL_SCHEME, '').includes('/')) out.lead!.push(...(r.lead ?? r.hints));
       out.value += r.value;
       out.hints.push(...r.hints);
       out.complete &&= r.complete;
@@ -415,7 +443,7 @@ export class Index {
     const hints: string[] = [];
     let complete = true;
 
-    const value = text.replace(/[$#]\{([^{}:]+)(?::([^{}]*))?\}/g, (_m, k: string, d?: string) => {
+    const value = text.replace(INTERPOLATION, (_m, k: string, d?: string) => {
       const key = k.trim();
 
       hints.push(key);
@@ -444,10 +472,10 @@ export class Index {
     fn?: Fn,
     type?: TypeDecl,
   ): { s: Str; file: FileFacts; fn?: Fn; type?: TypeDecl; takes?: string[] } | undefined {
-    const ref = raw.replace(/\(\)$/, '');
+    const ref = raw.replace(CALL_PARENTHESES, '');
 
     if (ref !== raw && file.lang === 'typescript') {
-      const m = /^this\.([\w$]+)$/.exec(ref);
+      const m = THIS_FIELD.exec(ref);
       const own = m ? type?.methods.find((x) => x.name === m[1]) : undefined;
       const far = m || ref.includes('.') ? undefined : file.imports.find((i) => i.local === ref);
       const seen = new Set<string>();
@@ -488,7 +516,7 @@ export class Index {
         );
     }
 
-    const parts = ref.replace(/^(this|self)\./, '').split(/\.|::/);
+    const parts = ref.replace(SELF_PREFIX, '').split(MEMBER_SEPARATOR);
     const last = parts[parts.length - 1];
 
     if (parts.length === 1) {
@@ -500,7 +528,7 @@ export class Index {
 
     const field = type?.fields.find((x) => x.name === last);
 
-    if (field && (parts.length === 1 || parts.length !== ref.split(/\.|::/).length)) {
+    if (field && (parts.length === 1 || parts.length !== ref.split(MEMBER_SEPARATOR).length)) {
       if (field.value) return { s: field.value, file, type };
       const v = field.annotations.find((a) => a.name === 'Value' || a.name === 'ConfigProperty');
       const arg = v?.props.value ?? v?.props.name;
@@ -565,7 +593,7 @@ export class Index {
       if (tf?.constants[last]) return { s: tf.constants[last], file: tf };
     }
 
-    if (file.lang === 'rust' && /^[A-Z][A-Z0-9_]*$/.test(last)) {
+    if (file.lang === 'rust' && CONSTANT_NAME.test(last)) {
       const crate =
         root === 'crate' || (parts.length === 1 && !imp) ? undefined : (imp?.source ?? root).split('::')[0];
 
@@ -574,7 +602,7 @@ export class Index {
           f.lang === 'rust' &&
           f.constants[last] &&
           (f.project === file.project ||
-            this.projects.find((p) => p.id === f.project)!.name.replace(/-/g, '_') === crate),
+            this.projects.find((p) => p.id === f.project)!.name.replace(DASHES, '_') === crate),
       );
 
       if (c.length === 1) return { s: c[0].constants[last], file: c[0] };
@@ -602,12 +630,7 @@ export class Index {
       let n: string | undefined;
 
       if (c.isNew) n = c.name;
-      else if (
-        c.recv &&
-        /^[\w:]*\b[A-Z]\w*(::<.*>)?$/.test(c.recv) &&
-        file.endsWith('.rs') &&
-        /^(new|default|from|with_\w+|open|connect|create|builder)$/.test(c.name)
-      )
+      else if (c.recv && TYPE_PATH.test(c.recv) && file.endsWith('.rs') && CONSTRUCTOR_NAME.test(c.name))
         n = c.recv;
       const t = n && this.resolve(head(n), file);
 
@@ -664,9 +687,9 @@ export function libApart(files: FileFacts[]): Set<string> {
   const dirs = new Map<string, Set<string>>();
 
   for (const f of files) {
-    const d = f.lang === 'typescript' && /^src\/([^/]+)\//.exec(inside(f))?.[1];
+    const d = f.lang === 'typescript' && SRC_SUBFOLDER.exec(inside(f))?.[1];
 
-    if (d && !/^(app|environments|test\w*|assets)$/.test(d))
+    if (d && !SHELL_FOLDER.test(d))
       (dirs.get(f.project) ?? dirs.set(f.project, new Set()).get(f.project)!).add(d);
   }
 
@@ -682,12 +705,9 @@ export function moduleName(f: FileFacts, project: Project, lib = false): string 
   if (f.lang === 'java') return f.pkg || '(défaut)';
 
   if (f.lang === 'rust') {
-    const p = rel
-      .replace(/^src\//, '')
-      .replace(/\.rs$/, '')
-      .replace(/\/mod$/, '');
+    const p = rel.replace(SRC_PREFIX, '').replace(RUST_EXTENSION, '').replace(MOD_FILE, '');
 
-    return /^(lib|main)$/.test(p) ? 'crate' : p.replace(/\//g, '::');
+    return CRATE_ROOT_FILE.test(p) ? 'crate' : p.replace(SLASHES, '::');
   }
 
   const seg = P.dirname(rel).split('/');

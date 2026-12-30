@@ -5,6 +5,12 @@ import type { SourceTree } from '@archlens/core/source/tree.ts';
 import './grammars.ts';
 import { DiskTree, git, gitChanges, GitTree, isGitRepo, mergeBase, resolveRef } from './local.ts';
 
+const ORIGIN_PREFIX = /^origin\//;
+const REF_PREFIX = /^refs\/(heads|remotes)\//;
+
+const GITHUB_REMOTE =
+  /^(?:https?:\/\/(?:[^/@]+@)?|ssh:\/\/git@|git@)(?:ssh\.)?github\.com(?::\d+)?[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
+
 const out = (root: string, ...a: string[]) => {
   const r = spawnSync('git', a, { cwd: root });
 
@@ -29,7 +35,7 @@ export function situation(dir: string): Situation {
   const base = mainBranch(root);
   const dirty = isDirty(root);
   const head = out(root, 'rev-parse', 'HEAD');
-  const short = base?.replace(/^origin\//, '');
+  const short = base?.replace(ORIGIN_PREFIX, '');
   const fork = base && branch !== short ? out(root, 'merge-base', base, 'HEAD') : undefined;
 
   if (fork && (fork !== head || dirty))
@@ -102,7 +108,7 @@ export function branches(root: string): Branch[] {
 
   return all.flatMap(([ref, head, at, subject]) => {
     const remote = ref.startsWith('refs/remotes/');
-    const name = ref.replace(/^refs\/(heads|remotes)\//, '');
+    const name = ref.replace(REF_PREFIX, '');
 
     if (remote && local.has(name.slice(name.indexOf('/') + 1))) return [];
 
@@ -115,9 +121,7 @@ export function gitHubRepo(root: string): string | undefined {
   if (!isGitRepo(root)) return undefined;
   const url = out(root, 'remote', 'get-url', 'origin') ?? '';
 
-  return /^(?:https?:\/\/(?:[^/@]+@)?|ssh:\/\/git@|git@)(?:ssh\.)?github\.com(?::\d+)?[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
-    url,
-  )?.[1];
+  return GITHUB_REMOTE.exec(url)?.[1];
 }
 
 type Options = Omit<InspectOptions, 'repo'>;

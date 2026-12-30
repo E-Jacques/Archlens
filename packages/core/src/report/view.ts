@@ -18,11 +18,16 @@ import { sequenceViews } from '../review/sequences.ts';
 import { RULES } from '../review/rules.ts';
 import { projectName } from '../review/audit.ts';
 
+const SYNTHETIC_METHOD = /^<|\.mutate$/;
+const NON_NAME_CHARACTERS = /[^\w@/.-]+/;
+
 /** Ligne de début et de fin de chaque membre, privés compris : une remarque se pose dessus. */
 const lines = (t: TypeDecl) =>
   Object.fromEntries([
     ...t.fields.filter((f) => f.name !== '=').map((f) => [f.name, [f.line, f.endLine ?? f.line]]),
-    ...t.methods.filter((m) => !/^<|\.mutate$/.test(m.name)).map((m) => [`${m.name}()`, [m.line, m.endLine]]),
+    ...t.methods
+      .filter((m) => !SYNTHETIC_METHOD.test(m.name))
+      .map((m) => [`${m.name}()`, [m.line, m.endLine]]),
   ]) as Record<string, [number, number]>;
 
 const members = (t: TypeDecl) => ({
@@ -55,7 +60,7 @@ export function buildView(s: Snapshot, findings: Finding[], repo = '', r?: Revie
   // Un constat porte sur les modules de ses fichiers, et sur ceux que son titre nomme.
   const named = (t: string) =>
     s.projects
-      .filter((p) => p.files && p.name.length > 2 && t.split(/[^\w@/.-]+/).includes(p.name))
+      .filter((p) => p.files && p.name.length > 2 && t.split(NON_NAME_CHARACTERS).includes(p.name))
       .map((p) => p.id);
 
   const enrich = (f: Finding) => ({
