@@ -115,6 +115,8 @@ function More() {
 }
 
 function Header({ at }: { at: string }) {
+  // L'écran des changements donne lui-même le titre de la pull request.
+  const named = at === 'synthese' && !ui.repoOnly;
   const here = TABS.findIndex((tab) => tab.id === at);
   const on = (flag: boolean) => ({ 'aria-current': flag ? ('page' as const) : ('false' as const) });
 
@@ -130,9 +132,9 @@ function Header({ at }: { at: string }) {
           archlens
         </b>
       )}
-      <b class="ou">{VIEW.pr ? `#${VIEW.pr.number} ${VIEW.pr.title}` : VIEW.repo}</b>
+      <b class="ou">{VIEW.pr && !named ? `#${VIEW.pr.number} ${VIEW.pr.title}` : VIEW.repo}</b>
       <Tabs here={here} on={on} />
-      <Compared />
+      <Compared named={named} />
       <Actions />
     </header>
   );
@@ -169,16 +171,17 @@ function Tabs({ here, on }: { here: number; on: (flag: boolean) => { 'aria-curre
   );
 }
 
-function Compared() {
+/** `named` : le titre de la pull request est déjà à l'écran. */
+function Compared({ named }: { named: boolean }) {
   return REVIEW ? (
     <p class="compare" title={`${VIEW.head ?? VIEW.label} comparée à ${VIEW.base ?? ''}`}>
-      {VIEW.pr ? (
+      {VIEW.pr && !named ? (
         <a href={VIEW.pr.url} target="_blank" rel="noopener">
           {`#${VIEW.pr.number}`}
           <Icon name="out" size={14} />
         </a>
       ) : null}
-      {VIEW.pr ? <span class="titre-pr">{VIEW.pr.title}</span> : null}
+      {VIEW.pr && !named ? <span class="titre-pr">{VIEW.pr.title}</span> : null}
       <b>{VIEW.head ?? VIEW.label}</b>
       <span class="soft">{`par rapport à ${VIEW.base ?? ''}`}</span>
     </p>
