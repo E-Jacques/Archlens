@@ -1,0 +1,63 @@
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { copy } from '../lib/actions.ts';
+import { Ico } from '../lib/icons.tsx';
+import { capital, plain } from '../lib/text.ts';
+import { KIND } from './classes.js';
+import { points, R, V } from './data.ts';
+import { exchanges, KINDS } from './exchanges-model.ts';
+import { code, pname, systemOf, systems } from './map.js';
+import { Modal } from './parts.tsx';
+import { showProject, showSystem, showType } from './sheets.tsx';
+import { go, openVisit, repaint, reviewComment, toggleTheme, ui } from './state.ts';
+import { TABS } from './tabs.ts';
+
+interface Entry { kind: string; label: string; sub?: string; run: () => void }
+type Hit = Entry & { right: string; hay: string; name: string; caps: string };
+let cache: Hit[] | undefined;
+const kinds = KIND as Record<string, string>;
+const index = (): Hit[] => (cache ??= ([
+  ...TABS.map((t) => ({ kind: 'Vue', label: t.label, run: () => go(t.id) })),
+  ...(points.length ? [{ kind: 'Vue', label: 'Revue guidée', run: openVisit }] : []),
+  { kind: 'Action', label: 'Changer de thème', run: toggleTheme }, { kind: 'Action', label: 'Aide et raccourcis', run: () => { ui.help = true; repaint(); } },
+  ...(R ? [{ kind: 'Action', label: 'Copier le compte rendu', run: () => void copy(reviewComment(), 'Compte rendu copié') }] : []),
+  ...V.systems.map((s) => ({ kind: 'Système', label: s.name, run: () => showSystem(s.id) })),
+  ...code.map((p) => ({ kind: 'Module', label: p.name, sub: systems.get(systemOf.get(p.id)!)?.name, run: () => showProject(p.id) })),
+  ...V.projects.filter((p) => !p.files && !systems.has(p.id) && p.id !== '.').map((p) => ({ kind: 'Groupe', label: p.name, run: () => showSystem(p.id) })),
+  ...points.map(({ f }, i) => ({ kind: 'Point à examiner', label: f.title, run: () => go('revue', String(i + 1)) })),
+  ...V.patterns.map((p) => ({ kind: 'Pattern', label: p.pattern, sub: p.subject, run: () => go('patterns', p.key) })),
+  ...exchanges().map((x) => ({ kind: KINDS[x.kind]?.[1] ?? x.kind, label: x.name, run: () => go('echanges', x.key) })),
+  ...V.screens.flatMap((s) => [{ kind: 'Écran', label: s.title, sub: `${s.path}, ${pname(s.app)}`, run: () => go('sequences', `scr:${s.key}`) }, ...s.uses.map((u) => s.nodes.find((n) => n.id === u.node)!).filter((n) => n.side === 'agit' && n.note !== 'ouverture').map((n) => ({ kind: 'Action', label: n.name, sub: s.title, run: () => go('sequences', `scr:${s.key}::${n.id}`) }))]),
+  ...V.sequences.map((q) => ({ kind: 'Séquence', label: q.label, sub: pname(q.project), run: () => go('sequences', q.key) })),
+  ...V.packages.filter((m) => m.types).map((m) => ({ kind: 'Package', label: m.name, sub: pname(m.project), run: () => go('modules', `p:${m.id}`) })),
+  ...V.types.map((t) => ({ kind: t.role ?? capital(kinds[t.kind] ?? t.kind), label: t.name, sub: pname(t.project), run: () => showType(t.id) })),
+] as Entry[]).map((x) => ({ ...x, right: x.sub ? `${x.kind}, ${x.sub}` : x.kind, hay: plain(`${x.label} ${x.sub ?? ''} ${x.kind}`), name: plain(x.label), caps: x.label.replace(/[^A-Z]/g, '').toLowerCase() })));
+
+function find(text: string): Hit[] {
+  const s = plain(text.trim());
+  if (!s) return index().slice(0, points.length ? 7 : 6);
+  const words = s.split(/\s+/);
+  const rank = (x: Hit) => (x.name === s ? 0 : x.name.startsWith(s) ? 1 : s.length > 1 && x.caps.startsWith(s) ? 2 : x.name.includes(s) ? 3 : 4);
+  return index().filter((x) => words.every((w) => x.hay.includes(w)) || (s.length > 1 && x.caps.startsWith(s))).map((x, i) => ({ r: rank(x), i, x })).sort((a, b) => a.r - b.r || a.i - b.i).slice(0, 40).map((h) => h.x);
+}
+
+export function Palette() {
+  const [text, setText] = useState('');
+  const [at, setAt] = useState(0);
+  const list = useRef<HTMLUListElement>(null);
+  const hits = find(text);
+  const close = () => { ui.palette = false; repaint(); };
+  const run = (x?: Hit) => { if (x) { close(); x.run(); } };
+  useLayoutEffect(() => { list.current?.children[at]?.scrollIntoView({ block: 'nearest' }); }, [at]);
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setAt((at + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % (hits.length || 1)); } else if (e.key === 'Enter') { e.preventDefault(); run(hits[at]); }
+  };
+  return (
+    <Modal class="palette" label="Recherche" onClose={close}>
+      <div class="rech"><input placeholder="Un module, une classe, une route…" aria-label="Rechercher" autocomplete="off" spellcheck={false} role="combobox" aria-expanded="true" aria-controls="hits" aria-activedescendant={hits.length ? `hit${at}` : ''} value={text} onInput={(e) => { setText(e.currentTarget.value); setAt(0); }} onKeyDown={onKeyDown} /><button class="fant" aria-label="Fermer" onClick={close}><Ico name="close" /></button></div>
+      {text.trim() ? null : <p class="soft debut">Aller à une vue</p>}
+      <ul role="listbox" id="hits" ref={list}>{hits.map((x, i) => <li key={i} class={`res${i === at ? ' ici' : ''}`} role="option" id={`hit${i}`} aria-selected={i === at} onClick={() => run(x)} onMouseMove={() => { if (at !== i) setAt(i); }}><span class="grow">{x.label}</span><span class="soft">{x.right}</span></li>)}</ul>
+      {hits.length ? null : <div class="rien"><h2>{`Rien ne correspond à « ${text} »`}</h2><p class="soft">{`Essayez un nom de module, comme ${code[0]?.name ?? 'orders'}, ou une partie du mot.`}</p></div>}
+      <p class="soft court debut">↑ ↓ pour choisir, Entrée pour ouvrir, Échap pour fermer</p>
+    </Modal>
+  );
+}

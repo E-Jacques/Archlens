@@ -1,0 +1,7 @@
+**
+!package.json
+!README.md
+!dist/extension.cjs
+!dist/worker.mjs
+!dist/ui/**
+!dist/grammaires/**

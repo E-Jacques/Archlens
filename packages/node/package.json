@@ -1,0 +1,16 @@
+{
+  "name": "@archlens/node",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Disque, git local et grammaires, pour les applis qui tournent sous Node.",
+  "exports": {
+    "./*": "./src/*"
+  },
+  "dependencies": {
+    "@archlens/core": "*",
+    "tree-sitter-java": "^0.23.5",
+    "tree-sitter-rust": "^0.24.0",
+    "tree-sitter-typescript": "^0.23.2"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "name": "archlens",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Revue d'architecture et aide à la décision par analyse statique (TypeScript, Rust, Java)",
+  "bin": {
+    "archlens": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "smol-toml": "^1.9.1",
+    "tree-sitter-java": "^0.23.5",
+    "tree-sitter-rust": "^0.24.0",
+    "tree-sitter-typescript": "^0.23.2",
+    "web-tree-sitter": "^0.27.3",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@archlens/core": "*",
+    "@archlens/github": "*",
+    "@archlens/node": "*",
+    "@archlens/ui": "*",
+    "esbuild": "^0.28.2"
+  }
+}

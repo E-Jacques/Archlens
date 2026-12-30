@@ -1,0 +1,29 @@
+{
+  "name": "archlens-repo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/cli",
+    "apps/mobile",
+    "apps/vscode"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node apps/cli/build.mjs",
+    "build:ui": "node packages/ui/build.mjs",
+    "typecheck": "tsc -p packages/core && tsc -p tsconfig.json && tsc -p packages/ui && node packages/ui/check-names.mjs && tsc -p apps/mobile && tsc -p apps/vscode",
+    "test": "npm run build:ui && node --test \"test/*.test.ts\"",
+    "start": "npm run build:ui && node apps/cli/src/cli.ts",
+    "mobile": "node apps/mobile/build.mjs && cd apps/mobile/android && ./gradlew assembleDebug",
+    "vscode": "npm run package -w apps/vscode"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}

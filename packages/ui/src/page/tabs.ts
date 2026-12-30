@@ -1,0 +1,10 @@
+import type { IconName } from '../lib/icons.tsx';
+import { R } from './data.ts';
+
+export interface Tab { id: string; label: string; icon: IconName; short?: string }
+/** Les écrans, dans l'ordre des touches 1 à 7. */
+export const TABS: Tab[] = [
+  { id: 'synthese', label: R ? 'Changements' : 'Vue d’ensemble', icon: 'map', short: 'Carte' }, { id: 'modules', label: 'Modules', icon: 'classes' }, { id: 'echanges', label: 'Échanges', icon: 'swap' },
+  { id: 'sequences', label: 'Cas d’usage', icon: 'seq', short: 'Usages' },
+  { id: 'patterns', label: 'Patterns', icon: 'moyenne' }, { id: 'decisions', label: 'Décisions', icon: 'talk' }, { id: 'mermaid', label: 'Diagrammes', icon: 'copy' },
+];

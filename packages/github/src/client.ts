@@ -1,0 +1,120 @@
+import type { GitHubFile, Job } from './run.ts';
+
+/** Une lecture sur api.github.com. Chaque hôte fournit la sienne et y ajoute le jeton : l'interface ne le voit jamais. */
+export type Transport = (path: string, signal?: AbortSignal) => Promise<Response>;
+export type TroubleKind = 'réseau' | 'jeton' | 'taille' | '';
+
+/** Un souci qui se dit à l'utilisateur ; `kind` indique ce qu'il peut faire. */
+export class Trouble extends Error {
+  kind: TroubleKind;
+  constructor(message: string, kind: TroubleKind = '') { super(message); this.kind = kind; }
+}
+
+export interface Repo { full_name: string; name: string; private: boolean; language?: string | null; pushed_at?: string | null; default_branch: string }
+export interface Pull {
+  number: number; title: string; html_url: string; draft: boolean; merged_at: string | null; updated_at: string; changed_files: number;
+  user: { login: string } | null; head: { ref: string; sha: string }; base: { ref: string; sha: string };
+}
+/** Ce qu'il y a à lire, avant tout téléchargement. `id` change dès que le résultat peut changer. */
+export interface Target { repo: string; id: string; title: string; sha: string; labels: string[]; from?: string; number?: number; total?: number; pr?: Job['pr'] }
+/** De quoi lancer `run`, avec les archives en mémoire. */
+export type Loaded = Omit<Job, 'head' | 'base'> & Record<'head', { gz: Blob; label: string }> & { base?: { gz: Blob; label: string } };
+
+/** Seules ces lectures sont permises, dans toutes les applis. `GitHub.java` porte la même liste. */
+const ALLOWED = /^(user|user\/repos|repos\/[^/?]+\/[^/?]+(\/(pulls|commits|compare|tarball)(\/[^?]*)?)?)(\?.*)?$/;
+export const allowed = (path: string): boolean => ALLOWED.test(path) && !/(^|\/)(\.|%2e){1,2}(\/|$|\?)/i.test(path.split('?')[0]);
+
+const enc = (s: string) => s.split('/').map(encodeURIComponent).join('/');
+
+/** Une adresse GitHub, « propriétaire/dépôt » ou « propriétaire/dépôt#12 », où qu'elle soit dans le texte. */
+export function parseTarget(text: string): { repo: string; number?: number } | undefined {
+  const m = /github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/pull\/(\d+)|[/?#\s]|$)/.exec(text) ?? /^\s*([\w.-]+)\/([\w.-]+)(?:#(\d+))?\s*$/.exec(text);
+  return m ? { repo: `${m[1]}/${m[2]}`, number: m[3] ? Number(m[3]) : undefined } : undefined;
+}
+
+export function gitHub(transport: Transport, hasToken: () => boolean) {
+  async function get(path: string, signal?: AbortSignal): Promise<Response> {
+    let r: Response;
+    try { r = await transport(path, signal); } catch (e) { if (signal?.aborted) throw e; throw new Trouble('GitHub ne répond pas. Vérifiez la connexion.', 'réseau'); }
+    if (r.ok) return r;
+    const known = hasToken();
+    if (r.status === 599) throw new Trouble('GitHub ne répond pas. Vérifiez la connexion.', 'réseau');
+    if (r.status === 401) throw new Trouble('GitHub refuse ce jeton. Il a peut-être expiré.', 'jeton');
+    if (r.headers.get('x-ratelimit-remaining') === '0') {
+      const at = new Date(Number(r.headers.get('x-ratelimit-reset')) * 1000).toLocaleTimeString('fr', { hour: '2-digit', minute: '2-digit' });
+      throw new Trouble(`La limite de lecture de GitHub est atteinte. Elle se lève à ${at}.${known ? '' : ' Avec un compte, elle est bien plus haute.'}`, known ? '' : 'jeton');
+    }
+    if (r.status === 403) throw new Trouble('GitHub refuse l’accès. L’organisation doit peut-être approuver ce jeton.', 'jeton');
+    if (r.status === 404) throw new Trouble(known ? 'Introuvable, ou hors de portée de votre jeton.' : 'Introuvable. S’il est privé, connectez-vous.', known ? '' : 'jeton');
+    throw new Trouble(`GitHub a répondu par une erreur (${r.status}).`);
+  }
+  const json = async <T>(path: string, signal?: AbortSignal): Promise<T> => (await get(path, signal)).json() as Promise<T>;
+  /** Une page de résultats, et s'il en reste. */
+  const list = async <T>(path: string, page: number, signal?: AbortSignal): Promise<{ items: T[]; more: boolean }> => {
+    const r = await get(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`, signal);
+    return { items: (await r.json()) as T[], more: /rel="next"/.test(r.headers.get('link') ?? '') };
+  };
+
+  /** Repère les commits d'une pull request, ou la tête de la branche principale. `version` : celle d'archlens. */
+  async function target(repo: string, number: number | undefined, version: string, signal?: AbortSignal): Promise<Target> {
+    const at = `repos/${enc(repo)}`;
+    if (number) {
+      const p = await json<Pull>(`${at}/pulls/${number}`, signal);
+      const labels = [p.head.ref, p.base.ref];
+      return { repo, number, id: [version, p.head.sha, p.base.sha, ...labels].join(), title: p.title, sha: p.head.sha, from: p.base.sha, labels, total: p.changed_files, pr: { number: p.number, title: p.title, url: p.html_url, sha: p.head.sha } };
+    }
+    const r = await json<Repo>(at, signal);
+    const { sha } = await json<{ sha: string }>(`${at}/commits/${encodeURIComponent(r.default_branch)}`, signal);
+    return { repo, id: [version, sha, '', r.default_branch].join(), title: `Architecture de ${r.name}`, sha, labels: [r.default_branch] };
+  }
+
+  /** Télécharge les archives et la liste des fichiers. */
+  async function load(t: Target, { signal, max = Infinity, onBytes }: { signal?: AbortSignal; max?: number; onBytes?: (total: number) => void } = {}): Promise<Loaded> {
+    const at = `repos/${enc(t.repo)}`;
+    let from: string | undefined;
+    let files: GitHubFile[] | undefined;
+    if (t.number) {
+      from = (await json<{ merge_base_commit: { sha: string } }>(`${at}/compare/${t.from}...${t.sha}?per_page=1`, signal)).merge_base_commit.sha;
+      files = [];
+      for (let page = 1; ; page++) {
+        const x = await list<GitHubFile>(`${at}/pulls/${t.number}/files`, page, signal);
+        files.push(...x.items.map(({ filename, status, previous_filename, additions, deletions }) => ({ filename, status, previous_filename, additions, deletions })));
+        if (!x.more) break;
+      }
+    }
+    let bytes = 0;
+    const stop = new AbortController();
+    const both = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+    const download = async (commit: string): Promise<Blob> => {
+      const body = (await get(`${at}/tarball/${commit}`, both)).body!.getReader();
+      const parts: Uint8Array<ArrayBuffer>[] = [];
+      for (;;) {
+        let r;
+        try { r = await body.read(); } catch (e) { if (both.aborted) throw e; throw new Trouble('Le téléchargement s’est interrompu.', 'réseau'); }
+        if (r.done) return new Blob(parts);
+        parts.push(r.value as Uint8Array<ArrayBuffer>);
+        bytes += r.value.length;
+        onBytes?.(bytes);
+        if (bytes > max) throw new Trouble('Ce dépôt est trop gros pour être analysé ici.', 'taille');
+      }
+    };
+    try {
+      const [h, b] = await Promise.all([download(t.sha), from ? download(from) : undefined]);
+      return { repo: t.repo.split('/')[1], head: { gz: h, label: t.labels[0] }, base: b && { gz: b, label: t.labels[1] }, files, total: t.total, pr: t.pr };
+    } catch (e) { stop.abort(); throw e; }
+  }
+
+  return {
+    json, list, target, load,
+    user: (signal?: AbortSignal) => json<{ login: string }>('user', signal),
+    repos: (page: number, signal?: AbortSignal) => list<Repo>('user/repos?sort=pushed', page, signal),
+    pulls: (repo: string, state: 'open' | 'closed', page: number, signal?: AbortSignal) => list<Pull>(`repos/${enc(repo)}/pulls?state=${state}&sort=updated&direction=desc`, page, signal),
+  };
+}
+export type GitHub = ReturnType<typeof gitHub>;
+
+/** Ouvre les archives téléchargées pour `run`. */
+export const toJob = (l: Loaded): Job => {
+  const open = (s: { gz: Blob; label: string }) => ({ ...s, gz: s.gz.stream() as ReadableStream<Uint8Array> });
+  return { ...l, head: open(l.head), base: l.base && open(l.base) };
+};

@@ -1,0 +1,47 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import type { View } from '@archlens/core/report/view.ts';
+import { UserError } from '@archlens/core/source/tree.ts';
+import type { LocalHost } from './protocol.ts';
+
+// Dans l'appli publiée, l'interface est à côté du programme ; dans le dépôt, elle est dans packages/ui/dist.
+const DIR = ['./ui/', '../dist/'].map((d) => new URL(d, import.meta.url)).find((d) => existsSync(new URL('page.js', d)));
+const cache = new Map<string, string>();
+/** Un fichier de l'interface construite : page.js, home.js, mermaid.js, style.css ou home.css. */
+export function asset(name: 'page.js' | 'home.js' | 'mermaid.js' | 'style.css' | 'home.css'): string {
+  if (!DIR) throw new UserError('L’interface n’est pas construite. Lancez « npm run build:ui ».');
+  let s = cache.get(name);
+  if (s === undefined) cache.set(name, (s = readFileSync(fileURLToPath(new URL(name, DIR)), 'utf8')));
+  return s;
+}
+
+/** Neutralise toute fermeture de balise présente dans du JS ou du JSON incorporé. */
+const inScript = (s: string) => s.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--');
+const inJson = (x: unknown) => JSON.stringify(x).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+const HEAD = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">`;
+const THEME = `<script>try{var t=localStorage.getItem("archlens:theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>`;
+
+/** Page autonome : tout est incorporé, aucun accès réseau à l'ouverture. `local` : la page est servie par l'application. */
+export function html(v: View, { local, boot }: { local?: LocalHost; /** Script de l'hôte, exécuté avant la page. */ boot?: string } = {}): string {
+  const title = v.mode === 'review' ? `Revue ${v.head} → ${v.base} · ${v.repo}` : `Architecture · ${v.repo}`;
+  return `<!DOCTYPE html>
+<html lang="fr"><head>${HEAD}
+<title>${title.replace(/[<&]/g, (c) => (c === '<' ? '&lt;' : '&amp;'))}</title>
+${THEME}
+<style>${asset('style.css')}</style></head>
+<body><div id="app"></div>
+<script type="application/json" id="data">${inJson(v)}</script>${local ? `\n<script type="application/json" id="local">${inJson(local)}</script>` : ''}${boot ? `\n<script>${inScript(boot)}</script>` : ''}
+<script>${inScript(asset('mermaid.js'))}</script>
+<script>${inScript(asset('page.js'))}</script>
+</body></html>
+`;
+}
+
+/** L'accueil, dont les fichiers sont servis à côté. */
+export const homeHtml = (): string => `<!DOCTYPE html>
+<html lang="fr"><head>${HEAD}
+<title>archlens</title>
+${THEME}
+<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="home.css"></head>
+<body><div id="app"></div><script type="module" src="home.js"></script></body></html>
+`;

@@ -1,0 +1,258 @@
+// L'accueil, commun au téléphone et à l'application locale : choisir quoi regarder, puis suivre l'analyse.
+import { render, type ComponentChildren } from 'preact';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { parseTarget, Trouble, type GitHub, type Pull, type Repo } from '@archlens/github/client.ts';
+import { flipTheme, isDark, toast } from '../lib/actions.ts';
+import { Ico } from '../lib/icons.tsx';
+import { ago, installTypo, plain } from '../lib/text.ts';
+import type { Folder, FolderBranch, Message, Request } from '../protocol.ts';
+
+export interface Recent { title: string; repo: string; number?: number; at: number }
+/** Ce que chaque appli fournit à l'accueil. */
+export interface HomeHost {
+  gh: GitHub;
+  /** « ce téléphone » ou « cet ordinateur ». */
+  here: string;
+  connected(): boolean;
+  /** Vrai si le jeton a été saisi ici, et peut donc être oublié ici. */
+  canDisconnect(): boolean;
+  connect(token: string): Promise<void>;
+  disconnect(): Promise<void>;
+  /** Ce qui arrive au jeton saisi, dit à l'utilisateur. */
+  tokenNote: string;
+  /** Le dossier ouvert ; absent sur un téléphone. */
+  folder?(): Promise<Folder>;
+  recents?(): Promise<Recent[]>;
+  /** Fait l'analyse, et rend l'adresse de sa page. */
+  open(q: Request, on: (m: Step) => void, signal: AbortSignal): Promise<string>;
+  /** Une version gardée, à proposer quand l'analyse échoue. */
+  kept?(q: Request): Promise<{ at: number; url: string } | undefined>;
+  onTheme?(): void;
+}
+type Step = Extract<Message, { step: number }>;
+let host: HomeHost;
+
+const go = (...to: (string | number)[]) => { location.hash = to.map((x) => encodeURIComponent(x)).join('/'); };
+const goTarget = (t: { repo: string; number?: number }) => { const [o, r] = t.repo.split('/'); if (t.number) go('revue', o, r, t.number); else go('depot', o, r); };
+const goRepo = (screen: string, repo: string) => go(screen, ...repo.split('/'));
+const asTrouble = (e: unknown): Trouble => (e instanceof Trouble ? e : new Trouble((e as Error).message, (e as { kind?: Trouble['kind'] }).kind ?? ''));
+
+/** Exécute `run` à l'affichage et quand `deps` change ; l'abandonne si l'écran change. */
+function useTask(run: (signal: AbortSignal) => Promise<void>, deps: unknown[]): void {
+  useEffect(() => { const c = new AbortController(); run(c.signal).catch((e) => { if (!c.signal.aborted) throw e; }); return () => c.abort(); }, deps);
+}
+
+// ---------------------------------------------------------------- Briques
+function Frame({ back, children }: { back?: [string, string]; children: ComponentChildren }) {
+  const [, again] = useState(0);
+  return (
+    <>
+      <header class="tete">{back ? <button class="fant retour" onClick={() => { location.hash = back[0]; }}><Ico name="back" /><span>{back[1]}</span></button> : null}<b class="marque">{back ? '' : 'archlens'}</b><button class="btn" onClick={() => { flipTheme(); host.onTheme?.(); again((x) => x + 1); }}>{isDark() ? 'Thème clair' : 'Thème sombre'}</button></header>
+      <main class="page">{children}</main>
+    </>
+  );
+}
+const Row = ({ title, sub, badge, onClick }: { title: string; sub: string; badge?: string; onClick: () => void }) => <button class="lien" onClick={onClick}><b>{title}</b><span class="soft">{sub}</span>{badge ? <span class="etiq">{badge}</span> : null}</button>;
+/** Un souci dit ce qui ne va pas, et ce qu'on peut faire. */
+const Problem = ({ e, retry }: { e: Trouble; retry?: () => void }) => <div class="souci" role="alert"><p>{e.message}</p>{retry ? <div class="puces"><button class="btn" onClick={retry}>Réessayer</button>{e.kind === 'jeton' ? <button class="btn" onClick={() => go('connexion')}>{host.connected() ? 'Changer de jeton' : 'Se connecter'}</button> : null}</div> : null}</div>;
+
+/** Une liste lue sur GitHub, page après page. */
+function Pages<T>({ id, read, none, children }: { id: string; read: (page: number, signal: AbortSignal) => Promise<{ items: T[]; more: boolean }>; none: string; children: (x: T) => ComponentChildren }) {
+  const [items, setItems] = useState<T[]>([]);
+  const [page, setPage] = useState({ n: 1, attempt: 0 });
+  const [state, setState] = useState<'lecture' | 'suite' | 'fin' | Trouble>('lecture');
+  useTask(async (signal) => {
+    setState('lecture');
+    try { const x = await read(page.n, signal); if (signal.aborted) return; setItems((old) => (page.n === 1 ? x.items : [...old, ...x.items])); setState(x.more ? 'suite' : 'fin'); } catch (e) { if (!signal.aborted) setState(asTrouble(e)); }
+  }, [id, page]);
+  return (
+    <div class="liens">
+      {items.map(children)}
+      {state === 'lecture' ? <p class="soft" role="status">Lecture sur GitHub…</p> : state === 'suite' ? <button class="btn" onClick={() => setPage({ n: page.n + 1, attempt: 0 })}>Voir la suite</button> : state === 'fin' ? (items.length ? null : <p class="soft">{none}</p>) : <Problem e={state} retry={() => setPage({ ...page, attempt: page.attempt + 1 })} />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Ce dossier
+const COPY = ' copie de travail';
+/** Un nom collé tel quel, avec `origin/`, ou quelques mots : « page proposition » trouve `agent/1315-page-proposition`. */
+const matches = (b: FolderBranch, text: string) => { const name = plain(`${b.name} ${b.subject ?? ''}`); return plain(text).replace(/^refs\/(heads|remotes)\//, '').split(/[\s/_-]+/).filter((w) => w && w !== 'origin').every((w) => name.includes(w)); };
+const bare = (s: string) => s.trim().replace(/^refs\/(heads|remotes)\//, '').replace(/^origin\//, '');
+/** Choisir une branche : les plus récentes d'abord, à filtrer ou à coller. */
+function BranchPicker({ id, title, branches, value, onPick, copy }: { id: string; title: string; branches: FolderBranch[]; value: string; onPick: (v: string) => void; copy?: string }) {
+  const [text, setText] = useState<string>();
+  const input = useRef<HTMLInputElement>(null);
+  const sorted = [...branches].sort((a, b) => b.at.localeCompare(a.at));
+  const hits = sorted.filter((b) => !text || matches(b, text)).sort((a, b) => Number(bare(b.name) === bare(text ?? '')) - Number(bare(a.name) === bare(text ?? '')));
+  const choose = (v: string) => { onPick(v); setText(undefined); input.current?.blur(); };
+  const type = (t: string, pasted: boolean) => { const exact = branches.find((b) => bare(b.name) === bare(t)); if (pasted && exact) choose(exact.name); else setText(t); };
+  const open = text !== undefined;
+  const rows: [string, string, string][] = [...(copy && (!text || plain(copy).includes(plain(text))) ? [[COPY, copy, 'vos fichiers, tels qu’ils sont'] as [string, string, string]] : []), ...hits.map((b): [string, string, string] => [b.name, `${b.name}${b.current ? ' (en cours)' : ''}`, `${ago(b.at)}${b.subject ? `, ${b.subject}` : ''}`])];
+  return (
+    <div class="champ choix-branche" onFocusOut={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setText(undefined); }}>
+      <label for={id}>{title}</label>
+      <input ref={input} id={id} type="search" autocomplete="off" autocapitalize="off" spellcheck={false} role="combobox" aria-expanded={open} aria-controls={`${id}-liste`} placeholder="Chercher ou coller un nom" value={text ?? (value === COPY ? copy : value)}
+        onFocus={() => setText('')} onInput={(e) => type(e.currentTarget.value, (e as InputEvent).inputType === 'insertFromPaste')} onKeyDown={(e) => { if (e.key === 'Enter' && rows[0]) choose(rows[0][0]); else if (e.key === 'Escape') { setText(undefined); e.currentTarget.blur(); } }} />
+      {open ? <div class="liens liste-branches" id={`${id}-liste`}>{rows.slice(0, 60).map(([v, name, sub]) => <button key={v} class={`lien${v === value ? ' ici' : ''}`} onClick={() => choose(v)}><b>{name}</b><span class="soft">{sub}</span></button>)}{rows.length ? null : <p class="soft">Aucune branche de ce nom. Si elle vient d’être poussée, lancez « git fetch ».</p>}</div> : null}
+    </div>
+  );
+}
+function FolderHome() {
+  const [f, setF] = useState<Folder | Trouble>();
+  const [base, setBase] = useState('');
+  const [head, setHead] = useState(COPY);
+  const [attempt, setAttempt] = useState(0);
+  useTask(async (signal) => { try { const x = await host.folder!(); if (signal.aborted) return; setF(x); setBase(x.base ?? x.branches[0]?.name ?? ''); } catch (e) { if (!signal.aborted) setF(asTrouble(e)); } }, [attempt]);
+  // La branche a pu changer pendant qu'on regardait ailleurs.
+  useEffect(() => { const again = () => { if (!document.hidden) void host.folder!().then(setF, () => {}); }; document.addEventListener('visibilitychange', again); return () => document.removeEventListener('visibilitychange', again); }, []);
+  if (!f) return <Frame><p class="soft" role="status">Lecture du dossier…</p></Frame>;
+  if (f instanceof Error) return <Frame><Problem e={f} retry={() => setAttempt(attempt + 1)} /></Frame>;
+  const same = head === base;
+  return (
+    <Frame>
+      <h1>{f.name}</h1><p class="lead">{f.root}</p>
+      <section class="pan bloc-accueil"><h2>{f.request.kind === 'branche' ? 'Ce qui change en ce moment' : 'Le dépôt'}</h2><p class="soft">{`${f.why[0].toUpperCase()}${f.why.slice(1)}.`}</p>
+        <button class="cta" onClick={() => (f.request.kind === 'branche' ? go('comparer', f.request.base) : go('dossier'))}>{f.request.kind === 'branche' ? 'Voir les changements' : 'Voir l’architecture'}<Ico name="next" /></button>
+        {f.request.kind === 'branche' ? <button class="btn" onClick={() => go('dossier')}><Ico name="classes" />Voir tout le dépôt</button> : null}</section>
+      {f.branches.length ? (
+        <section class="pan bloc-accueil"><h2>Comparer deux branches</h2>
+          <BranchPicker id="tete" title="Ce que change la branche" branches={f.branches} value={head} onPick={setHead} copy={`Copie de travail${f.branch ? `, sur ${f.branch}` : ''}`} />
+          <BranchPicker id="base" title="par rapport à" branches={f.branches} value={base} onPick={setBase} />
+          <div class="puces"><button class="cta" disabled={same || !base} onClick={() => (head === COPY ? go('comparer', base) : go('comparer', base, head))}>Comparer</button>{head !== COPY ? <button class="btn" onClick={() => go('dossier', head)}>{`Voir seulement ${head}`}</button> : null}</div>
+          {same ? <p class="soft">Choisissez deux branches différentes.</p> : <p class="soft">La comparaison part de leur ancêtre commun. Votre copie de travail n’est pas modifiée.</p>}</section>
+      ) : null}
+      <section class="pan bloc-accueil"><h2>GitHub</h2>
+        {f.gitHub ? <button class="btn" onClick={() => goRepo('depot', f.gitHub!)}><Ico name="swap" />{`Pull requests de ${f.gitHub}`}</button> : null}
+        <button class="btn" onClick={() => go('github')}><Ico name="search" />{f.gitHub ? 'Un autre dépôt GitHub' : 'Ouvrir un dépôt GitHub'}</button></section>
+    </Frame>
+  );
+}
+
+// ---------------------------------------------------------------- GitHub
+function Connect() {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<Trouble>();
+  const input = useRef<HTMLInputElement>(null);
+  const connect = async () => {
+    const t = text.trim();
+    if (!t || busy) return input.current?.focus();
+    if (!/^[\w-]+$/.test(t)) return setProblem(new Trouble('Ce texte ne ressemble pas à un jeton GitHub.'));
+    setBusy(true);
+    const had = host.connected();
+    try { await host.connect(t); setText(''); const me = await host.gh.user(); toast(`Bonjour ${me.login}`); location.hash = host.folder ? 'github' : ''; } catch (x) {
+      const e = asTrouble(x);
+      if (!had || e.kind === 'jeton') await host.disconnect().catch(() => {});
+      setProblem(e); setBusy(false);
+    }
+  };
+  return (
+    <Frame back={[host.folder ? 'github' : '', 'GitHub']}>
+      <h1>Connecter GitHub</h1><p class="lead">archlens lit vos dépôts et vos pull requests. Il n’y écrit rien.</p>
+      <ol class="etapes">
+        <li><div><p>Créez un jeton limité à la lecture. GitHub s’ouvre avec les bons droits déjà choisis ; il reste à indiquer les dépôts.</p><p><a class="lienb" target={host.folder ? '_blank' : undefined} rel="noopener" href="https://github.com/settings/personal-access-tokens/new?name=archlens&description=Lecture%20des%20d%C3%A9p%C3%B4ts%20et%20des%20pull%20requests&expires_in=90&contents=read&pull_requests=read">Créer le jeton sur GitHub<Ico name="out" size={16} /></a></p></div></li>
+        <li><div class="champ"><label for="jeton">Collez-le ici</label><input ref={input} id="jeton" type="password" autocomplete="off" placeholder="github_pat_…" value={text} onInput={(e) => setText(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') void connect(); }} /></div></li>
+      </ol>
+      {problem ? <Problem e={problem} /> : null}
+      <button class="cta" disabled={busy} onClick={connect}>Se connecter</button><p class="soft">{host.tokenNote}</p>
+    </Frame>
+  );
+}
+
+function Repos() {
+  const [text, setText] = useState('');
+  const [recents, setRecents] = useState<Recent[]>([]);
+  const token = host.connected();
+  const target = parseTarget(text);
+  useTask(async (signal) => { const xs = (await host.recents?.().catch(() => [])) ?? []; if (!signal.aborted) setRecents(xs); }, []);
+  const open = () => { if (target) goTarget(target); else if (!token) toast('Écrivez propriétaire/dépôt, ou collez une adresse GitHub'); };
+  const shown = (r: Repo) => !text || !!target || plain(r.full_name).includes(plain(text));
+  return (
+    <Frame back={host.folder ? ['', 'Accueil'] : undefined}>
+      <h1>{token ? 'Vos dépôts' : 'Voir une pull request par son architecture'}</h1>
+      {token ? null : <><p class="lead">Ce qu’elle change dans les modules, les échanges et les classes, plutôt que ligne à ligne.</p><button class="cta" onClick={() => go('connexion')}>Connecter GitHub</button></>}
+      <div class="champ"><label for="recherche">{token ? 'Dépôt ou pull request' : 'Ou ouvrir un dépôt public'}</label><input id="recherche" type="search" enterkeyhint="go" autocapitalize="off" spellcheck={false} placeholder={token ? 'Filtrer, ou coller une adresse' : 'propriétaire/dépôt, ou une adresse'} value={text} onInput={(e) => setText(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') open(); }} /></div>
+      {target ? <button class="cta" onClick={open}>Ouvrir</button> : null}
+      {recents.length ? <section class="liens"><h2>Revues récentes</h2>{recents.slice(0, 5).map((x) => <Row key={`${x.repo}#${x.number}`} title={x.title} sub={`${x.repo}${x.number ? ` #${x.number}` : ''}, ${ago(x.at)}`} onClick={() => (x.number ? goTarget(x) : goRepo('lire', x.repo))} />)}</section> : null}
+      {token ? <><h2>Dépôts</h2><Pages<Repo> id="depots" read={(p, s) => host.gh.repos(p, s)} none="Ce jeton ne donne accès à aucun dépôt.">{(r) => (shown(r) ? <Row key={r.full_name} title={r.full_name} sub={[r.language, r.pushed_at && ago(r.pushed_at)].filter(Boolean).join(', ')} badge={r.private ? 'privé' : undefined} onClick={() => goRepo('depot', r.full_name)} /> : null)}</Pages></> : null}
+      {host.canDisconnect() ? <button class="btn" onClick={async () => { await host.disconnect(); paint(); }}>{host.recents ? 'Se déconnecter et oublier les revues' : 'Se déconnecter'}</button> : null}
+    </Frame>
+  );
+}
+
+function Pulls({ repo }: { repo: string }) {
+  const [state, setState] = useState<'open' | 'closed'>('open');
+  return (
+    <Frame back={host.folder ? ['github', 'GitHub'] : ['', 'Dépôts']}>
+      <h1>{repo.split('/')[1]}</h1><p class="lead">{repo}</p>
+      <button class="btn" onClick={() => goRepo('lire', repo)}><Ico name="classes" />Voir l’architecture du dépôt</button>
+      <h2>Pull requests</h2>
+      <div class="segs" role="group" aria-label="État">{([['open', 'Ouvertes'], ['closed', 'Fermées']] as const).map(([k, l]) => <button key={k} class={`seg${k === state ? ' oui' : ''}`} aria-pressed={k === state} onClick={() => setState(k)}>{l}</button>)}</div>
+      <Pages<Pull> key={state} id={`${repo}${state}`} read={(p, s) => host.gh.pulls(repo, state, p, s)} none={state === 'open' ? 'Aucune pull request ouverte.' : 'Aucune pull request fermée.'}>
+        {(p) => <Row key={p.number} title={p.title} sub={`#${p.number} de ${p.user?.login ?? 'compte supprimé'}, ${p.head.ref} → ${p.base.ref}, ${ago(p.updated_at)}`} badge={p.draft ? 'brouillon' : p.merged_at ? 'fusionnée' : undefined} onClick={() => goTarget({ repo, number: p.number })} />}
+      </Pages>
+    </Frame>
+  );
+}
+
+// ---------------------------------------------------------------- Analyse en cours
+function Run({ q, title, lead, back }: { q: Request; title: string; lead: string; back: [string, string] }) {
+  const far = q.kind === 'distant';
+  const steps = far ? [q.number ? 'Lire la pull request' : 'Lire le dépôt', 'Télécharger le code', 'Analyser l’architecture'] : ['Analyser l’architecture'];
+  const [at, setAt] = useState<Step>({ step: far ? 0 : 2 });
+  const [name, setName] = useState(title);
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState<{ e: Trouble; kept?: { at: number; url: string } }>();
+  useTask(async (signal) => {
+    setFailed(undefined);
+    try {
+      const url = await host.open(q, (m) => { if (signal.aborted) return; if (m.title) setName(m.title); setAt(m); }, signal);
+      if (!signal.aborted) location.replace(url);
+    } catch (e) { if (!signal.aborted) { const kept = await host.kept?.(q).catch(() => undefined); if (!signal.aborted) setFailed({ e: asTrouble(e), kept }); } }
+  }, [attempt]);
+  const detail = at.bytes ? `${(at.bytes / 1e6).toFixed(1).replace('.', ',')} Mo` : at.detail?.split(' : ').pop();
+  const here = far ? at.step : 0;
+  return (
+    <Frame back={back}>
+      <h1>{name}</h1><p class="lead">{lead}</p>
+      {failed ? <><Problem e={failed.e} retry={() => setAttempt(attempt + 1)} />{failed.kept ? <button class="btn" onClick={() => location.replace(failed.kept!.url)}>{`Ouvrir la version gardée ${ago(failed.kept.at)}`}</button> : null}</>
+        : <><ol class="suivi">{steps.map((s, k) => <li key={s} class={k < here ? 'fait' : k === here ? 'ici' : ''}>{k < here ? <Ico name="ok" size={22} /> : <span class="rond" />}{s}{k === here ? <span class="nb">{detail}</span> : null}</li>)}</ol><p class="soft">{`Le calcul se fait sur ${host.here}. Le code n’est envoyé nulle part.`}</p></>}
+    </Frame>
+  );
+}
+
+function Screen() {
+  const parts = location.hash.slice(1).split('/').map((x) => { try { return decodeURIComponent(x); } catch { return ''; } });
+  const [name, a, b, c] = parts;
+  const repo = `${a}/${b}`;
+  const home: [string, string] = ['', 'Accueil'];
+  if (name === 'connexion') return <Connect />;
+  if (name === 'depot' && b) return <Pulls key={repo} repo={repo} />;
+  if (name === 'revue' && b && /^[1-9]\d*$/.test(c ?? '')) return <Run q={{ kind: 'distant', repo, number: Number(c) }} title={`Pull request #${c}`} lead={repo} back={[`depot/${a}/${b}`, b]} />;
+  if (name === 'lire' && b) return <Run q={{ kind: 'distant', repo }} title={b} lead={repo} back={[`depot/${a}/${b}`, b]} />;
+  if (host.folder) {
+    if (name === 'github') return <Repos />;
+    if (name === 'comparer' && a) return <Run q={b ? { kind: 'branche', base: a, head: b } : { kind: 'branche', base: a }} title={b || 'Copie de travail'} lead={a === 'HEAD' ? 'comparée au dernier commit' : `par rapport à ${a}`} back={home} />;
+    if (name === 'dossier') return <Run q={a ? { kind: 'depot', ref: a } : { kind: 'depot' }} title="Architecture du dépôt" lead={a || 'Copie de travail'} back={home} />;
+    return <FolderHome />;
+  }
+  return <Repos />;
+}
+
+function paint(): void {
+  const [name, text] = location.hash.slice(1).split('/', 2);
+  if (name === 'ouvrir') {
+    // Une adresse partagée depuis une autre app.
+    let t; try { t = parseTarget(decodeURIComponent(text ?? '')); } catch { t = undefined; }
+    history.replaceState(null, '', t ? `#${t.number ? `revue/${t.repo}/${t.number}` : `depot/${t.repo}`}` : '#');
+    if (!t) toast('Aucune adresse GitHub dans ce texte');
+  } else if (name === 'memoire') { history.replaceState(null, '', '#'); toast('Mémoire insuffisante pour ce dépôt'); }
+  scrollTo(0, 0);
+  render(<Screen key={location.hash} />, document.getElementById('app')!);
+}
+export function startHome(h: HomeHost): void {
+  host = h;
+  installTypo();
+  addEventListener('hashchange', paint);
+  paint();
+}

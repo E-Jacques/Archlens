@@ -1,0 +1,284 @@
+// Ce que React et Zustand écrivent en fonctions : un composant, un magasin. On les lit comme des classes,
+// pour que tout le reste (écrans, séquences, diagrammes) les traite comme ceux d'Angular.
+import type { Arg, Call, Fn, Markup, MarkupAct, Str, TypeDecl } from '../model.ts';
+import { annotation, compact, emptyFn, emptyType, fld, identsIn, kids, line, mkCall, mkField, type N } from './common.ts';
+import type { Tools } from './angular.ts';
+
+const isFn = (n: N | null | undefined): boolean => !!n && /^(arrow_function|function_expression|function|function_declaration|method_definition)$/.test(n.type);
+const bare = (n: N | null | undefined): N | null => { let x = n ?? null; while (x && /^(parenthesized|as|satisfies|non_null|await)_expression$/.test(x.type)) x = kids(x)[0] ?? null; return x; };
+const callee = (n: N | null) => (n?.type === 'call_expression' ? fld(n, 'function')?.text.replace(/<[\s\S]*$/, '') ?? '' : '');
+const argsOf = (n: N | null | undefined) => kids(n && fld(n, 'arguments'));
+const HOOK = /^(?:[\w$]+\.)*(use[A-Z][\w$]*)$/;
+const isJsx = (n: N) => /^jsx_(element|self_closing_element|fragment)$/.test(n.type);
+const up = (s: string) => s[0].toUpperCase() + s.slice(1);
+
+/** La fonction d'un composant, sortie de `memo(…)` et `forwardRef(…)`. */
+function core(v: N | null): N | null {
+  let x = bare(v);
+  for (let i = 0; i < 4 && x?.type === 'call_expression' && /^(React\.)?(memo|forwardRef|observer)$/.test(callee(x)); i++) x = bare(argsOf(x)[0]);
+  return isFn(x) ? x : null;
+}
+const draws = (f: N): boolean => { const st = [fld(f, 'body')]; while (st.length) { const n = st.pop(); if (!n) continue; if (isJsx(n)) return true; st.push(...kids(n)); } return false; };
+
+/** Comment lire un nom du composant une fois celui-ci récrit en classe. */
+interface Name { read: string; call: string }
+type Scope = Map<string, Name | string>;
+
+/** Le même texte, où chaque nom du composant devient un membre : `setOpen(true)` → `this.open.set(true)`. */
+function rewrite(text: string, names: Scope): string {
+  return text.replace(/('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|(?<![\w$.])([A-Za-z_$][\w$]*)/g, (all, str: string | undefined, id: string, at: number) => {
+    if (str || !names.has(id)) return all;
+    const rest = text.slice(at + all.length);
+    // La clé d'un objet n'est pas une lecture.
+    if (/^\s*:(?!:)/.test(rest) && /[{,]\s*$/.test(text.slice(0, at))) return all;
+    const n = names.get(id)!; if (typeof n === 'string') return n || all;
+    return /^\s*(\?\.)?\(/.test(rest) ? n.call : n.read;
+  }).replace(/(?<=\.)(emit|set)\?\.\(/g, '$1(');
+}
+
+/** Réécrit les appels d'une fonction, sur place : leur position et leurs adresses restent. */
+function adopt(fn: Fn, names: Scope): Fn {
+  const mine = new Map([...names].filter(([k]) => !fn.params.some((p) => new RegExp(`(?<![\\w$.])${k.replace(/\$/g, '\\$')}(?![\\w$])`).test(p.name)) && !(fn.kind === 'method' && fn.locals[k])));
+  for (const c of fn.calls) {
+    if (c.recv === undefined) {
+      const n = mine.get(c.name);
+      if (n && typeof n !== 'string') { const i = n.call.lastIndexOf('.'); c.recv = n.call.slice(0, i); c.name = n.call.slice(i + 1); }
+    } else c.recv = rewrite(c.recv, mine);
+    for (const a of c.args) a.text = rewrite(a.text, mine);
+  }
+  for (const l of fn.loops) l.over = rewrite(l.over, mine);
+  for (const l of Object.values(fn.locals)) l.text = rewrite(l.text, mine);
+  fn.body = rewrite(fn.body, mine);
+  return fn;
+}
+
+/** Hooks dont le résultat est l'adresse courante. */
+const ADDRESS = /^use(Params|SearchParams|Location|Search|Match|RouterState|PathParams)$/;
+const QUIET = /^use(Ref|Id|Navigate|Router|QueryClient|Context|DebugValue|ImperativeHandle)$/;
+const EFFECT = /^use(Effect|LayoutEffect|InsertionEffect|Mount)$/;
+
+/** Un composant, lu comme une classe : ses hooks sont des champs, ses fonctions des méthodes. */
+export function component(name: string, v: N | null, file: string, at: N, tools: Tools): TypeDecl | undefined {
+  if (!/^[A-Z]/.test(name) && name !== 'default') return undefined;
+  const f = core(v); if (!f || !draws(f)) return undefined;
+  const t = emptyType(name, 'class', 'typescript', file, at);
+  t.annotations = [annotation('Component', '')];
+  const names: Scope = new Map(); const body = fld(f, 'body');
+  const add = (n: string, type: string, node: N, init?: N | string | null, note?: string) => { if (!t.fields.some((x) => x.name === n)) t.fields.push(mkField(n, type, node, { visibility: note === 'Input' ? 'public' : 'private', ...(init ? { init: typeof init === 'string' ? init : compact(init, 6000) } : {}), ...(note ? { annotations: [annotation(note, '')] } : {}) })); };
+  const member = (n: string): Name => ({ read: `this.${n}`, call: `this.${n}` });
+  const patterns = (p: N | null): { key: string; local: string; node: N }[] => kids(p).flatMap((k) => {
+    if (k.type === 'shorthand_property_identifier_pattern') return [{ key: k.text, local: k.text, node: k }];
+    if (k.type === 'object_assignment_pattern') { const l = fld(k, 'left')!.text; return [{ key: l, local: l, node: k }]; }
+    if (k.type === 'pair_pattern') { const key = fld(k, 'key')!.text; const val = fld(k, 'value')!; if (val.type === 'object_pattern') return patterns(val).map((x) => ({ ...x, key: `${key}.${x.key}` })); return [{ key, local: (fld(val, 'left') ?? val).text, node: k }]; }
+    return [];
+  });
+  const prop = (key: string, local: string, node: N) => { add(key, '', node, undefined, 'Input'); names.set(local, { read: `this.${key}`, call: `this.${key}.emit` }); };
+
+  // ---- Ce que donne le parent
+  const first = kids(fld(f, 'parameters') ?? fld(f, 'parameter'))[0]; const pat = first && (fld(first, 'pattern') ?? first);
+  let whole = '';
+  if (pat?.type === 'object_pattern') for (const p of patterns(pat)) prop(p.key, p.local, p.node);
+  else if (pat?.type === 'identifier') { whole = pat.text; for (const m of new Set([...(body?.text ?? '').matchAll(new RegExp(`(?<![\\w$.])${whole}\\.([\\w$]+)`, 'g'))].map((x) => x[1]))) add(m, '', first, undefined, 'Input'); names.set(whole, { read: 'this', call: 'this' }); }
+
+  // ---- Ce qu'il déclare
+  const inner: { name: string; at: N; f: N; hidden?: boolean }[] = []; const effects: N[] = [];
+  const stmts = body?.type === 'statement_block' ? kids(body) : [];
+  for (const s of stmts) {
+    if (s.type === 'function_declaration') { const n = fld(s, 'name')!.text; names.set(n, member(n)); inner.push({ name: n, at: s, f: s }); continue; }
+    if (s.type === 'expression_statement') { const c = bare(kids(s)[0]); if (EFFECT.test(HOOK.exec(callee(c))?.[1] ?? '') && isFn(bare(argsOf(c)[0]))) effects.push(bare(argsOf(c)[0])!); continue; }
+    for (const d of kids(s).filter((k) => k.type === 'variable_declarator')) {
+      const to = fld(d, 'name')!; const val = bare(fld(d, 'value')); if (!val) continue;
+      const hook = HOOK.exec(callee(val))?.[1]; const a = argsOf(val);
+      if (isFn(val) || (hook && /^use(Callback|Event|EffectEvent|DebouncedCallback)$/.test(hook) && isFn(bare(a[0])))) { names.set(to.text, member(to.text)); inner.push({ name: to.text, at: d, f: isFn(val) ? val : bare(a[0])! }); continue; }
+      if (hook) {
+        const fresh = (n: string) => { let k = n; for (let i = 2; t.fields.some((x) => x.name === k); i++) k = `${n}${i}`; return k; };
+        const type = ADDRESS.test(hook) ? 'ActivatedRoute' : hook;
+        // `useCart((s) => s.items)` : une seule donnée du magasin.
+        const pick = bare(a[0]); const from = isFn(pick) && hook !== 'useMemo' ? kids(fld(pick!, 'parameters') ?? fld(pick!, 'parameter'))[0] : undefined; const sel = from ? bare(fld(pick!, 'body')) : null;
+        const root = from && (fld(from, 'pattern') ?? from).text; const path = (sel?.type === 'member_expression' && root && new RegExp(`^${root}((?:\\??\\.[\\w$]+)+)$`).exec(compact(sel))?.[1].replace(/\?/g, '')) || '';
+        if (path && to.type === 'identifier') { add(hook, type, d, val); names.set(to.text, { read: `this.${hook}${path}`, call: `this.${hook}${path}` }); continue; }
+        if (to.type === 'array_pattern') { const [x, set] = kids(to); const id = x?.type === 'identifier' ? x.text : hook; add(id, type, d, val); names.set(id, member(id)); if (set?.type === 'identifier') names.set(set.text, { read: `this.${id}.set`, call: `this.${id}.set` }); continue; }
+        if (to.type === 'object_pattern') {
+          const ps = patterns(to); const data = ps.find((p) => p.key === 'data'); const id = fresh(data && data.local !== 'data' ? data.local : hook); add(id, type, d, val);
+          for (const p of ps) names.set(p.local, { read: `this.${id}.${p.key}`, call: `this.${id}.${p.key}` });
+          continue;
+        }
+        add(to.text, type, d, val); names.set(to.text, member(to.text)); continue;
+      }
+      if (to.type === 'identifier') { add(to.text, '', d, val); names.set(to.text, member(to.text)); }
+      else if (to.type === 'object_pattern') for (const p of patterns(to)) { if (val.text === whole && whole) prop(p.key.split('.')[0], p.local, p.node); else { add(p.local, '', d, `(${compact(val, 2000)}).${p.key}`); names.set(p.local, member(p.local)); } }
+      else if (to.type === 'array_pattern') for (const k of kids(to)) if (k.type === 'identifier') { add(k.text, '', d, val); names.set(k.text, member(k.text)); }
+    }
+  }
+
+  // ---- Ses méthodes, et ce qui reste : le corps, lu comme sa création
+  const all = tools.fill(emptyFn('<init>', 'constructor', body ?? f), f); all.params = []; all.visibility = 'private';
+  const inside = (c: { start: number; end: number }, n: N) => c.start >= n.startIndex && c.end <= n.endIndex;
+  const ranges = inner.map((m) => m.f);
+  for (const m of inner) t.methods.push(adopt(tools.fill(emptyFn(m.name, 'method', m.at), m.f), names));
+  for (const e of effects) { const m = adopt(tools.fill(emptyFn('useEffect', 'method', e), e), names); m.visibility = 'private'; t.methods.push(m); ranges.push(e); }
+  all.calls = all.calls.filter((c) => !ranges.some((r) => inside(c, r)));
+  adopt(all, names); all.body = '';
+  for (const x of t.fields) if (x.init) x.init = rewrite(x.init, names);
+
+  // `const del = useDeleteLoan({ onSuccess })` puis `del.mutate(id)` : l'envoi, et ce qui le suit, forment une méthode.
+  for (const x of t.fields) {
+    if (!HOOK.test(x.type) || x.type === 'useMemo') continue;
+    const sends = (c: Call) => c.recv === `this.${x.name}` && /^(mutate|mutateAsync)$/.test(c.name);
+    const span = x.span!; const mine = all.calls.filter((c) => c.start >= span[0] && c.end <= span[1]);
+    const used = /Mutation$/.test(x.type) || [...t.methods.flatMap((m) => m.calls), ...all.calls].some(sends) || new RegExp(`(?<![\\w$.])${[...names].find(([, n]) => typeof n !== 'string' && n.read === `this.${x.name}`)?.[0] ?? '\\0'}\\.mutate`).test(body?.text ?? '');
+    if (!used) continue;
+    x.annotations.push(annotation('envoi', ''));
+    const m: Fn = { ...emptyFn(`${x.name}.mutate`, 'method', f), visibility: 'private', line: x.line, endLine: x.endLine ?? x.line, span, calls: mine, body: x.init ?? '', params: [] };
+    // Ce qu'elle fait en réussissant n'est pas ce qu'elle montre.
+    x.init = `${x.type}()`;
+    t.methods.push(m); all.calls = all.calls.filter((c) => !mine.includes(c));
+  }
+  if (all.calls.length || all.refs.length) t.methods.push(all);
+
+  t.ui = markup(f, names, all, tools);
+  return t;
+}
+
+/** Ce que le JSX d'un composant affiche, et ce qu'on peut y faire. */
+function markup(f: N, names: Scope, all: Fn, tools: Tools): Markup {
+  const out: Markup = { acts: [], shows: [], children: [] };
+  const words = (s: string) => up(s.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[-_]/g, ' ').toLowerCase());
+  const tagOf = (n: N) => { const o = n.type === 'jsx_element' ? kids(n).find((k) => k.type === 'jsx_opening_element')! : n; return { name: fld(o, 'name')?.text ?? '', attrs: kids(o).filter((k) => k.type === 'jsx_attribute') }; };
+  const attrsOf = (n: N) => tagOf(n).attrs.map((a) => { const [k, v] = kids(a); return { name: k.text, node: v?.type === 'jsx_expression' ? kids(v)[0] ?? null : v ?? null }; });
+  const literal = (n: N | null): string => {
+    const x = bare(n); if (!x) return '';
+    if (x.type === 'string') return x.text.slice(1, -1);
+    if (x.type === 'template_string') return x.text.slice(1, -1).replace(/\$\{[^}]*\}/g, '…');
+    if (x.type === 'ternary_expression') return [literal(fld(x, 'consequence')), literal(fld(x, 'alternative'))].filter(Boolean).join(' / ');
+    if (x.type === 'binary_expression' && /&&|\|\||\?\?/.test(fld(x, 'operator')?.text ?? '')) return literal(fld(x, 'right'));
+    // `t('orders.save')` : la clé de traduction, à défaut du texte.
+    if (x.type === 'call_expression' && /^(t|i18n\.t|formatMessage)$/.test(callee(x))) return literal(argsOf(x)[0]).split(/[.:]/).at(-1)!.replace(/[-_]/g, ' ');
+    return isJsx(x) ? said(x) : '';
+  };
+  const inText = (n: N): string => kids(n).map((k): string => (k.type === 'jsx_text' ? k.text : k.type === 'jsx_expression' ? (kids(k)[0] ? literal(kids(k)[0]) || (/^(identifier|member_expression|call_expression)$/.test(kids(k)[0].type) ? '…' : '') : '') : isJsx(k) ? (/icon$/i.test(tagOf(k).name) ? '' : inText(k)) : '')).filter((s) => s.trim()).join(' ').replace(/\s+/g, ' ').replace(/…(\s*…)+/g, '…').trim();
+  const short = (s: string) => (s.length > 46 ? `${s.slice(0, 45).trimEnd()}…` : s);
+  const attr = (n: N, ...ks: string[]) => { const as = attrsOf(n); for (const k of ks) { const s = literal(as.find((a) => a.name === k)?.node ?? null); if (s) return s; } return ''; };
+  const said = (n: N): string => { const own = inText(n); return short(attr(n, 'aria-label') || (/[\p{L}\d]/u.test(own) && own.length < 70 ? own : '') || attr(n, 'label', 'title', 'placeholder', 'alt', 'text', 'name')); };
+  /** `<button>{confirmText ?? 'Continuer'}</button>` : le texte vient du parent. */
+  const valueOf = (n: N): string | undefined => { for (const k of kids(n)) if (k.type === 'jsx_expression') { const m = /^\{\s*([\w$.]+)\s*(\?\?.*|\|\|.*)?\}$/.exec(compact(k))?.[1]; const r = m && /^this\.([\w$]+)$/.exec(rewrite(m, names))?.[1]; if (r) return r; } return undefined; };
+  const submit = (n: N): string => { const st = [n]; while (st.length) { const x = st.shift()!; if (isJsx(x) && (attr(x, 'type') === 'submit' || (tagOf(x).name === 'button' && !attr(x, 'type'))) && said(x)) return said(x); st.push(...kids(x)); } return ''; };
+  /** Le bouton d'envoi est parfois à côté du formulaire, pas dedans. */
+  const anySubmit = (): string => { for (const x of f.descendantsOfType(['jsx_element', 'jsx_self_closing_element'])) if (x && attr(x, 'type') === 'submit' && said(x)) return said(x); return ''; };
+  const handlerOf = (n: N, sc: Scope): Pick<MarkupAct, 'code' | 'does'> | undefined => {
+    const x = bare(n); if (!x) return undefined;
+    const bind = (e: string) => rewrite(e, sc);
+    if (/^(identifier|member_expression)$/.test(x.type)) return { code: `${bind(`${compact(x)}(`)})` };
+    if (!isFn(x)) return x.type === 'call_expression' ? { code: bind(compact(x)) } : undefined;
+    const own: Scope = new Map(sc); for (const p of kids(fld(x, 'parameters') ?? fld(x, 'parameter'))) for (const i of identsIn(p)) own.delete(i);
+    const b = fld(x, 'body')!; const code = rewrite(compact(b, 4000), own).replace(/^\{\s*([\s\S]*?);?\s*\}$/, '$1');
+    const calls = all.calls.filter((c) => c.start >= b.startIndex && c.end <= b.endIndex);
+    return { code, does: { ...emptyFn('', 'method', x), body: code, calls } };
+  };
+
+  const walk = (n: N, sc: Scope, near?: string): void => {
+    if (/_annotation$|^type_|^comment$/.test(n.type)) return;
+    const code = (e: N, s = sc) => rewrite(compact(e, 2000), s);
+    if (isJsx(n)) {
+      const { name } = tagOf(n); const as = attrsOf(n); const child = /^[A-Z]/.test(name) ? name : undefined;
+      if (child && !out.children.includes(child)) out.children.push(child);
+      const label = said(n); const given = Object.fromEntries(as.flatMap((a) => { const s = literal(a.node); return s ? [[a.name, s]] : []; }));
+      const to = /^(Nav)?Link$|Link$/.test(name) ? as.find((a) => a.name === 'to' || a.name === 'href') : name === 'a' ? as.find((a) => a.name === 'href' && /^["'{]?[\s"'`]*\//.test(a.node?.text ?? '')) : undefined;
+      if (to?.node) { const a = tools.arg(to.node); out.acts.push({ label: label || near || '', event: 'lien', code: '', line: line(n), to: address(a), ...(a.str ? {} : { code: code(to.node) }) }); }
+      for (const a of as) {
+        if (!a.node || a === to) continue;
+        const v = bare(a.node)!;
+        if (/^on[A-Z]|^handle[A-Z]|^(form)?[aA]ction$/.test(a.name) && !/Mouse|Pointer|Hover|Prefetch|KeyDown|KeyUp|Focus|Blur/.test(a.name) && v.type !== 'string') {
+          const h = handlerOf(a.node, sc); if (!h || /^\s*(e|event|ev)\.(stop|prevent)\w+\(\)\s*$/.test(h.code)) continue;
+          const event = /submit|action/i.test(a.name) ? 'submit' : a.name.replace(/^on([A-Z])/, (_, c: string) => c.toLowerCase());
+          const called = /this\.([\w$]+)(?:\.(?:mutate|emit|set))?\(/.exec(h.code)?.[1];
+          out.acts.push({ label: (event === 'submit' ? submit(n) || anySubmit() : '') || label || (child ? '' : words(called ?? a.name.replace(/^(on|handle)(?=[A-Z])/, ''))), event, prop: a.name, line: line(n), ...h, ...(valueOf(n) ? { value: valueOf(n) } : {}), ...(child ? { child, given } : {}) });
+          if (h.does || v.type !== 'identifier') continue;
+        } else if (v.type !== 'string' && !/^(className|style|key|ref|schema|id|size|variant|asChild)$/.test(a.name) && !isFn(v)) { if (!holdsJsx(v)) out.shows.push({ code: code(v), line: line(v) }); }
+        if (!/^on[A-Z]/.test(a.name)) walk(v, sc, label);
+      }
+      for (const k of kids(n)) if (!/^jsx_(opening|closing)_element$/.test(k.type)) walk(k, sc, label);
+      return;
+    }
+    if (n.type === 'jsx_expression') { const e = kids(n)[0]; if (!e) return; if (!holdsJsx(e)) { if (!isFn(bare(e))) out.shows.push({ code: code(e), line: line(e) }); return; } walk(e, sc, near); return; }
+    if (n.type === 'call_expression') {
+      // `items.map((item) => <li>{item.name}</li>)` : `item` se lit comme `items`.
+      const c = fld(n, 'function'); const fnArg = argsOf(n).map(bare).find(isFn);
+      if (c?.type === 'member_expression' && fnArg && holdsJsx(fnArg)) {
+        const over = code(fld(c, 'object')!); const own: Scope = new Map(sc);
+        const p = kids(fld(fnArg, 'parameters') ?? fld(fnArg, 'parameter')); const one = p[0] && (fld(p[0], 'pattern') ?? p[0]);
+        if (one?.type === 'object_pattern') for (const k of kids(one)) own.set(k.text.split(/[:=\s]/)[0], `(${over}).${k.text.split(/[:=\s]/)[0]}`); else if (one) own.set(one.text, `(${over})`);
+        for (const q of p.slice(1)) for (const i of identsIn(q)) own.delete(i);
+        out.shows.push({ code: over, line: line(n) }); walk(fld(fnArg, 'body')!, own, near); return;
+      }
+    }
+    if ((n.type === 'ternary_expression' || n.type === 'if_statement') && holdsJsx(n)) out.shows.push({ code: code(fld(n, 'condition')!), line: line(n) });
+    if (n.type === 'binary_expression' && holdsJsx(n)) { out.shows.push({ code: code(fld(n, 'left')!), line: line(n) }); walk(fld(n, 'right')!, sc, near); return; }
+    if (isFn(n) && n.id !== f.id) { const own: Scope = new Map(sc); for (const p of kids(fld(n, 'parameters') ?? fld(n, 'parameter'))) for (const i of identsIn(p)) own.delete(i); walk(fld(n, 'body')!, own, near); return; }
+    for (const k of kids(n)) if (holdsJsx(k)) walk(k, sc, near);
+  };
+  const seen = new Map<number, boolean>();
+  const holdsJsx = (n: N): boolean => { const o = seen.get(n.id); if (o !== undefined) return o; const r = isJsx(n) || kids(n).some(holdsJsx); seen.set(n.id, r); return r; };
+  walk(fld(f, 'body')!, names);
+  return out;
+}
+
+/** L'adresse d'un `to="/x"` ou d'un `to={{ pathname: '/x' }}`. */
+const address = (a: Arg): Str | undefined => a.props?.pathname?.str ?? a.props?.to?.str ?? a.str;
+
+/** Un magasin Zustand : `create<T>()(persist((set, get) => ({ … })))`. */
+export function zustand(name: string, v: N | null, file: string, at: N, tools: Tools): TypeDecl | undefined {
+  let x = bare(v); if (!/^(create|createStore|createWithEqualityFn)(\(\))?$/.test(callee(x).replace(/\s/g, ''))) return undefined;
+  for (let i = 0; i < 6 && x?.type === 'call_expression'; i++) x = bare(argsOf(x)[0]);
+  if (!isFn(x)) return undefined;
+  const t = emptyType(name, 'class', 'typescript', file, at);
+  t.annotations = [annotation('zustand', '')];
+  const params = kids(fld(x!, 'parameters') ?? fld(x!, 'parameter')).map((p) => (fld(p, 'pattern') ?? p).text); const get = params[1] ?? 'get';
+  const own = (s: string) => s.replace(new RegExp(`(?<![\\w$.])${get.replace(/\$/g, '\\$')}\\(\\)`, 'g'), 'this');
+  const body = bare(fld(x!, 'body')); const obj = body?.type === 'statement_block' ? bare(kids(kids(body).filter((k) => k.type === 'return_statement').at(-1))[0]) : body;
+  const read = (o: N | null): void => { for (const p of kids(o)) {
+    const key = (fld(p, 'key') ?? fld(p, 'name'))?.text ?? (p.type === 'shorthand_property_identifier' ? p.text : ''); if (!key) continue;
+    const val = p.type === 'method_definition' ? p : bare(fld(p, 'value'));
+    if (isFn(val)) { const m = tools.fill(emptyFn(key, 'method', p), val!); for (const c of m.calls) { if (c.recv) c.recv = own(c.recv); for (const a of c.args) a.text = own(a.text); } for (const l of Object.values(m.locals)) l.text = own(l.text); m.body = own(m.body); if (!t.methods.some((q) => q.name === key)) t.methods.push(m); continue; }
+    // `auth: { user, setUser() {} }` : une partie du magasin, avec ses propres fonctions.
+    const part = val?.type === 'object' && kids(val).some((q) => q.type === 'method_definition' || isFn(bare(fld(q, 'value'))));
+    if (!t.fields.some((q) => q.name === key)) t.fields.push(mkField(key, part ? name : '', p, { init: part ? undefined : compact(val, 2000), annotations: [annotation('état', '')] }));
+    if (part) read(val);
+  } };
+  read(obj);
+  return t.fields.length || t.methods.length ? t : undefined;
+}
+
+/** `queryFn: getLoans` : la fonction est donnée sans être appelée ; la bibliothèque s'en charge. */
+export function given(n: N, name: string): Call[] {
+  if (!/^(use\w*(Query|Mutation|SWR\w*)|\w*[qQ]ueryOptions|mutationOptions|fetchQuery|prefetchQuery|ensureQueryData)$/.test(name)) return [];
+  return argsOf(n).flatMap((a, i) => {
+    if (/SWR/.test(name)) { const x = bare(a); return i && x?.type === 'identifier' ? [mkCall(x, x.text, undefined, [])] : []; }
+    return kids(bare(a)).flatMap((p) => { const x = bare(fld(p, 'value')); if (!x || !/^(queryFn|mutationFn)$/.test(fld(p, 'key')?.text ?? '')) return []; return x.type === 'identifier' ? [mkCall(x, x.text, undefined, [])] : x.type === 'member_expression' ? [mkCall(x, fld(x, 'property')!.text, compact(fld(x, 'object')), [])] : []; });
+  });
+}
+
+/** Tables de routes : `createBrowserRouter([…])`, `<Routes>`, `createFileRoute('/x')({…})`, `createRoute({…})`. */
+export function routesOf(n: N, name: string, tools: Tools): Arg | undefined {
+  const a = argsOf(n);
+  if (/^(create(Browser|Hash|Memory|Static)Router|useRoutes)$/.test(name) && a[0]) { const x = bare(a[0]); if (x?.type === 'array') return tools.arg(x); if (callee(x) === 'createRoutesFromElements') return { text: '', start: n.startIndex, end: n.endIndex, items: rowsOf(argsOf(x), tools) }; return undefined; }
+  const mark = (props: Record<string, Arg>, at: N): Arg => ({ text: '', start: at.startIndex, end: at.endIndex, items: [{ text: '', start: at.startIndex, end: at.endIndex, props }] });
+  const f = bare(fld(n, 'function'));
+  if (f?.type === 'call_expression' && /^create(Lazy)?FileRoute$/.test(callee(f))) { const o = tools.arg(a[0]); const id = argsOf(f)[0]; return o.props && id ? mark({ ...o.props, fileRoute: tools.arg(id) }, n) : undefined; }
+  if (/^createRoute$/.test(name) && a[0]) { const o = tools.arg(a[0]); return o.props?.getParentRoute ? mark(o.props, n) : undefined; }
+  return undefined;
+}
+const rowsOf = (xs: N[], tools: Tools): Arg[] => xs.flatMap((x): Arg[] => {
+  if (!isJsx(x)) return [];
+  const inner = kids(x).filter(isJsx); if (x.type === 'jsx_fragment') return rowsOf(inner, tools);
+  const o = x.type === 'jsx_element' ? kids(x)[0] : x; if (!/Route$/.test(fld(o, 'name')?.text ?? '')) return [];
+  const props: Record<string, Arg> = Object.create(null);
+  for (const at of kids(o).filter((k) => k.type === 'jsx_attribute')) { const [k, v] = kids(at); const e = v?.type === 'jsx_expression' ? kids(v)[0] : v; props[k.text] = e ? tools.arg(e) : { text: 'true', start: at.startIndex, end: at.endIndex }; }
+  const deeper = rowsOf(inner, tools); if (deeper.length) props.children = { text: '', start: x.startIndex, end: x.endIndex, items: deeper };
+  return [{ text: '', start: x.startIndex, end: x.endIndex, props }];
+});
+/** `<Routes>…</Routes>` écrit dans un composant. */
+export function routesIn(n: N, tools: Tools): Arg | undefined {
+  if (n.type !== 'jsx_element' || !/^(Routes|Switch)$/.test(fld(kids(n)[0], 'name')?.text ?? '')) return undefined;
+  const r = rowsOf(kids(n), tools); return r.length ? { text: '', start: n.startIndex, end: n.endIndex, items: r } : undefined;
+}

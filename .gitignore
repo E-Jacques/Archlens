@@ -1,0 +1,8 @@
+node_modules/
+dist/
+/out/
+/apps/mobile/www/
+/apps/mobile/android/app/src/main/assets/
+/apps/mobile/android/.gradle/
+/apps/mobile/android/**/build/
+/apps/mobile/android/local.properties

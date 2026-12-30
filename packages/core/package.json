@@ -1,0 +1,15 @@
+{
+  "name": "@archlens/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Analyse, revue, patterns et Mermaid. Sans Node : tourne aussi dans une page ou un worker.",
+  "exports": {
+    "./*": "./src/*"
+  },
+  "dependencies": {
+    "smol-toml": "^1.9.1",
+    "web-tree-sitter": "^0.27.3",
+    "yaml": "^2.9.1"
+  }
+}

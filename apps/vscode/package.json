@@ -1,0 +1,31 @@
+{
+  "name": "archlens-vscode",
+  "displayName": "archlens",
+  "description": "Relire l'architecture d'une branche ou d'une pull request sans quitter l'éditeur (TypeScript, Angular, React, Rust, Java)",
+  "version": "0.1.0",
+  "publisher": "archlens",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.101.0" },
+  "categories": ["Visualization", "Other"],
+  "main": "./dist/extension.cjs",
+  "activationEvents": [],
+  "capabilities": { "untrustedWorkspaces": { "supported": true }, "virtualWorkspaces": false },
+  "contributes": {
+    "commands": [
+      { "command": "archlens.revue", "title": "Relire ma branche", "category": "archlens", "icon": "$(git-compare)" },
+      { "command": "archlens.depot", "title": "Voir l'architecture du dépôt", "category": "archlens" },
+      { "command": "archlens.branche", "title": "Relire une autre branche…", "category": "archlens" },
+      { "command": "archlens.pr", "title": "Relire une pull request…", "category": "archlens" }
+    ],
+    "menus": {
+      "scm/title": [{ "command": "archlens.revue", "group": "navigation", "when": "scmProvider == git" }]
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "package": "node build.mjs && npx --yes @vscode/vsce@4 package --no-dependencies --allow-missing-repository --skip-license -o dist/archlens.vsix"
+  },
+  "devDependencies": { "@archlens/core": "*", "@archlens/github": "*", "@archlens/node": "*", "@archlens/ui": "*", "@types/vscode": "~1.101.0", "esbuild": "^0.28.2" }
+}

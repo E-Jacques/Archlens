@@ -1,0 +1,11 @@
+.page{max-width:720px;gap:18px}
+.tete{display:flex;align-items:center;gap:8px;padding:10px var(--gut) 0;min-height:56px}.tete .marque{flex:1}
+.liens{margin-top:0;gap:10px;align-items:stretch}.lien{padding:14px 16px;min-height:60px;gap:2px 10px}.lien b{overflow-wrap:anywhere;flex:1 1 100%}.lien .soft{overflow-wrap:anywhere}
+.page h2{margin-top:8px}.cta,.page>.btn{width:100%;justify-content:center}
+.champ{display:flex;flex-direction:column;gap:8px}.champ label{font-weight:700}.champ input{min-height:54px;background:var(--panel)}
+.etapes{counter-reset:e;display:grid;gap:14px}.etapes li{display:grid;grid-template-columns:30px 1fr;gap:12px}.etapes li::before{counter-increment:e;content:counter(e);font-weight:800;background:var(--slab);border-radius:8px;height:30px;display:grid;place-content:center}
+.souci{border:2px solid var(--mal);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px;align-items:flex-start}
+.suivi{display:grid;gap:14px}.suivi li{display:flex;gap:12px;align-items:center;min-height:32px;color:var(--soft)}.suivi .ici{color:var(--ink);font-weight:700}.suivi .fait{color:var(--ink)}
+.rond{width:22px;height:22px;flex:none;border-radius:50%;border:3px solid var(--line)}.ici .rond{border-top-color:var(--cta);animation:tour 1s linear infinite}@keyframes tour{to{transform:rotate(1turn)}}
+.suivi .nb{margin-left:auto;font-variant-numeric:tabular-nums}
+.bloc-accueil{display:flex;flex-direction:column;gap:14px;align-items:flex-start}.bloc-accueil .cta,.bloc-accueil>.btn,.bloc-accueil .champ{width:100%}.bloc-accueil h2{margin:0}.bloc-accueil .btn{justify-content:center}.champ select{min-height:54px}.cta:disabled{opacity:.5;cursor:default;filter:none}

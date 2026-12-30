@@ -1,0 +1,510 @@
+/** Modèle de faits partagé par toutes les analyses. Aucune dépendance à tree-sitter ici. */
+
+export type Lang = 'typescript' | 'rust' | 'java';
+
+export interface Loc {
+  file: string;
+  line: number;
+}
+
+/**
+ * Chaîne partiellement évaluée. Les constantes pouvant vivre dans un autre fichier,
+ * l'extraction garde des références, résolues plus tard par `Index.str`.
+ */
+export type StrPart = { lit: string } | { ref: string; dflt?: Str; /** Arguments, quand la référence est un appel. */ args?: Str[] };
+export type Str = StrPart[];
+
+export interface Arg {
+  text: string;
+  str?: Str;
+  /** Propriétés d'un objet littéral TS ou d'une annotation Java. */
+  props?: Record<string, Arg>;
+  /** Éléments d'un tableau littéral. */
+  items?: Arg[];
+  /** Texte que rend une fonction écrite ici : `(id) => `/orders/${id}``. */
+  gives?: Str;
+  start: number;
+  end: number;
+  /** Empreinte d'un gestionnaire écrit sur place (`router.get('/x', () => …)`). */
+  code?: string;
+}
+
+export interface Call {
+  name: string;
+  /** Texte du receveur, sans blancs superflus (`this.repo`, `self.inner.lock()`, `Foo`). */
+  recv?: string;
+  args: Arg[];
+  line: number;
+  start: number;
+  end: number;
+  /** `new X()` ou littéral de struct Rust : `name` est alors le type. */
+  isNew?: boolean;
+}
+
+export interface Annotation {
+  name: string;
+  args: Arg[];
+  props: Record<string, Arg>;
+  text: string;
+}
+
+export interface Param {
+  name: string;
+  type: string;
+  annotations: Annotation[];
+}
+
+export interface Local {
+  text: string;
+  /** Type écrit dans la déclaration. */
+  type?: string;
+  str?: Str;
+  start: number;
+  end: number;
+}
+
+/**
+ * Partie d'un corps qui ne s'exécute pas toujours, ou pas une seule fois. Les branches d'un même `if` partagent `group`.
+ * `label` d'un « sinon » : vide.
+ */
+export interface Flow {
+  kind: 'si' | 'boucle' | 'erreur';
+  group: number;
+  label: string;
+  line?: number;
+  start: number;
+  end: number;
+}
+
+/** Début et fin dans le source, le temps de calculer les empreintes. */
+export type Span = [number, number];
+
+/**
+ * `code`, sur les déclarations ci-dessous : empreinte du code sans commentaires ni mise en forme.
+ * Deux versions de même empreinte se comportent pareil.
+ */
+export type Visibility = 'public' | 'protected' | 'package' | 'private';
+
+export interface Fn {
+  name: string;
+  kind: 'method' | 'constructor' | 'function' | 'module';
+  params: Param[];
+  ret?: string;
+  isAsync?: boolean;
+  annotations: Annotation[];
+  visibility: Visibility;
+  isStatic: boolean;
+  isAbstract: boolean;
+  line: number;
+  endLine: number;
+  body: string;
+  /** Texte rendu, quand la fonction ne fait qu'assembler une adresse. */
+  gives?: Str;
+  calls: Call[];
+  loops: { over: string; vars: string[] }[];
+  flows: Flow[];
+  locals: Record<string, Local>;
+  /** Fonctions écrites à l'intérieur : `read` pour une fonction locale, `commands.open` pour celle d'un objet. TypeScript seulement. */
+  closures?: Record<string, { params: string[]; line: number; start: number; end: number }>;
+  assigns: { field: string; value: string; start: number; end: number }[];
+  /** Identifiants commençant par une majuscule : candidats à la résolution de type. */
+  refs: string[];
+  code?: string;
+  span?: Span;
+}
+
+export interface Field {
+  name: string;
+  type: string;
+  visibility: Visibility;
+  isStatic: boolean;
+  readonly: boolean;
+  annotations: Annotation[];
+  line: number;
+  value?: Str;
+  init?: string;
+  endLine?: number;
+  code?: string;
+  span?: Span;
+}
+
+export type TypeKind = 'class' | 'interface' | 'enum' | 'struct' | 'trait' | 'record' | 'alias';
+
+/** Un geste écrit dans le JSX. `child` : le composant enfant qui l'émet ; `does` : les appels d'une fonction écrite sur place. */
+export interface MarkupAct { label: string; event: string; code: string; line: number; prop?: string; /** Prop qui porte le texte du bouton. */ value?: string; to?: Str; child?: string; given?: Record<string, string>; does?: Fn }
+export interface Markup { acts: MarkupAct[]; shows: { code: string; line: number }[]; children: string[] }
+
+export interface TypeDecl {
+  id: string;
+  name: string;
+  kind: TypeKind;
+  lang: Lang;
+  file: string;
+  line: number;
+  endLine: number;
+  project: string;
+  module: string;
+  isAbstract: boolean;
+  isExported: boolean;
+  extends: string[];
+  implements: string[];
+  /** Paramètres génériques → bornes (`T: Strategy`). */
+  typeParams: Record<string, string>;
+  annotations: Annotation[];
+  fields: Field[];
+  methods: Fn[];
+  variants: string[];
+  /** Composant React : ce que montre son JSX. */
+  ui?: Markup;
+  /** Empreinte de ce qui n'est pas dans ses méthodes. */
+  code?: string;
+  span?: Span;
+}
+
+export interface Import {
+  source: string;
+  /** Nom importé, `*` pour un espace de noms / wildcard, `default`. */
+  name: string;
+  local: string;
+}
+
+export interface RustImpl {
+  type: string;
+  trait?: string;
+  typeParams: Record<string, string>;
+  methods: Fn[];
+}
+
+export interface FileFacts {
+  path: string;
+  lang: Lang;
+  project: string;
+  module: string;
+  pkg?: string;
+  imports: Import[];
+  reexports: Import[];
+  types: TypeDecl[];
+  functions: Fn[];
+  /** Code exécuté au chargement du module, hors fonctions et types. */
+  top: Fn;
+  statics: Field[];
+  constants: Record<string, Str>;
+  /** Tables de routes d'une application, par nom. */
+  routes?: Record<string, Arg>;
+  /** Objets et tables écrits au premier niveau (TypeScript), avec le type annoncé. */
+  objects?: Record<string, { type: string; value: Arg; line: number }>;
+  impls: RustImpl[];
+  lines: number;
+  /** Empreinte du code hors types, fonctions, constantes et imports. */
+  code?: string;
+  hasSyntaxErrors: boolean;
+}
+
+export type BuildSystem = 'maven' | 'gradle' | 'cargo' | 'npm' | 'nx' | 'aucun';
+
+/** Module de build : artefact Maven, sous-projet Gradle, crate, paquet npm ou projet Nx. */
+export interface Project {
+  /** Chemin relatif à la racine analysée ; `.` pour la racine. */
+  id: string;
+  name: string;
+  /** Phrase écrite par l'équipe dans le manifeste. */
+  description?: string;
+  manifest: string;
+  build: BuildSystem;
+  /** Le module est aussi (ou seulement) déclaré à Nx. */
+  nx: boolean;
+  /** Module englobant : agrégateur qui le déclare, sinon ancêtre le plus proche sur disque. */
+  parent?: string;
+  /** Mécanisme qui rattache le module à son parent (`<modules>`, `workspaces`…). */
+  declaredBy?: string;
+  /** Regroupe d'autres modules sans contenir de code. */
+  aggregator: boolean;
+  /** `groupId:artifactId`, chemin Gradle `:a:b`, nom de crate ou de paquet. */
+  coords: string;
+  tags: string[];
+  /** Noms réseau connus : service docker-compose, spring.application.name… */
+  aliases: string[];
+  config: Record<string, string>;
+  langs: Lang[];
+  files: number;
+  lines: number;
+  types: number;
+}
+
+/** Référence d'un module à un autre, déclarée dans les manifestes et/ou observée dans le code. */
+export interface ModuleRef {
+  from: string;
+  to: string;
+  /** Vide si la référence est seulement observée dans le code. */
+  declared: { via: string; scope: string; file: string }[];
+  /** Nombre de liens de type ou d'import réellement constatés. */
+  uses: number;
+  status: 'utilisée' | 'inférée' | 'transitive' | 'non déclarée' | 'déclarée non utilisée' | 'structurelle' | 'test/outillage';
+}
+
+export interface BoundaryViolation {
+  from: string;
+  to: string;
+  message: string;
+}
+
+export type EdgeKind = 'extends' | 'implements' | 'creates' | 'holds' | 'uses';
+
+export interface TypeEdge {
+  from: string;
+  to: string;
+  kind: EdgeKind;
+}
+
+export type Confidence = 'haute' | 'moyenne' | 'faible';
+
+export interface InterfacePoint {
+  /** Identité stable d'une ref git à l'autre (sans numéro de ligne). */
+  key: string;
+  kind: 'http' | 'message' | 'grpc';
+  role: 'server' | 'client' | 'publish' | 'subscribe';
+  project: string;
+  tech: string;
+  /** `GET /orders/{}`, `orders.created`, `orders.OrderService`. */
+  label: string;
+  method?: string;
+  path?: string;
+  channel?: string;
+  exchange?: string;
+  /** Nom d'hôte et identifiants (variable d'env, propriété) aidant à retrouver le projet cible. */
+  hints: string[];
+  host?: string;
+  resolved: boolean;
+  handler: string;
+  loc: Loc;
+  request?: string;
+  response?: string;
+  /** Champs aplatis du contrat : `response.items[].sku` → `String`. */
+  shape: Record<string, string>;
+}
+
+export interface ProjectLink {
+  from: string;
+  to: string;
+  kind: 'http' | 'message' | 'grpc' | 'library';
+  label: string;
+  tech: string;
+  confidence: Confidence;
+  evidence: Loc[];
+  /** Pour les messages : canal intermédiaire. */
+  channel?: string;
+  /** Clé du point d'interface fournisseur. */
+  target?: string;
+}
+
+export interface PatternRole {
+  role: string;
+  /** Id de type interne, ou absent pour une fonction / un type externe. */
+  typeId?: string;
+  projectId?: string;
+  name: string;
+  loc: Loc;
+}
+
+export interface LayerViolation {
+  from: string;
+  to: string;
+  fromLayer: string;
+  toLayer: string;
+  message: string;
+  locs: Loc[];
+}
+
+export interface PatternInstance {
+  key: string;
+  pattern: string;
+  variant?: string;
+  project: string;
+  /** Participant principal. */
+  subject: string;
+  score: number;
+  confidence: Confidence;
+  roles: PatternRole[];
+  evidence: string[];
+  /** Ce qui manque pour en être sûr. Présent : c'est une piste, pas un pattern reconnu. */
+  missing?: string[];
+  /** Qui parle à qui, par nom de rôle, quand les participants ne sont pas tous des classes. */
+  relations?: { from: string; to: string; kind: 'utilise' | 'réalise' | 'contient' }[];
+  /** Mode d'emploi contextualisé. */
+  usage: string[];
+  usageSites: (Loc & { what: string })[];
+  /** Styles en couches : de la plus haute (dépendante) à la plus stable. */
+  layers?: { name: string; packages: string[]; files: number }[];
+  layerEdges?: { from: string; to: string; count: number; forbidden: boolean }[];
+  violations?: LayerViolation[];
+}
+
+export interface TypeMetrics {
+  fanIn: number;
+  fanOut: number;
+  methods: number;
+  lines: number;
+}
+
+export interface ModuleInfo {
+  id: string;
+  project: string;
+  name: string;
+  types: number;
+  files: number;
+  afferent: number;
+  efferent: number;
+  instability: number;
+  abstractness: number;
+}
+
+export interface Edge {
+  from: string;
+  to: string;
+  weight: number;
+}
+
+/** Instantané complet d'une arborescence (disque ou ref git). */
+export interface Snapshot {
+  label: string;
+  root: string;
+  projects: Project[];
+  refs: ModuleRef[];
+  boundaryViolations: BoundaryViolation[];
+  files: FileFacts[];
+  types: TypeDecl[];
+  typeEdges: TypeEdge[];
+  metrics: Record<string, TypeMetrics>;
+  modules: ModuleInfo[];
+  moduleEdges: Edge[];
+  interfaces: InterfacePoint[];
+  links: ProjectLink[];
+  moduleCycles: string[][];
+  projectCycles: string[][];
+  patterns: PatternInstance[];
+  sequences: Sequence[];
+  screens: Screen[];
+  warnings: string[];
+}
+
+/** Un participant d'une séquence : une classe, un fichier de fonctions, celui qui appelle, ou l'extérieur. */
+export interface Lane {
+  id: string;
+  name: string;
+  kind: 'acteur' | 'classe' | 'fichier' | 'dehors';
+  project?: string;
+  /** Id du type, pour une classe. */
+  type?: string;
+  /** Interface par laquelle on l'appelle. */
+  via?: string;
+  /** Interface sans implémentation unique : on s'y arrête. */
+  open?: boolean;
+  file?: string;
+}
+export interface SeqCall {
+  to: string;
+  name: string;
+  /** Ce qu'on lit sur la flèche. */
+  text: string;
+  sig: string;
+  /** La donnée rendue, sans son enveloppe : `Order` pour `Promise<Order>`. */
+  ret?: string;
+  /** Le résultat arrive plus tard. */
+  async?: boolean;
+  /** Empreinte de la méthode et du code interne qu'elle utilise. */
+  code: string;
+  /** Empreinte de la méthode seule, et où elle est déclarée. */
+  own?: string;
+  decl?: string;
+  /** Où l'appel est écrit, puis où la méthode est écrite. */
+  at: Loc;
+  def?: Loc;
+  body: SeqNode[];
+  /** La suite : séquence de la route appelée, ou écran ouvert. */
+  next?: string;
+}
+export interface SeqFrame {
+  frame: Flow['kind'];
+  parts: { label: string; body: SeqNode[] }[];
+}
+export type SeqNode = SeqCall | SeqFrame;
+/** Ce qui se passe quand une route est appelée, un message reçu, une commande lancée, ou quand l'utilisateur agit. */
+export interface Sequence {
+  key: string;
+  label: string;
+  kind: 'http' | 'message' | 'action' | 'commande';
+  tech: string;
+  project: string;
+  lanes: Lane[];
+  from: string;
+  call: SeqCall;
+  /** Trop longue : la suite n'est pas montrée. */
+  cut?: boolean;
+}
+
+/**
+ * Un élément de la carte d'un écran, quel que soit le framework :
+ * `agit` et `voit`, du côté de l'utilisateur ; `dedans`, l'état et la logique de l'écran ;
+ * `global`, ce que l'application partage ; `écran`, où l'on va ; `externe`, ce qui est appelé dehors.
+ */
+export interface ScreenNode {
+  id: string;
+  side: 'agit' | 'voit' | 'dedans' | 'global' | 'écran' | 'externe';
+  name: string;
+  /** Sa nature, dans les mots du framework : `computed`, `signal`, `SignalStore`… */
+  note?: string;
+  /** Composant enfant où il se trouve. */
+  within?: string;
+  /** Texte qui change quand son fonctionnement change. */
+  code: string;
+  /** Méthodes et données utilisées par cet écran, chacune avec son empreinte. */
+  parts?: Record<string, string>;
+  /** Ce qu'on montre d'une donnée : `titre`, `items`… */
+  shows?: string[];
+  /** Le membre de l'écran que cette donnée affichée reprend. */
+  of?: string;
+  at?: Loc;
+  type?: string;
+  /** Écran ouvert, ou séquence de la route appelée. */
+  next?: string;
+}
+/** `action` : ce qui part de l'utilisateur. `donnée` : ce qui arrive jusqu'à lui. */
+export interface ScreenEdge { from: string; to: string; kind: 'action' | 'donnée' }
+/** Une action, ou une chose affichée, et tout ce à quoi elle est reliée. */
+export interface ScreenUse { node: string; edges: string[]; sequence?: Sequence }
+export interface Screen {
+  key: string;
+  app: string;
+  path: string;
+  title: string;
+  tech: string;
+  project: string;
+  /** Id du composant. */
+  type: string;
+  at: Loc;
+  nodes: ScreenNode[];
+  edges: ScreenEdge[];
+  uses: ScreenUse[];
+  /** Écrans qu'on peut ouvrir depuis celui-ci. */
+  opens: string[];
+}
+export const edgeId = (e: Pick<ScreenEdge, 'from' | 'to'>): string => `${e.from}>${e.to}`;
+
+export type Severity = 'critique' | 'haute' | 'moyenne' | 'faible' | 'info';
+export const SEVERITIES: Severity[] = ['critique', 'haute', 'moyenne', 'faible', 'info'];
+
+export interface DecisionOption {
+  name: string;
+  pros: string[];
+  cons: string[];
+}
+
+export interface Finding {
+  rule: string;
+  severity: Severity;
+  title: string;
+  detail: string;
+  locs: Loc[];
+  recommendation: string;
+  decision?: { question: string; options: DecisionOption[] };
+}

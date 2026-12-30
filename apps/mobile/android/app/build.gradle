@@ -1,0 +1,31 @@
+plugins { id 'com.android.application' }
+
+// Clé de publication, hors du dépôt : ARCHLENS_KEYSTORE, ARCHLENS_KEYSTORE_PASSWORD, ARCHLENS_KEY_ALIAS.
+def keystore = System.getenv('ARCHLENS_KEYSTORE')
+
+android {
+    namespace 'dev.archlens.mobile'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'dev.archlens.mobile'
+        minSdk 26
+        targetSdk 36
+        versionCode 3
+        versionName '0.3.0'
+    }
+    signingConfigs {
+        if (keystore) release {
+            storeFile file(keystore)
+            storePassword System.getenv('ARCHLENS_KEYSTORE_PASSWORD')
+            keyAlias System.getenv('ARCHLENS_KEY_ALIAS') ?: 'archlens'
+            keyPassword System.getenv('ARCHLENS_KEYSTORE_PASSWORD')
+        }
+    }
+    buildTypes {
+        configureEach { buildConfigField 'String', 'API', '"https://api.github.com/"' }
+        release { minifyEnabled false; if (keystore) signingConfig signingConfigs.release }
+    }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { abortOnError true }
+}

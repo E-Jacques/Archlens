@@ -1,0 +1,122 @@
+// archlens dans VS Code : des commandes, et un onglet par analyse.
+import { fork } from 'node:child_process';
+import { readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import * as vscode from 'vscode';
+import type { Remark } from '@archlens/core/remarks.ts';
+import { gitHub, parseTarget } from '@archlens/github/client.ts';
+import { publish } from '@archlens/github/remarks.ts';
+import { saveRemarks } from '@archlens/node/remarks.ts';
+import type { Folder, Request } from '@archlens/ui/protocol.ts';
+import type { Answer, Ask, FromPage } from './protocol.ts';
+
+let context: vscode.ExtensionContext;
+type Of<K extends string> = Extract<Answer, Record<K, unknown>>;
+
+/** Pose une question au processus d'analyse. */
+function ask<K extends 'folder' | 'title'>(a: Ask, want: K, say: (s: string) => void = () => {}, stop?: vscode.CancellationToken): Promise<Of<K>> {
+  return new Promise((ok, no) => {
+    const p = fork(context.asAbsolutePath('dist/worker.mjs'), [], { cwd: a.root, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    let err = ''; p.stderr!.on('data', (b: Buffer) => { err = (err + b).slice(-2000); });
+    stop?.onCancellationRequested(() => { p.kill(); no(new vscode.CancellationError()); });
+    p.on('message', (m: Answer) => { if ('detail' in m) say(m.detail); else if ('error' in m) no(Object.assign(new Error(m.error), { jeton: m.jeton })); else if (want in m) ok(m as Of<K>); });
+    p.on('error', no); p.on('exit', (code) => no(new Error(`L’analyse s’est arrêtée (${code}). ${err.trim().split('\n').at(-1) ?? ''}`)));
+    p.send(a);
+  });
+}
+
+/** Le dossier à lire : celui du fichier ouvert, sinon le seul, sinon on demande. */
+async function rootOf(): Promise<string | undefined> {
+  const all = vscode.workspace.workspaceFolders?.filter((f) => f.uri.scheme === 'file') ?? [];
+  if (!all.length) { void vscode.window.showInformationMessage('archlens : ouvrez d’abord un dossier.'); return undefined; }
+  const at = vscode.window.activeTextEditor && vscode.workspace.getWorkspaceFolder(vscode.window.activeTextEditor.document.uri);
+  return (at && all.includes(at) ? at : all.length === 1 ? all[0] : await vscode.window.showWorkspaceFolderPick({ placeHolder: 'Quel dossier relire ?' }))?.uri.fsPath;
+}
+
+/** Ce qui relie la page à l'éditeur, exécuté avant elle. */
+const boot = (kind: Request['kind']) => `(() => {
+  const vs = acquireVsCodeApi(); const dark = () => !document.body.classList.contains('vscode-light') && !document.body.classList.contains('vscode-high-contrast-light');
+  document.documentElement.dataset.theme = dark() ? 'dark' : 'light';
+  const waiting = new Map(); let count = 0;
+  addEventListener('message', (e) => { const w = waiting.get(e.data?.ask); if (!w) return; waiting.delete(e.data.ask); if (e.data.error) w[1](new Error(e.data.error)); else w[0](e.data.ok); });
+  const ask = (m) => new Promise((ok, no) => { waiting.set(++count, [ok, no]); vs.postMessage({ ...m, ask: count }); });
+  globalThis.archlensHost = { ${kind === 'distant' ? 'publish: (remarks, sha) => ask({ publish: remarks, sha })' : 'remarks: (text) => ask({ remarks: text })'}, from: 'Autre analyse', home: () => vs.postMessage({ home: true }), open: (at) => vs.postMessage({ open: at }), save: (name, type, text) => vs.postMessage({ save: { name, text } }), refresh: () => new Promise(() => vs.postMessage({ again: true })) };
+  // VS Code garde pour lui les liens internes : on change l'adresse nous-mêmes.
+  addEventListener('click', (e) => { const a = e.target.closest?.('a[href^="#"]'); if (a) { e.preventDefault(); setTimeout(() => { location.hash = a.getAttribute('href'); }); } }, true);
+})()`;
+
+const titles: Record<Request['kind'], string> = { depot: 'archlens : lecture du dépôt', branche: 'archlens : lecture de la branche', distant: 'archlens : lecture de la pull request' };
+
+async function show(root: string, request: Request, panel?: vscode.WebviewPanel): Promise<void> {
+  const to = path.join(tmpdir(), `archlens-${randomUUID()}.html`);
+  try {
+    const token = request.kind === 'distant' ? (await vscode.authentication.getSession('github', ['repo'], { createIfNone: true })).accessToken : undefined;
+    const { title } = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: titles[request.kind], cancellable: true }, (bar, stop) => ask({ kind: 'analyse', root, request, token, boot: boot(request.kind), to }, 'title', (message) => bar.report({ message }), stop));
+    const html = await readFile(to, 'utf8');
+    const p = panel ?? vscode.window.createWebviewPanel('archlens', title, vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] });
+    p.title = title; p.webview.html = html;
+    if (!panel) p.webview.onDidReceiveMessage((m: FromPage) => { void answer(m, root, request, p); });
+  } catch (e) {
+    if (!(e instanceof vscode.CancellationError)) void vscode.window.showErrorMessage(`archlens : ${(e as Error).message}`);
+  } finally { await rm(to, { force: true }); }
+}
+
+/** Publie les remarques sur la pull request ouverte, avec le compte GitHub de VS Code. */
+async function send(request: Request, remarks: Remark[], sha?: string) {
+  if (request.kind !== 'distant' || !request.number) throw new Error('Cette analyse ne vient pas d’une pull request.');
+  const { accessToken } = await vscode.authentication.getSession('github', ['repo'], { createIfNone: true });
+  const call = (p: string, init: RequestInit = {}) => fetch(`https://api.github.com/${p}`, { ...init, headers: { accept: 'application/vnd.github+json', 'user-agent': 'archlens', 'x-github-api-version': '2022-11-28', authorization: `Bearer ${accessToken}` } });
+  return publish(gitHub((p, signal) => call(p, { signal }), () => true), (p, body) => call(p, { method: 'POST', body: JSON.stringify(body) }), request.repo, request.number, remarks, sha);
+}
+
+async function answer(m: FromPage, root: string, request: Request, panel: vscode.WebviewPanel): Promise<void> {
+  if ('again' in m) return show(root, request, panel);
+  if ('home' in m) return void vscode.commands.executeCommand('workbench.action.quickOpen', '>archlens: ');
+  if ('save' in m) {
+    const uri = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(root, path.basename(m.save.name))) });
+    if (uri) await vscode.workspace.fs.writeFile(uri, Buffer.from(m.save.text));
+    return;
+  }
+  if ('ask' in m) {
+    try { await panel.webview.postMessage({ ask: m.ask, ok: 'remarks' in m ? saveRemarks(root, m.remarks) : await send(request, m.publish, m.sha) }); }
+    catch (e) { await panel.webview.postMessage({ ask: m.ask, error: (e as Error).message }); }
+    return;
+  }
+  const file = path.resolve(root, m.open.file);
+  if (path.relative(root, file).startsWith('..')) return;
+  const at = new vscode.Position(Math.max(0, m.open.line - 1), 0);
+  try { await vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: vscode.ViewColumn.Beside, preview: true, selection: new vscode.Range(at, at) }); }
+  catch { void vscode.window.showInformationMessage(`archlens : ${m.open.file} n’est pas dans la copie de travail.`); }
+}
+
+const folder = async (root: string): Promise<Folder> => (await ask({ kind: 'dossier', root }, 'folder')).folder;
+const ago = (iso: string) => new Date(iso).toLocaleDateString('fr', { day: 'numeric', month: 'long', year: 'numeric' });
+
+const commands: Record<string, (root: string) => Promise<void>> = {
+  async revue(root) { const f = await folder(root); if (f.request.kind === 'depot') void vscode.window.showInformationMessage(`archlens : ${f.why}.`); await show(root, f.request); },
+  depot: (root) => show(root, { kind: 'depot' }),
+  async branche(root) {
+    const f = await folder(root);
+    if (!f.base) { void vscode.window.showInformationMessage('archlens : aucune branche principale trouvée (main, master, develop…).'); return; }
+    const x = await vscode.window.showQuickPick(f.branches.filter((b) => b.name !== f.base).map((b) => ({ label: b.name, description: b.current ? 'en cours' : ago(b.at), detail: b.subject })), { placeHolder: `Branche à comparer à ${f.base}`, matchOnDetail: true });
+    if (x) await show(root, { kind: 'branche', base: f.base, head: x.label });
+  },
+  async pr(root) {
+    const f = await folder(root);
+    const text = await vscode.window.showInputBox({ prompt: 'Adresse de la pull request, ou son numéro', placeHolder: f.gitHub ? `12, ou https://github.com/${f.gitHub}/pull/12` : 'https://github.com/proprietaire/depot/pull/12' });
+    if (!text) return;
+    const n = /^\s*#?(\d+)\s*$/.exec(text)?.[1]; const t = n && f.gitHub ? { repo: f.gitHub, number: Number(n) } : parseTarget(text);
+    if (!t?.number) { void vscode.window.showErrorMessage('archlens : ce n’est pas une pull request GitHub.'); return; }
+    await show(root, { kind: 'distant', repo: t.repo, number: t.number });
+  },
+};
+
+export function activate(c: vscode.ExtensionContext): void {
+  context = c;
+  for (const [name, run] of Object.entries(commands)) c.subscriptions.push(vscode.commands.registerCommand(`archlens.${name}`, async () => {
+    const root = await rootOf(); if (!root) return;
+    try { await run(root); } catch (e) { void vscode.window.showErrorMessage(`archlens : ${(e as Error).message}`); }
+  }));
+}

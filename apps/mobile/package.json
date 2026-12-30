@@ -1,0 +1,17 @@
+{
+  "name": "@archlens/mobile",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "L'app Android : une WebView autour de l'interface commune.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@archlens/core": "*",
+    "@archlens/github": "*",
+    "@archlens/node": "*",
+    "@archlens/ui": "*",
+    "esbuild": "^0.28.2"
+  }
+}
