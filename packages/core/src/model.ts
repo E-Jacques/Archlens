@@ -178,6 +178,8 @@ export interface TypeDeclaration {
   fields: Field[];
   methods: Callable[];
   variants: string[];
+  /** Attributs posés sur une valeur : `#[command(name = "add")]`. Rust seulement. */
+  variantAnnotations?: Record<string, Annotation[]>;
   /** Composant React : ce que montre son JSX. */
   markup?: Markup;
   /** Empreinte de ce qui n'est pas dans ses méthodes. */

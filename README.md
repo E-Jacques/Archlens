@@ -39,7 +39,7 @@ Hors d'un terminal (CI, script), `archlens` écrit une page HTML autonome, qui s
 | Dépôt entier | Le dépôt en maquette, en relief ou vu du dessus |
 | Modules | Systèmes, modules imbriqués, packages et classes ; qui utilise quoi ; l'architecture des classes |
 | Échanges | Routes HTTP, messages, gRPC : qui fournit, qui consomme, avec quel contrat |
-| Cas d'usage | À partir de chaque point d'entrée : les écrans d'une application Angular ou React et ce qui s'y passe ; pour chaque route et chaque message d'une API, qui appelle qui, dans l'ordre |
+| Cas d'usage | À partir de chaque point d'entrée : les écrans d'une application Angular ou React et ce qui s'y passe ; pour chaque route et chaque message d'une API, et chaque commande d'un terminal, qui appelle qui, dans l'ordre |
 | Patterns | Ceux qui sont reconnus, comment s'en servir ici, la question à poser en revue |
 | Décisions | Options à noter, critères et poids modifiables, export en ADR |
 | Diagrammes | Import et export Mermaid |
@@ -59,7 +59,7 @@ La carte des changements ne montre que ce que la branche touche : modules, class
 - **Carte ou Séquence** : une action se lit aussi dans l'ordre, comme une route. D'un appel HTTP, on passe à la séquence de la route appelée, et de la route aux écrans qui l'appellent.
 - Sur une branche, écrans, blocs et flèches portent les couleurs des changements.
 
-Sans écran, ce sont les routes, les messages écoutés et, en TypeScript, les commandes : celles d'un terminal (`parseArgs`, `process.argv`, commander, yargs) et celles de VS Code.
+Sans écran, ce sont les routes, les messages écoutés et les commandes : celles d'un terminal (`parseArgs`, `process.argv`, commander et yargs en TypeScript ; clap ou un `match` sur les arguments en Rust ; picocli et Spring Shell en Java) et celles de VS Code. Un programme dont aucune commande n'est reconnue est montré depuis son point d'entrée.
 
 Une séquence montre ce qui se passe quand une route est appelée, un message reçu, une commande lancée ou une action faite, avec les participants encadrés par module.
 

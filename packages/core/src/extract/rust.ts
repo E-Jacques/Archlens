@@ -667,10 +667,16 @@ function readTrait(makeType: (kind: TypeDeclaration['kind']) => TypeDeclaration,
 function readEnum(makeType: (kind: TypeDeclaration['kind']) => TypeDeclaration, node: SyntaxNode): void {
   const type = makeType('enum');
 
-  for (const otherNode of children(field(node, 'body')).filter((node) => node.type === 'enum_variant')) {
+  let annotations: Annotation[] = [];
+
+  for (const otherNode of children(field(node, 'body'))) {
+    if (otherNode.type === 'attribute_item') annotations.push(attribute(otherNode));
+    if (otherNode.type !== 'enum_variant') continue;
     const variantName = field(otherNode, 'name')!.text;
 
     type.variants.push(variantName);
+    if (annotations.length) (type.variantAnnotations ??= dictionary())[variantName] = annotations;
+    annotations = [];
     const bodyNode = field(otherNode, 'body');
 
     if (bodyNode) type.fields.push(makeField(variantName, compact(bodyNode), otherNode));

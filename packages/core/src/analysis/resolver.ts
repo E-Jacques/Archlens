@@ -42,7 +42,11 @@ const LOWERCASE_START = /^[a-z_]/;
 const UPPERCASE_START = /^[A-Z]/;
 const LEADING_WORD = /^\w+/;
 const INDEX_ACCESS = /\[[^\]]*\]$/;
-const TRANSPARENT_CALL = /^(new|default|lock|read|write|unwrap|expect)$/;
+
+/** Appels Rust qui rendent la même valeur, erreurs enrichies comprises (`context` d'anyhow). */
+const TRANSPARENT_CALL =
+  /^(new|default|lock|read|write|unwrap|expect|context|with_context|wrap_err|wrap_err_with|map_err)$/;
+
 const OPTIONAL_MARK = /\?$/;
 const CALL_OR_BODY = /[({]/;
 const GENERIC_TYPE = /^[\w:]+</;
@@ -496,6 +500,9 @@ export class Resolver {
   /** La valeur après un segment de plus : champ, appel, accès indexé. */
   #member(value: Value, segment: string, file: FileFacts, depth: number): Value | undefined {
     const name = LEADING_NAME.exec(segment)?.[0] ?? '';
+
+    // `connect(…).await.context(…)` : attendre un résultat ne change pas sa nature.
+    if (file.lang === 'rust' && name === 'await') return value;
     let next: Value | undefined = value;
 
     if (segment.includes('(')) {

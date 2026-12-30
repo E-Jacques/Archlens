@@ -470,7 +470,7 @@ export async function analyze(tree: SourceTree, options: AnalyzeOptions = {}): P
     // Une page qui appelle le serveur qui la livre n'est pas un cycle : elle ne dépend pas de son code.
     projectCycles: cycles(projectIds, cyclicLinks(links, references)),
     patterns: [...detectArchitecture(index, edges, interfaces, links), ...detectPatterns(index, typeEdges)],
-    sequences: sequencer(index, resolver, interfaces, sites).all(findCommands(index, tree)),
+    sequences: sequencer(index, resolver, interfaces, sites).all(findCommands(index, tree, interfaces)),
     screens,
     warnings,
   };

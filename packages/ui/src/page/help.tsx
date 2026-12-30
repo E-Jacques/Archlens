@@ -214,7 +214,8 @@ function UseCasesHelp() {
       <h2>Les cas d’usage</h2>
       <p>
         Tout part des points d’entrée : les écrans du routeur (Angular, React), les routes et les messages des
-        API, les commandes d’un terminal ou de VS Code.
+        API, les commandes d’un terminal ou de VS Code. Un programme sans commande reconnue est montré depuis
+        son point d’entrée.
       </p>
       <p>
         <b>Un écran</b>
