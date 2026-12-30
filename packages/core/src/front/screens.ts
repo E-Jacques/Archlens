@@ -10,6 +10,7 @@ import {
   edgeId,
   type Argument,
   type Call,
+  type Component,
   type Field,
   type FileFacts,
   type Callable,
@@ -27,6 +28,7 @@ import type { SourceTree } from '../source/tree.ts';
 import { angularRouter, joined, written } from './angular/router.ts';
 import { angularState } from './angular/state.ts';
 import { angularView, component } from './angular/view.ts';
+import { readComponents } from './components.ts';
 import { address, reactRouter } from './react/router.ts';
 import { reactState } from './react/state.ts';
 import { reactView } from './react/view.ts';
@@ -85,13 +87,13 @@ const THIS_CALL = /this\.([\w$#]+)\(/;
 const FIRST_STRING = /^[^'"`]*['"`]([^'"`]+)['"`]/;
 
 /** Une combinaison d'outils, et ce qui la signale dans un dépôt. */
-const STACKS: { used(index: Index): boolean; stack: Stack }[] = [
+const STACKS: { owns(type: TypeDeclaration): boolean; stack: Stack }[] = [
   {
-    used: (index) => index.types.some((type) => component(type)),
+    owns: (type) => !!component(type),
     stack: { router: angularRouter, view: angularView, state: angularState },
   },
   {
-    used: (index) => index.types.some((type) => type.markup),
+    owns: (type) => !!type.markup,
     stack: { router: reactRouter, view: reactView, state: reactState },
   },
 ];
@@ -260,6 +262,12 @@ function readAccess(code: string, match: RegExpExecArray): Access {
   }
 }
 
+/** Ce qu'on lit d'une application front. */
+export interface Front {
+  screens: Screen[];
+  components: Component[];
+}
+
 export function front(
   index: Index,
   resolver: Resolver,
@@ -267,11 +275,12 @@ export function front(
   all: string[],
   points: InterfacePoint[],
   sites: PointSite[],
-): Screen[] {
+): Front {
   const out: Screen[] = [];
+  const components: Component[] = [];
 
-  for (const { used, stack } of STACKS) {
-    if (!used(index)) continue;
+  for (const { owns, stack } of STACKS) {
+    if (!index.types.some(owns)) continue;
     const here = new Set(all);
 
     const wanted = index.types.flatMap((type) => {
@@ -283,21 +292,23 @@ export function front(
 
     const texts = tree.readAll([...new Set(wanted)]);
 
-    out.push(...trace({ index, resolver, html: (path) => texts.get(path) }, stack, points, sites));
+    const tracer = new ScreenTracer({ index, resolver, html: (path) => texts.get(path) });
+
+    out.push(...tracer.run(stack, points, sites));
+    components.push(...readComponents(tracer, owns));
   }
 
-  return out.sort(
-    (first, second) => first.app.localeCompare(second.app) || first.path.localeCompare(second.path),
-  );
+  return {
+    screens: out.sort(
+      (first, second) => first.app.localeCompare(second.app) || first.path.localeCompare(second.path),
+    ),
+    components: components.sort((first, second) => first.id.localeCompare(second.id)),
+  };
 }
 
 const isScreaming = /(?<![\w$.'"])([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b/g;
 const fileOf = (index: Index, type: TypeDeclaration): FileFacts => index.byPath.get(type.file)!;
 const slot = (route: Route) => `${route.app}|${route.path}`;
-
-function trace(context: FrontContext, stack: Stack, points: InterfacePoint[], sites: PointSite[]): Screen[] {
-  return new ScreenTracer(context).run(stack, points, sites);
-}
 
 class ScreenTracer {
   readonly context: FrontContext;

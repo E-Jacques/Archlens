@@ -444,11 +444,10 @@ export async function analyze(tree: SourceTree, options: AnalyzeOptions = {}): P
   addLibraryLinks(references, links);
 
   const resolver = new Resolver(index);
-  const screens = front(index, resolver, tree, all, interfaces, sites);
+
   const { modules, moduleEdges } = moduleGraph(index, edges);
 
   const projects = [...workspace.projects].sort(byId);
-
   const projectIds = projects.map((project) => project.id);
 
   // La racine sans manifeste ni code n'apporte rien au lecteur… sauf si elle est le parent des autres.
@@ -471,7 +470,7 @@ export async function analyze(tree: SourceTree, options: AnalyzeOptions = {}): P
     projectCycles: cycles(projectIds, cyclicLinks(links, references)),
     patterns: [...detectArchitecture(index, edges, interfaces, links), ...detectPatterns(index, typeEdges)],
     sequences: sequencer(index, resolver, interfaces, sites).all(findCommands(index, tree, interfaces)),
-    screens,
+    ...front(index, resolver, tree, all, interfaces, sites),
     warnings,
   };
 }

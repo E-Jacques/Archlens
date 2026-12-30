@@ -80,6 +80,7 @@ export function buildView(snapshot: Snapshot, findings: Finding[], repo = '', re
     patterns: snapshot.patterns.map(withCard),
     sequences: sequenceViews(snapshot, review),
     screens: screenViews(snapshot, review),
+    components: snapshot.components,
     findings: findingsView(snapshot, findings, review),
     typeEdges: snapshot.typeEdges.map((edge) => [edge.from, edge.to, edge.kind] as const),
     targets,

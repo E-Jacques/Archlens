@@ -1,8 +1,8 @@
 import type { IconName } from '../lib/icons.tsx';
-import { REVIEW } from './data.ts';
+import { COMPONENTS, REVIEW } from './data.ts';
 
 export type ScreenId =
-  'synthese' | 'modules' | 'echanges' | 'sequences' | 'patterns' | 'mermaid';
+  'synthese' | 'modules' | 'echanges' | 'sequences' | 'patterns' | 'composants' | 'mermaid';
 
 /** Un onglet, ou la visite guidée. */
 export type Place = ScreenId | 'revue';
@@ -19,6 +19,8 @@ export const TABS: Tab[] = [
   { id: 'modules', label: 'Modules', icon: 'classes' },
   { id: 'echanges', label: 'Échanges', icon: 'swap' },
   { id: 'sequences', label: 'Cas d’usage', icon: 'sequences', short: 'Usages' },
+  // Seulement s'il y a une interface à montrer.
+  ...(COMPONENTS.length ? [{ id: 'composants', label: 'Composants', icon: 'tree' } satisfies Tab] : []),
   { id: 'patterns', label: 'Patterns', icon: 'moyenne' },
   { id: 'mermaid', label: 'Diagrammes', icon: 'copy' },
 ];

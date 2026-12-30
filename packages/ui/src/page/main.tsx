@@ -7,7 +7,8 @@ import { Icon, type IconName } from '../lib/icons.tsx';
 import { PHONE } from '../lib/nav.ts';
 import { closePop } from '../lib/pop.tsx';
 import { installTypo } from '../lib/text.ts';
-import { IS_MAC, points, REVIEW, VIEW } from './data.ts';
+import { COMPONENTS, IS_MAC, points, REVIEW, VIEW } from './data.ts';
+import { Components } from './components.tsx';
 import { startMermaid } from './diagram.ts';
 import { Exchanges } from './exchanges.tsx';
 import { Help, Welcome } from './help.tsx';
@@ -114,9 +115,9 @@ function More() {
 }
 
 function Header({ at }: { at: string }) {
+  const here = TABS.findIndex((tab) => tab.id === at);
   // L'écran des changements donne lui-même le titre de la pull request.
   const named = at === 'synthese' && !ui.repoOnly;
-  const here = TABS.findIndex((tab) => tab.id === at);
   const on = (flag: boolean) => ({ 'aria-current': flag ? ('page' as const) : ('false' as const) });
 
   return (
@@ -278,6 +279,8 @@ function CurrentScreen({ at, focus }: { at: string; focus: string | undefined })
     <UseCases focus={focus} />
   ) : at === 'patterns' ? (
     <Patterns focus={focus} />
+  ) : at === 'composants' && COMPONENTS.length ? (
+    <Components focus={focus} />
   ) : at === 'mermaid' ? (
     <Workshop />
   ) : (

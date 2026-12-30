@@ -59,6 +59,14 @@ export const GLOSSARY: Record<string, [string, string]> = {
     'Abstraction',
     'Part d’interfaces et de classes abstraites. Un package très utilisé gagne à être abstrait.',
   ],
+  dumb: [
+    'Dumb',
+    'Un composant qui ne connaît que ses entrées et ses sorties. Il ne va rien chercher lui-même : on le réutilise et on le teste sans rien autour.',
+  ],
+  container: [
+    'Container',
+    'Un composant relié au reste du système : service, magasin, serveur, navigation, adresse. Il récupère les données et les donne à des composants dumb.',
+  ],
   mermaid: ['Mermaid', 'Un format texte pour décrire des diagrammes, lu par GitHub et GitLab.'],
   structure: [
     'À lire',

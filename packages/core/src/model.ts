@@ -417,6 +417,7 @@ export interface Snapshot {
   patterns: PatternInstance[];
   sequences: Sequence[];
   screens: Screen[];
+  components: Component[];
   warnings: string[];
 }
 
@@ -527,6 +528,36 @@ export interface Screen {
   edges: ScreenEdge[];
   uses: ScreenUse[];
   /** Écrans qu'on peut ouvrir depuis celui-ci. */
+  opens: string[];
+}
+/** Ce qu'un composant va chercher hors de ses entrées : un service, un magasin, un contexte, le serveur. */
+export interface Outside {
+  name: string;
+  /** Sa nature : `service`, `magasin`, `contexte`, `données du serveur`… */
+  note: string;
+  /** Id de la classe, si elle est dans le dépôt. */
+  type?: string;
+}
+/** Ce qui entre dans un composant, ce qui en sort, et ce qu'il garde pour lui. */
+export interface ComponentPorts {
+  inputs: string[];
+  outputs: string[];
+  state: string[];
+}
+/**
+ * Un composant d'une application front. `dumb` : il ne connaît que ses entrées et ses sorties.
+ * `container` : il touche au reste du système.
+ */
+export interface Component extends ComponentPorts {
+  id: string;
+  name: string;
+  project: string;
+  kind: 'container' | 'dumb';
+  at: SourceLocation;
+  outside: Outside[];
+  /** Composants posés dans son gabarit. */
+  children: string[];
+  /** Composants qu'il ouvre par du code, comme une fenêtre. */
   opens: string[];
 }
 export const edgeId = (edge: Pick<ScreenEdge, 'from' | 'to'>): string => `${edge.from}>${edge.to}`;

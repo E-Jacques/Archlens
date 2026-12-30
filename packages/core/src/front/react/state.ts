@@ -1,6 +1,6 @@
 // État React : hooks, TanStack Query, magasins Zustand.
 import type { Resolver, Target } from '../../analysis/resolver.ts';
-import type { Field, TypeDeclaration } from '../../model.ts';
+import type { Call, ComponentPorts, Field, Outside, TypeDeclaration } from '../../model.ts';
 import type { FrontContext, Member, StateAdapter } from '../ports.ts';
 
 const MAX_HOOK_DEPTH = 5;
@@ -21,6 +21,20 @@ const LOADS =
   /^use(Suspense)?(Infinite)?(Query|Queries|SWR|SWRInfinite|SWRImmutable|Fetch)$|^useSuspenseQueries$/;
 
 const SENDS = /^use(SWR)?Mutation$/;
+
+const EVENT_PROPERTY = /^on[A-Z]/;
+
+/** Les hooks qui sortent du composant, et vers quoi. */
+const OUTSIDE_HOOKS: [RegExp, string][] = [
+  [SENDS, 'envoi au serveur'],
+  [LOADS, 'données du serveur'],
+  [/^use(Params|SearchParams|Location|Search|Match|RouterState|PathParams|Pathname)$/, 'adresse'],
+  [/^use(\w*Navigate|Navigation|Router|History)$/, 'navigation'],
+  [/^use(LoaderData|ActionData|RouteLoaderData)$/, 'données de la route'],
+  [/^use(Context)?$/, 'contexte'],
+  [/^use(\w*Selector|\w*Dispatch|Store|SyncExternalStore)$/, 'magasin'],
+  [/^useQueryClient$/, 'cache du serveur'],
+];
 
 const noted = (field: Field, nature: string) =>
   field.annotations.some((annotation) => annotation.name === nature);
@@ -83,4 +97,68 @@ export const reactState: StateAdapter = {
     new RegExp(`(?<![\\w$])${member.replace(DOLLARS, '\\$')}\\b\\s*(:|[,}])`).test(body),
   shared: (type: TypeDeclaration) => (type.annotations[0]?.name === 'zustand' ? 'Zustand' : undefined),
   wakes: /^$/,
+  ports: portsOf,
+  outside: outsideOf,
 };
+
+function portsOf(type: TypeDeclaration): ComponentPorts {
+  const names = (kind: Member['kind']) =>
+    type.fields.filter((field) => reactState.member(field).kind === kind).map((field) => field.name);
+
+  const properties = type.fields.filter((field) => noted(field, 'Input')).map((field) => field.name);
+
+  return {
+    inputs: properties.filter((name) => !EVENT_PROPERTY.test(name)),
+    outputs: properties.filter((name) => EVENT_PROPERTY.test(name)),
+    state: names('état'),
+  };
+}
+
+/** Vers quoi mène ce hook, en suivant ceux qu'il appelle. Rien s'il reste dans le composant. */
+function hookNote(
+  call: Pick<Call, 'name'>,
+  at: Target,
+  context: FrontContext,
+  depth = 0,
+): string | undefined {
+  const known = OUTSIDE_HOOKS.find(([pattern]) => pattern.test(call.name))?.[1];
+
+  if (known) return known;
+  if (!HOOK_NAME.test(call.name) || depth > MAX_HOOK_DEPTH) return undefined;
+  if (storeOf(call.name, at, context)) return 'magasin';
+
+  const target = context.resolver.call({ name: call.name, argumentList: [] }, at);
+
+  for (const inner of target?.callable.calls ?? []) {
+    const note = hookNote(inner, target!, context, depth + 1);
+
+    if (note) return note;
+  }
+
+  return undefined;
+}
+
+function storeOf(name: string, at: Target, { index }: FrontContext): TypeDeclaration | undefined {
+  const type = index.resolve(name, at.file.path);
+
+  return type?.annotations[0]?.name === 'zustand' ? type : undefined;
+}
+
+function outsideOf(_: TypeDeclaration, methods: Target[], context: FrontContext): Outside[] {
+  return methods.flatMap((target) =>
+    target.callable.calls.flatMap((call): Outside[] => {
+      const note = hookNote(call, target, context);
+
+      if (!note) return [];
+      const store = storeOf(call.name, target, context);
+
+      return [
+        {
+          name: note === 'contexte' && call.argumentList[0] ? call.argumentList[0].text : call.name,
+          note,
+          ...(store ? { type: store.id } : {}),
+        },
+      ];
+    }),
+  );
+}

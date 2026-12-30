@@ -1,7 +1,16 @@
 // Ce que chaque outil front doit savoir faire. Un framework est une combinaison de ces rôles : ils s'ajoutent, ils ne se multiplient pas.
 import type { Index } from '../analysis/index.ts';
 import type { Resolver, Target } from '../analysis/resolver.ts';
-import type { Call, Field, Callable, SourceLocation, PartialText, TypeDeclaration } from '../model.ts';
+import type {
+  Call,
+  Field,
+  Callable,
+  ComponentPorts,
+  Outside,
+  SourceLocation,
+  PartialText,
+  TypeDeclaration,
+} from '../model.ts';
 
 export interface FrontContext {
   index: Index;
@@ -80,6 +89,10 @@ export interface StateAdapter {
   shared(type: TypeDeclaration): string | undefined;
   /** Ce qu'elle fait d'elle-même à sa création. */
   wakes: RegExp;
+  /** Ce qu'un composant reçoit, émet et garde. */
+  ports(type: TypeDeclaration, context: FrontContext): ComponentPorts;
+  /** Ce qu'il va chercher hors de ses entrées. `methods` : les siennes et celles dont il hérite. */
+  outside(type: TypeDeclaration, methods: Target[], context: FrontContext): Outside[];
 }
 export interface Stack {
   router: RouterAdapter;

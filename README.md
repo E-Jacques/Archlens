@@ -40,6 +40,7 @@ Hors d'un terminal (CI, script), `archlens` écrit une page HTML autonome, qui s
 | Modules | Systèmes, modules imbriqués, packages et classes ; qui utilise quoi ; l'architecture des classes |
 | Échanges | Routes HTTP, messages, gRPC : qui fournit, qui consomme, avec quel contrat |
 | Cas d'usage | À partir de chaque point d'entrée : les écrans d'une application Angular ou React et ce qui s'y passe ; pour chaque route et chaque message d'une API, et chaque commande d'un terminal, qui appelle qui, dans l'ordre |
+| Composants | Dans une application Angular ou React : l'arbre des composants, et pour chacun ses entrées, ses sorties et ce qu'il touche. « Dumb » : seulement des entrées et des sorties. « Container » : relié au reste du système |
 | Patterns | Ceux qui sont reconnus, comment s'en servir ici, la question à poser en revue |
 | Diagrammes | Import et export Mermaid |
 
