@@ -1,16 +1,18 @@
 // Modules : l'arborescence, le détail d'un module ou d'un système, et l'architecture de leurs classes.
+import type { PatternCard } from '@archlens/core/patterns/catalog.ts';
+import type { BuildSystem, Lang, Confidence, PatternRole, LayerViolation } from '@archlens/core/model.ts';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { h } from '../lib/dom.ts';
 import { Term } from '../lib/pop.tsx';
 import { Ico } from '../lib/icons.tsx';
 import { n, plain, uniq } from '../lib/text.ts';
-import { classSource, inCycle, inE, outE, packagesOf, typesOf } from './classes.ts';
-import { nice, packages, projects, types, V } from './data.ts';
+import { classSource, inCycle, inE, outE, packagesOf, typesOf, type Source } from './classes.ts';
+import { nice, packages, projects, types, V, type ModuleRow, type PatternRow, type RefRow } from './data.ts';
 import { code, last, pname, stackOf, statusOf, systemOf, touched } from './map.ts';
 import { Chooser, Diagram, Link, Page, Segmented, Stat, Tag, TypeChips, type Kids } from './parts.tsx';
 import { showType, TieList } from './sheets.tsx';
 import { go, ui } from './state.ts';
-import { describe, outer, system, ties, type System } from './ties.ts';
+import { describe, outer, system, ties, type System, type Tie } from './ties.ts';
 
 const rows = (id: string) => typesOf(id);
 const opened = new Set<string>();
@@ -53,20 +55,7 @@ export function Modules({ focus }: { focus?: string }) {
   const { k, id, pack, cls } = at;
 
   return (
-    <Page
-      title="Modules"
-      lead={
-        <>
-          {'Un '}
-          <Term of="système">système</Term>
-          {' réunit des '}
-          <Term of="module">modules</Term>
-          {', qui contiennent des '}
-          <Term of="package">packages</Term>
-          {' et leurs classes.'}
-        </>
-      }
-    >
+    <Page title="Modules" lead={<ModulesLead />}>
       <div class="cols">
         <Chooser
           list={() => <Tree at={at} />}
@@ -78,6 +67,20 @@ export function Modules({ focus }: { focus?: string }) {
         </div>
       </div>
     </Page>
+  );
+}
+
+function ModulesLead() {
+  return (
+    <>
+      {'Un '}
+      <Term of="système">système</Term>
+      {' réunit des '}
+      <Term of="module">modules</Term>
+      {', qui contiennent des '}
+      <Term of="package">packages</Term>
+      {' et leurs classes.'}
+    </>
   );
 }
 
@@ -292,50 +295,58 @@ function Tree({ at: { k, id } }: { at: Spot }) {
 
 const toModule = (id: string) => go('modules', `m:${id}`);
 
-function Both({
-  by,
-  on,
-  near,
-  far,
-  via,
-}: {
+interface BothProps {
   by: Parameters<typeof TieList>[0]['of'];
   on: Parameters<typeof TieList>[0]['of'];
   near: [string, string];
   far: [string, string];
   via?: boolean;
-}) {
+}
+
+function Both({ by, on, near, far, via }: BothProps) {
   return (
     <div class="cols">
-      <section>
-        <h3>
-          {'Qui l’utilise '}
-          <span class="soft">{near[0]}</span>
-        </h3>
-        <TieList
-          of={by}
-          side="from"
-          none={near[1]}
-          act={toModule}
-          via={via ? 'to' : undefined}
-          max={via ? 4 : 8}
-        />
-      </section>
-      <section>
-        <h3>
-          {'Sur qui il s’appuie '}
-          <span class="soft">{far[0]}</span>
-        </h3>
-        <TieList
-          of={on}
-          side="to"
-          none={far[1]}
-          act={toModule}
-          via={via ? 'from' : undefined}
-          max={via ? 4 : 8}
-        />
-      </section>
+      <UsedBy near={near} by={by} via={via} />
+      <ReliesOn far={far} on={on} via={via} />
     </div>
+  );
+}
+
+function UsedBy({ near, by, via }: { near: [string, string]; by: Tie[]; via: boolean | undefined }) {
+  return (
+    <section>
+      <h3>
+        {'Qui l’utilise '}
+        <span class="soft">{near[0]}</span>
+      </h3>
+      <TieList
+        of={by}
+        side="from"
+        none={near[1]}
+        act={toModule}
+        via={via ? 'to' : undefined}
+        max={via ? 4 : 8}
+      />
+    </section>
+  );
+}
+
+function ReliesOn({ far, on, via }: { far: [string, string]; on: Tie[]; via: boolean | undefined }) {
+  return (
+    <section>
+      <h3>
+        {'Sur qui il s’appuie '}
+        <span class="soft">{far[0]}</span>
+      </h3>
+      <TieList
+        of={on}
+        side="to"
+        none={far[1]}
+        act={toModule}
+        via={via ? 'from' : undefined}
+        max={via ? 4 : 8}
+      />
+    </section>
   );
 }
 
@@ -368,78 +379,97 @@ function ModuleDetail({ id, pack, cls }: { id: string; pack?: string; cls?: stri
         far={['(dépendances sortantes)', 'Il ne dépend d’aucun autre module.']}
       />
       <ClassPanel key={cls} ids={[id]} pack={pack} cls={cls} />
-      <details class="pan">
-        <summary>Build, taille et patterns</summary>
-        <dl class="faits">
-          <dt>Chemin</dt>
-          <dd>
-            <code>{p.id}</code>
-          </dd>
-          {p.coords !== p.name ? (
-            <>
-              <dt>Coordonnées</dt>
-              <dd>
-                <code>{p.coords}</code>
-              </dd>
-            </>
-          ) : null}
-          {parent ? (
-            <>
-              <dt>Rattaché à</dt>
-              <dd>
-                {parent.name}
-                {p.declaredBy ? <span class="soft">{` (${p.declaredBy})`}</span> : null}
-              </dd>
-            </>
-          ) : null}
-          <dt>Taille</dt>
-          <dd>{`${n(p.files, 'fichier')}, ${n(p.lines, 'ligne')}`}</dd>
-          {tags.length ? (
-            <>
-              <dt>Étiquettes</dt>
-              <dd>
-                {tags.map((t) => (
-                  <Tag>{t}</Tag>
-                ))}
-              </dd>
-            </>
-          ) : null}
-          {p.aliases.length ? (
-            <>
-              <dt>Aussi connu comme</dt>
-              <dd>{p.aliases.join(', ')}</dd>
-            </>
-          ) : null}
-          {refs.length ? (
-            <>
-              <dt>Références déclarées</dt>
-              <dd class="pile">
-                {refs.map((r) => (
-                  <span>
-                    <b>{r.toName}</b>
-                    <span class="soft">{` ${uniq(r.declared.map((d) => `${d.via}, ${d.scope}`)).join(' ; ')} : ${r.status}`}</span>
-                  </span>
-                ))}
-              </dd>
-            </>
-          ) : null}
-          {pats.length ? (
-            <>
-              <dt>Patterns</dt>
-              <dd>
-                {pats.map((x) => (
-                  <button
-                    class="puce"
-                    onClick={() => go('patterns', x.key)}
-                  >{`${x.pattern} : ${x.subject}`}</button>
-                ))}
-              </dd>
-            </>
-          ) : null}
-        </dl>
-      </details>
+      <ModuleFacts p={p} parent={parent} tags={tags} refs={refs} pats={pats} />
     </>
   );
+}
+
+interface ModuleFactsProps {
+  p: ModuleRow;
+  parent: ModuleRow | undefined;
+  tags: string[];
+  refs: RefRow[];
+  pats: PatternRow[];
+}
+
+function ModuleFacts({ p, parent, tags, refs, pats }: ModuleFactsProps) {
+  return (
+    <details class="pan">
+      <summary>Build, taille et patterns</summary>
+      <dl class="faits">
+        <dt>Chemin</dt>
+        <dd>
+          <code>{p.id}</code>
+        </dd>
+        {p.coords !== p.name ? (
+          <>
+            <dt>Coordonnées</dt>
+            <dd>
+              <code>{p.coords}</code>
+            </dd>
+          </>
+        ) : null}
+        {parent ? (
+          <>
+            <dt>Rattaché à</dt>
+            <dd>
+              {parent.name}
+              {p.declaredBy ? <span class="soft">{` (${p.declaredBy})`}</span> : null}
+            </dd>
+          </>
+        ) : null}
+        <dt>Taille</dt>
+        <dd>{`${n(p.files, 'fichier')}, ${n(p.lines, 'ligne')}`}</dd>
+        {tags.length ? (
+          <>
+            <dt>Étiquettes</dt>
+            <dd>
+              {tags.map((t) => (
+                <Tag>{t}</Tag>
+              ))}
+            </dd>
+          </>
+        ) : null}
+        {p.aliases.length ? (
+          <>
+            <dt>Aussi connu comme</dt>
+            <dd>{p.aliases.join(', ')}</dd>
+          </>
+        ) : null}
+        <DeclaredReferences refs={refs} />
+        <ModulePatterns pats={pats} />
+      </dl>
+    </details>
+  );
+}
+
+function DeclaredReferences({ refs }: { refs: RefRow[] }) {
+  return refs.length ? (
+    <>
+      <dt>Références déclarées</dt>
+      <dd class="pile">
+        {refs.map((r) => (
+          <span>
+            <b>{r.toName}</b>
+            <span class="soft">{` ${uniq(r.declared.map((d) => `${d.via}, ${d.scope}`)).join(' ; ')} : ${r.status}`}</span>
+          </span>
+        ))}
+      </dd>
+    </>
+  ) : null;
+}
+
+function ModulePatterns({ pats }: { pats: PatternRow[] }) {
+  return pats.length ? (
+    <>
+      <dt>Patterns</dt>
+      <dd>
+        {pats.map((x) => (
+          <button class="puce" onClick={() => go('patterns', x.key)}>{`${x.pattern} : ${x.subject}`}</button>
+        ))}
+      </dd>
+    </>
+  ) : null;
 }
 
 function SystemDetail({ s }: { s: System }) {
@@ -491,18 +521,15 @@ const LEVELS = [
   [2, 'Propriétés et méthodes'],
 ] as const;
 
-/** Panneau « Ses classes » : filtres, niveau de détail, diagramme cliquable. */
-function ClassPanel({
-  ids,
-  pack,
-  cls,
-  title = 'Ses classes',
-}: {
+interface ClassPanelProps {
   ids: string[];
   pack?: string;
   cls?: string;
   title?: string;
-}) {
+}
+
+/** Panneau « Ses classes » : filtres, niveau de détail, diagramme cliquable. */
+function ClassPanel({ ids, pack, cls, title = 'Ses classes' }: ClassPanelProps) {
   const [only, setOnly] = useState(cls);
 
   const near = only
@@ -569,73 +596,140 @@ function ClassPanel({
         </h2>
         <Segmented options={[...LEVELS]} value={level} onPick={setLevel} label="Niveau de détail" />
       </div>
-      {names.length > 1 ? (
-        <div class="filtres">
-          <Segmented
-            options={[['', many ? 'Tous les modules' : 'Tous les packages'], ...names]}
-            value={part}
-            onPick={(v) => {
-              setPart(v);
-              setMax(30);
-            }}
-            label={many ? 'Module' : 'Package'}
-          />
-        </div>
-      ) : null}
-      <div>
-        {only && !part ? (
-          <button
-            class="btn cible"
-            title="Montrer toutes les classes de la même façon"
-            onClick={() => setOnly(undefined)}
-          >
-            {types.get(only)!.name}
-            <Ico name="close" size={18} />
-          </button>
-        ) : null}
-        {d.hidden ? (
-          <p class="soft">
-            {`Les ${d.drawn.length} classes les plus reliées, sur ${d.drawn.length + d.hidden}. `}
-            {max < 120 ? <Link onClick={() => setMax(120)}>En montrer plus</Link> : null}
-          </p>
-        ) : null}
-        {d.drawn.length ? (
-          <Diagram
-            src={d.src}
-            name={`classes-${many ? 'systeme' : pname(ids[0])}`}
-            targets={d.targets}
-            lit={only && !part ? [only] : undefined}
-            around
-            zoomLit
-            onpick={showType}
-            max={640}
-            decorate={decorate}
-            legend={legend()}
-          />
-        ) : (
-          <p class="soft">Ces classes ne se connaissent pas entre elles : il n’y a pas de lien à dessiner.</p>
-        )}
-        {d.alone.length ? (
-          <div class="alone">
-            <h3>{d.drawn.length ? 'Sans lien avec les autres' : 'Classes'}</h3>
-            <TypeChips of={d.alone} />
-          </div>
-        ) : null}
-        {d.drawn.length ? (
-          <Link
-            onClick={() => {
-              ui.draft = {
-                name: `Classes de ${title === 'Ses classes' ? (many ? 'ce système' : pname(ids[0])) : title}`,
-                src: d.src,
-              };
-
-              go('mermaid');
-            }}
-          >
-            Modifier en Mermaid
-          </Link>
-        ) : null}
-      </div>
+      <PartChoice names={names} many={many} part={part} setPart={setPart} setMax={setMax} />
+      <ClassesDrawing
+        only={only}
+        part={part}
+        setOnly={setOnly}
+        d={d}
+        max={max}
+        setMax={setMax}
+        many={many}
+        ids={ids}
+        decorate={decorate}
+        legend={legend}
+        title={title}
+      />
     </section>
   );
+}
+
+interface PartChoiceProps {
+  names: (readonly [string, string])[];
+  many: boolean;
+  part: string;
+  setPart: (value: string) => void;
+  setMax: (value: number) => void;
+}
+
+function PartChoice({ names, many, part, setPart, setMax }: PartChoiceProps) {
+  return names.length > 1 ? (
+    <div class="filtres">
+      <Segmented
+        options={[['', many ? 'Tous les modules' : 'Tous les packages'], ...names]}
+        value={part}
+        onPick={(v) => {
+          setPart(v);
+          setMax(30);
+        }}
+        label={many ? 'Module' : 'Package'}
+      />
+    </div>
+  ) : null;
+}
+
+interface ClassesDrawingProps {
+  only: string | undefined;
+  part: string;
+  setOnly: (value: string | undefined) => void;
+  d: Source;
+  max: number;
+  setMax: (value: number) => void;
+  many: boolean;
+  ids: string[];
+  decorate: (el: Element, a: string, b?: string) => void;
+  legend: () => HTMLDivElement;
+  title: string;
+}
+
+function ClassesDrawing({
+  only,
+  part,
+  setOnly,
+  d,
+  max,
+  setMax,
+  many,
+  ids,
+  decorate,
+  legend,
+  title,
+}: ClassesDrawingProps) {
+  return (
+    <div>
+      {only && !part ? (
+        <button
+          class="btn cible"
+          title="Montrer toutes les classes de la même façon"
+          onClick={() => setOnly(undefined)}
+        >
+          {types.get(only)!.name}
+          <Ico name="close" size={18} />
+        </button>
+      ) : null}
+      {d.hidden ? (
+        <p class="soft">
+          {`Les ${d.drawn.length} classes les plus reliées, sur ${d.drawn.length + d.hidden}. `}
+          {max < 120 ? <Link onClick={() => setMax(120)}>En montrer plus</Link> : null}
+        </p>
+      ) : null}
+      {d.drawn.length ? (
+        <Diagram
+          src={d.src}
+          name={`classes-${many ? 'systeme' : pname(ids[0])}`}
+          targets={d.targets}
+          lit={only && !part ? [only] : undefined}
+          around
+          zoomLit
+          onpick={showType}
+          max={640}
+          decorate={decorate}
+          legend={legend()}
+        />
+      ) : (
+        <p class="soft">Ces classes ne se connaissent pas entre elles : il n’y a pas de lien à dessiner.</p>
+      )}
+      {d.alone.length ? (
+        <div class="alone">
+          <h3>{d.drawn.length ? 'Sans lien avec les autres' : 'Classes'}</h3>
+          <TypeChips of={d.alone} />
+        </div>
+      ) : null}
+      <ToWorkshop d={d} title={title} many={many} ids={ids} />
+    </div>
+  );
+}
+
+interface ToWorkshopProps {
+  d: Source;
+  title: string;
+  many: boolean;
+  ids: string[];
+}
+
+function ToWorkshop({ d, title, many, ids }: ToWorkshopProps) {
+  return d.drawn.length ? (
+    <Link
+      onClick={() => {
+        ui.draft = {
+          name: `Classes de ${title === 'Ses classes' ? (many ? 'ce système' : pname(ids[0])) : title}`,
+          src: d.src,
+        };
+
+        go('mermaid');
+      }}
+    >
+      Modifier en Mermaid
+    </Link>
+  ) : null;
 }

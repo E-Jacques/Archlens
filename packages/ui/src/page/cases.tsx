@@ -1,11 +1,12 @@
 // Cas d'usage : les points d'entrée d'une application, ses écrans d'abord, ses routes et ses messages ensuite.
+import type { SequenceView } from '@archlens/core/review/sequences.ts';
 import { placeKey, typeKey } from './remarks.tsx';
-import type { ScreenNodeView, ScreenView, UseView } from '@archlens/core/review/screens.ts';
+import type { ScreenEdgeView, ScreenNodeView, ScreenView, UseView } from '@archlens/core/review/screens.ts';
 import { useLayoutEffect } from 'preact/hooks';
 import { Ico } from '../lib/icons.tsx';
 import { n, uniq } from '../lib/text.ts';
-import { board } from './board.ts';
-import { R, types, V, type ScreenRow } from './data.ts';
+import { board, type Lit } from './board.ts';
+import { R, types, V, type ScreenRow, type Status } from './data.ts';
 import { pname } from './map.ts';
 import {
   Link,
@@ -212,6 +213,23 @@ function AllScreens({ app, pick }: { app: string; pick?: string }) {
   const rest = screens.filter((s) => !s.status);
 
   const panel = cur ? (
+    <PickedScreen app={app} cur={cur} into={into} out={out} />
+  ) : (
+    <AppSummary app={app} screens={screens} changed={changed} near={near} rest={rest} />
+  );
+
+  return <MapScreen id={id} draw={draw} top={<Apps on={app} />} panel={panel} label="Écrans" />;
+}
+
+interface PickedScreenProps {
+  app: string;
+  cur: ScreenView;
+  into: { s: ScreenView; status: Status | undefined }[];
+  out: { s: ScreenView; status: Status | undefined }[];
+}
+
+function PickedScreen({ app, cur, into, out }: PickedScreenProps) {
+  return (
     <>
       <div class="apercu" data-apercu="1">
         <Link onClick={() => openApp(app)}>Tous les écrans</Link>
@@ -230,7 +248,19 @@ function AllScreens({ app, pick }: { app: string; pick?: string }) {
       <Lines title="On y arrive depuis" of={into} none="Aucun autre écran, d’après le code." />
       <Lines title="On peut aller vers" of={out} none="Aucun autre écran, d’après le code." />
     </>
-  ) : (
+  );
+}
+
+interface AppSummaryProps {
+  app: string;
+  screens: ScreenView[];
+  changed: ScreenView[];
+  near: ScreenView[];
+  rest: ScreenView[];
+}
+
+function AppSummary({ app, screens, changed, near, rest }: AppSummaryProps) {
+  return (
     <>
       <div class="apercu" data-apercu="1">
         <h1>{pname(app)}</h1>
@@ -268,24 +298,19 @@ function AllScreens({ app, pick }: { app: string; pick?: string }) {
       ) : null}
     </>
   );
-
-  return <MapScreen id={id} draw={draw} top={<Apps on={app} />} panel={panel} label="Écrans" />;
 }
 
 // ---------------------------------------------------------------- Un écran
 const statusOf = (s: ScreenView, u: UseView) => u.status ?? s.nodes.find((x) => x.id === u.node)?.status;
 
-function Uses({
-  s,
-  side,
-  title,
-  pick,
-}: {
+interface UsesProps {
   s: ScreenView;
   side: 'agit' | 'voit';
   title: string;
   pick?: string;
-}) {
+}
+
+function Uses({ s, side, title, pick }: UsesProps) {
   const by = new Map(s.nodes.map((x) => [x.id, x]));
   const of = s.uses.filter((u) => by.get(u.node)?.side === side);
 
@@ -300,24 +325,7 @@ function Uses({
               const st = statusOf(s, u);
               const here = u.node === pick;
 
-              return (
-                <button
-                  key={u.node}
-                  class={`ligne${here ? ' ici' : ''}${st ? ` ${TONES[st]}` : ''}`}
-                  aria-pressed={here}
-                  onClick={() => openScreen(s.key, here ? undefined : u.node)}
-                >
-                  {st ? <Sign of={st} /> : null}
-                  <span class="grow">
-                    <b>{x.name}</b>
-                    {x.shows || x.within ? (
-                      <span class="soft">
-                        {[x.shows?.join(', '), x.within && `dans ${x.within}`].filter(Boolean).join(' ; ')}
-                      </span>
-                    ) : null}
-                  </span>
-                </button>
-              );
+              return <UseRow key={u.node} here={here} st={st} s={s} u={u} x={x} />;
             }}
           </Some>
         </div>
@@ -325,6 +333,34 @@ function Uses({
         <p class="soft">Rien de reconnu dans le code.</p>
       )}
     </section>
+  );
+}
+
+interface UseRowProps {
+  here: boolean;
+  st: Status | undefined;
+  s: ScreenView;
+  u: UseView;
+  x: ScreenNodeView;
+}
+
+function UseRow({ here, st, s, u, x }: UseRowProps) {
+  return (
+    <button
+      class={`ligne${here ? ' ici' : ''}${st ? ` ${TONES[st]}` : ''}`}
+      aria-pressed={here}
+      onClick={() => openScreen(s.key, here ? undefined : u.node)}
+    >
+      {st ? <Sign of={st} /> : null}
+      <span class="grow">
+        <b>{x.name}</b>
+        {x.shows || x.within ? (
+          <span class="soft">
+            {[x.shows?.join(', '), x.within && `dans ${x.within}`].filter(Boolean).join(' ; ')}
+          </span>
+        ) : null}
+      </span>
+    </button>
   );
 }
 
@@ -440,53 +476,64 @@ function Changed({ s, among }: { s: ScreenView; among?: Set<string> }) {
       <h2>Ce qui change</h2>
       <div class="pan">
         <Some of={xs} max={16}>
-          {(x) => (
-            <button
-              key={x.id}
-              class={`ligne${x.status ? ` ${TONES[x.status]}` : ''}`}
-              onClick={() => openScreen(s.key, x.id)}
-            >
-              {x.status ? <Sign of={x.status} /> : null}
-              <span class="grow">
-                <b>{x.name}</b>
-                <span class="soft">{HEADS[x.side]}</span>
-                {x.changes?.map((c) => (
-                  <span key={c.text} class={`detail-change ${TONES[c.status]}`}>
-                    <Sign of={c.status} />
-                    <code>{c.text}</code>
-                  </span>
-                ))}
-              </span>
-            </button>
-          )}
+          {(x) => <ChangedNode key={x.id} x={x} s={s} />}
         </Some>
         {ties.map((e) => (
-          <button key={e.id} class={`ligne ${TONES[e.status!]}`} onClick={() => openScreen(s.key, e.from)}>
-            <Sign of={e.status!} />
-            <span class="grow">
-              <b>{`${by.get(e.from)!.name} → ${by.get(e.to)!.name}`}</b>
-              <span class="soft">Lien</span>
-            </span>
-          </button>
+          <ChangedTie key={e.id} e={e} s={s} by={by} />
         ))}
         {inner.map((u) => (
-          <button
-            key={u.node}
-            class={`ligne ${TONES['modifié']}`}
-            onClick={() => {
-              look = 'suite';
-              openScreen(s.key, u.node);
-            }}
-          >
-            <Sign of="modifié" />
-            <span class="grow">
-              <b>{by.get(u.node)!.name}</b>
-              <span class="soft">Le détail des appels change : voir la séquence</span>
-            </span>
-          </button>
+          <ChangedInner key={u.node} s={s} u={u} by={by} />
         ))}
       </div>
     </section>
+  );
+}
+
+function ChangedNode({ x, s }: { x: ScreenNodeView; s: ScreenView }) {
+  return (
+    <button class={`ligne${x.status ? ` ${TONES[x.status]}` : ''}`} onClick={() => openScreen(s.key, x.id)}>
+      {x.status ? <Sign of={x.status} /> : null}
+      <span class="grow">
+        <b>{x.name}</b>
+        <span class="soft">{HEADS[x.side]}</span>
+        {x.changes?.map((c) => (
+          <span key={c.text} class={`detail-change ${TONES[c.status]}`}>
+            <Sign of={c.status} />
+            <code>{c.text}</code>
+          </span>
+        ))}
+      </span>
+    </button>
+  );
+}
+
+function ChangedTie({ e, s, by }: { e: ScreenEdgeView; s: ScreenView; by: Map<string, ScreenNodeView> }) {
+  return (
+    <button class={`ligne ${TONES[e.status!]}`} onClick={() => openScreen(s.key, e.from)}>
+      <Sign of={e.status!} />
+      <span class="grow">
+        <b>{`${by.get(e.from)!.name} → ${by.get(e.to)!.name}`}</b>
+        <span class="soft">Lien</span>
+      </span>
+    </button>
+  );
+}
+
+function ChangedInner({ s, u, by }: { s: ScreenView; u: UseView; by: Map<string, ScreenNodeView> }) {
+  return (
+    <button
+      class={`ligne ${TONES['modifié']}`}
+      onClick={() => {
+        look = 'suite';
+        openScreen(s.key, u.node);
+      }}
+    >
+      <Sign of="modifié" />
+      <span class="grow">
+        <b>{by.get(u.node)!.name}</b>
+        <span class="soft">Le détail des appels change : voir la séquence</span>
+      </span>
+    </button>
   );
 }
 
@@ -553,6 +600,34 @@ function OneScreen({ s, pick }: { s: ScreenView; pick?: string }) {
   );
 
   const top: Kids = (
+    <ScreenActions s={s} q={q} suite={suite} ways={ways} way={way} nameOf={nameOf} cur={cur} lone={lone} />
+  );
+
+  const st = cur && (use ? statusOf(s, use) : cur.status);
+
+  const panel = (
+    <>
+      <ScreenHead cur={cur} s={s} st={st} />
+      {cur ? <PickedNode cur={cur} ways={ways} s={s} lit={lit} /> : <WholeScreen s={s} />}
+    </>
+  );
+
+  return <MapScreen id={id} draw={draw} top={top} panel={panel} label={s.title} />;
+}
+
+interface ScreenActionsProps {
+  s: ScreenView;
+  q: SequenceView | undefined;
+  suite: boolean;
+  ways: UseView[];
+  way: UseView;
+  nameOf: (u: UseView) => string;
+  cur: ScreenNodeView | undefined;
+  lone: boolean;
+}
+
+function ScreenActions({ s, q, suite, ways, way, nameOf, cur, lone }: ScreenActionsProps) {
+  return (
     <>
       <button class="btn" onClick={() => openApp(s.app, s.key)}>
         <Ico name="back" />
@@ -572,35 +647,8 @@ function OneScreen({ s, pick }: { s: ScreenView; pick?: string }) {
           }}
         />
       ) : null}
-      {suite && ways.length > 1 ? (
-        <select
-          class="choix"
-          aria-label="Action suivie"
-          value={way.node}
-          onChange={(e) => {
-            told = e.currentTarget.value;
-            repaint();
-          }}
-        >
-          {ways.map((u) => (
-            <option key={u.node} value={u.node}>{`${nameOf(u)}${u.status ? ` (${u.status})` : ''}`}</option>
-          ))}
-        </select>
-      ) : null}
-      {cur && !suite ? (
-        <Segmented
-          options={[
-            ['tout', 'Tout l’écran'],
-            ['seul', 'Ce chemin'],
-          ]}
-          value={lone ? 'seul' : 'tout'}
-          label="Étendue"
-          onPick={(v) => {
-            alone = v === 'seul';
-            repaint();
-          }}
-        />
-      ) : null}
+      <TracePicker suite={suite} ways={ways} way={way} nameOf={nameOf} />
+      <ScopeSwitch cur={cur} suite={suite} lone={lone} />
       {suite ? (
         <>
           {sides()}
@@ -609,106 +657,182 @@ function OneScreen({ s, pick }: { s: ScreenView; pick?: string }) {
       ) : null}
     </>
   );
+}
 
-  const st = cur && (use ? statusOf(s, use) : cur.status);
+interface TracePickerProps {
+  suite: boolean;
+  ways: UseView[];
+  way: UseView;
+  nameOf: (u: UseView) => string;
+}
 
-  const panel = (
-    <>
-      <div class="apercu" data-apercu="1">
-        {cur ? (
-          <>
-            <Link onClick={() => openScreen(s.key)}>{s.title}</Link>
-            <p class="soft">{HEADS[cur.side]}</p>
-            <h1 class="nom">{cur.name}</h1>
-            <p class="soft">
-              {[EVENT[cur.note?.toLowerCase() ?? ''] ?? cur.note, cur.within && `dans ${cur.within}`]
-                .filter(Boolean)
-                .join(', ')}
-            </p>
-          </>
-        ) : (
-          <>
-            <p class="soft">{`Écran ${s.tech}, ${pname(s.project)}`}</p>
-            <h1>{s.title}</h1>
-            <p class="soft">{s.path}</p>
-            {s.was ? <p class="soft">{`Avant : ${s.was.title}, ${s.was.path}`}</p> : null}
-          </>
-        )}
-        {R ? (
-          <p>
-            {(cur ? st : s.status) ? (
-              <Stat of={(cur ? st : s.status)!} />
-            ) : (
-              <span class="soft">{cur ? 'Rien ne change ici.' : 'Cet écran ne change pas.'}</span>
-            )}
-          </p>
-        ) : null}
-      </div>
+function TracePicker({ suite, ways, way, nameOf }: TracePickerProps) {
+  return suite && ways.length > 1 ? (
+    <select
+      class="choix"
+      aria-label="Action suivie"
+      value={way.node}
+      onChange={(e) => {
+        told = e.currentTarget.value;
+        repaint();
+      }}
+    >
+      {ways.map((u) => (
+        <option key={u.node} value={u.node}>{`${nameOf(u)}${u.status ? ` (${u.status})` : ''}`}</option>
+      ))}
+    </select>
+  ) : null;
+}
+
+function ScopeSwitch({
+  cur,
+  suite,
+  lone,
+}: {
+  cur: ScreenNodeView | undefined;
+  suite: boolean;
+  lone: boolean;
+}) {
+  return cur && !suite ? (
+    <Segmented
+      options={[
+        ['tout', 'Tout l’écran'],
+        ['seul', 'Ce chemin'],
+      ]}
+      value={lone ? 'seul' : 'tout'}
+      label="Étendue"
+      onPick={(v) => {
+        alone = v === 'seul';
+        repaint();
+      }}
+    />
+  ) : null;
+}
+
+function ScreenHead({
+  cur,
+  s,
+  st,
+}: {
+  cur: ScreenNodeView | undefined;
+  s: ScreenView;
+  st: Status | undefined;
+}) {
+  return (
+    <div class="apercu" data-apercu="1">
       {cur ? (
         <>
-          {cur.next || (cur.type && types.has(cur.type)) ? (
-            <div class="puces">
-              <Next to={cur.next} />
-              {cur.type && types.has(cur.type) ? (
-                <button class="btn" onClick={() => toClass(cur)}>
-                  <Ico name="classes" />
-                  Diagramme de classes
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {cur.shows ? (
-            <Part title={cur.id === 'v:constantes' ? 'Lesquelles' : 'Ce qu’il en voit'}>
-              <div class="puces">
-                {cur.shows.map((x) => (
-                  <code key={x} class="mot-code">
-                    {x}
-                  </code>
-                ))}
-              </div>
-            </Part>
-          ) : null}
-          {ways.length > 1 ? (
-            <p class="soft">{`${ways.length} actions passent par ici : choisissez laquelle suivre dans Séquence.`}</p>
-          ) : null}
-          {!ways.length && cur.id !== 'v:constantes' ? (
-            <p class="soft">Aucune action de cet écran n’y passe : il n’y a pas de séquence à suivre.</p>
-          ) : null}
-          {R ? <Changed s={s} among={lit().nodes} /> : null}
-          <Chain s={s} pick={cur} />
-          {cur.at ? (
-            <Part title="Dans le code">
-              <div class="locs">
-                <Where at={cur.at} />
-              </div>
-            </Part>
-          ) : null}
+          <Link onClick={() => openScreen(s.key)}>{s.title}</Link>
+          <p class="soft">{HEADS[cur.side]}</p>
+          <h1 class="nom">{cur.name}</h1>
+          <p class="soft">
+            {[EVENT[cur.note?.toLowerCase() ?? ''] ?? cur.note, cur.within && `dans ${cur.within}`]
+              .filter(Boolean)
+              .join(', ')}
+          </p>
         </>
       ) : (
         <>
-          {R ? <Changed s={s} /> : null}
-          {s.nodes.length ? (
-            <p class="soft">Choisissez une action ou une donnée : tout ce qui y est relié reste allumé.</p>
-          ) : null}
-          <Uses s={s} side="agit" title="Il agit" />
-          <Uses s={s} side="voit" title="Il voit" />
-          <div class="puces">
-            {types.has(s.type) ? (
-              <button class="btn" onClick={() => toClass(s)}>
-                <Ico name="classes" />
-                Diagramme de classes
-              </button>
-            ) : null}
-          </div>
-          <Part title="Dans le code">
-            <div class="locs">
-              <Where at={s.at} />
-            </div>
-          </Part>
+          <p class="soft">{`Écran ${s.tech}, ${pname(s.project)}`}</p>
+          <h1>{s.title}</h1>
+          <p class="soft">{s.path}</p>
+          {s.was ? <p class="soft">{`Avant : ${s.was.title}, ${s.was.path}`}</p> : null}
         </>
       )}
+      {R ? (
+        <p>
+          {(cur ? st : s.status) ? (
+            <Stat of={(cur ? st : s.status)!} />
+          ) : (
+            <span class="soft">{cur ? 'Rien ne change ici.' : 'Cet écran ne change pas.'}</span>
+          )}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+interface PickedNodeProps {
+  cur: ScreenNodeView;
+  ways: UseView[];
+  s: ScreenView;
+  lit: () => Lit & { uses: ScreenView['uses'] };
+}
+
+function PickedNode({ cur, ways, s, lit }: PickedNodeProps) {
+  return (
+    <>
+      <NodeLinks cur={cur} />
+      <ShownValues cur={cur} />
+      {ways.length > 1 ? (
+        <p class="soft">{`${ways.length} actions passent par ici : choisissez laquelle suivre dans Séquence.`}</p>
+      ) : null}
+      {!ways.length && cur.id !== 'v:constantes' ? (
+        <p class="soft">Aucune action de cet écran n’y passe : il n’y a pas de séquence à suivre.</p>
+      ) : null}
+      {R ? <Changed s={s} among={lit().nodes} /> : null}
+      <Chain s={s} pick={cur} />
+      {cur.at ? (
+        <Part title="Dans le code">
+          <div class="locs">
+            <Where at={cur.at} />
+          </div>
+        </Part>
+      ) : null}
     </>
   );
+}
 
-  return <MapScreen id={id} draw={draw} top={top} panel={panel} label={s.title} />;
+function NodeLinks({ cur }: { cur: ScreenNodeView }) {
+  return cur.next || (cur.type && types.has(cur.type)) ? (
+    <div class="puces">
+      <Next to={cur.next} />
+      {cur.type && types.has(cur.type) ? (
+        <button class="btn" onClick={() => toClass(cur)}>
+          <Ico name="classes" />
+          Diagramme de classes
+        </button>
+      ) : null}
+    </div>
+  ) : null;
+}
+
+function ShownValues({ cur }: { cur: ScreenNodeView }) {
+  return cur.shows ? (
+    <Part title={cur.id === 'v:constantes' ? 'Lesquelles' : 'Ce qu’il en voit'}>
+      <div class="puces">
+        {cur.shows.map((x) => (
+          <code key={x} class="mot-code">
+            {x}
+          </code>
+        ))}
+      </div>
+    </Part>
+  ) : null;
+}
+
+function WholeScreen({ s }: { s: ScreenView }) {
+  return (
+    <>
+      {R ? <Changed s={s} /> : null}
+      {s.nodes.length ? (
+        <p class="soft">Choisissez une action ou une donnée : tout ce qui y est relié reste allumé.</p>
+      ) : null}
+      <Uses s={s} side="agit" title="Il agit" />
+      <Uses s={s} side="voit" title="Il voit" />
+      <div class="puces">
+        {types.has(s.type) ? (
+          <button class="btn" onClick={() => toClass(s)}>
+            <Ico name="classes" />
+            Diagramme de classes
+          </button>
+        ) : null}
+      </div>
+      <Part title="Dans le code">
+        <div class="locs">
+          <Where at={s.at} />
+        </div>
+      </Part>
+    </>
+  );
 }

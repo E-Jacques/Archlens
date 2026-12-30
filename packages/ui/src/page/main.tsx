@@ -124,69 +124,85 @@ function Header({ at }: { at: string }) {
         </b>
       )}
       <b class="ou">{V.pr ? `#${V.pr.number} ${V.pr.title}` : V.repo}</b>
-      <nav aria-label="Écrans">
-        {TABS.map((t, i) => (
-          <button
-            key={t.id}
-            class={`nv${i > 3 ? ' plus' : ''}${i === here ? ' ici' : ''}`}
-            {...on(i === here)}
-            onClick={() => go(t.id)}
-          >
-            <span class="nv-ico">
-              <Ico name={t.icon} size={22} />
-            </span>
-            <span class="long">{t.label}</span>
-            <span class="bref">{t.short ?? t.label}</span>
-          </button>
-        ))}
+      <Tabs here={here} on={on} />
+      <Compared />
+      <Actions />
+    </header>
+  );
+}
+
+function Tabs({ here, on }: { here: number; on: (x: boolean) => { 'aria-current': 'page' | 'false' } }) {
+  return (
+    <nav aria-label="Écrans">
+      {TABS.map((t, i) => (
         <button
-          class={`nv tel${here > 3 ? ' ici' : ''}`}
-          {...on(here > 3)}
-          onClick={() => openSheet({ body: () => <More /> })}
+          key={t.id}
+          class={`nv${i > 3 ? ' plus' : ''}${i === here ? ' ici' : ''}`}
+          {...on(i === here)}
+          onClick={() => go(t.id)}
         >
           <span class="nv-ico">
-            <Ico name="more" size={22} />
+            <Ico name={t.icon} size={22} />
           </span>
-          Plus
+          <span class="long">{t.label}</span>
+          <span class="bref">{t.short ?? t.label}</span>
         </button>
-      </nav>
-      {R ? (
-        <p class="compare" title={`${V.head ?? V.label} comparée à ${V.base ?? ''}`}>
-          {V.pr ? (
-            <a href={V.pr.url} target="_blank" rel="noopener">
-              {`#${V.pr.number}`}
-              <Ico name="out" size={14} />
-            </a>
-          ) : null}
-          {V.pr ? <span class="titre-pr">{V.pr.title}</span> : null}
-          <b>{V.head ?? V.label}</b>
-          <span class="soft">{`par rapport à ${V.base ?? ''}`}</span>
-        </p>
+      ))}
+      <button
+        class={`nv tel${here > 3 ? ' ici' : ''}`}
+        {...on(here > 3)}
+        onClick={() => openSheet({ body: () => <More /> })}
+      >
+        <span class="nv-ico">
+          <Ico name="more" size={22} />
+        </span>
+        Plus
+      </button>
+    </nav>
+  );
+}
+
+function Compared() {
+  return R ? (
+    <p class="compare" title={`${V.head ?? V.label} comparée à ${V.base ?? ''}`}>
+      {V.pr ? (
+        <a href={V.pr.url} target="_blank" rel="noopener">
+          {`#${V.pr.number}`}
+          <Ico name="out" size={14} />
+        </a>
       ) : null}
-      <div class="actions">
-        <button class="btn" onClick={openPalette} aria-label="Rechercher">
-          <Ico name="search" size={18} />
-          <span class="court">
-            {'Rechercher '}
-            <span class="nb">{MAC ? '⌘ K' : 'Ctrl K'}</span>
-          </span>
-        </button>
-        <button
-          class={`btn court${isPicking() ? ' oui' : ''}`}
-          aria-pressed={isPicking()}
-          title="Commenter (C)"
-          onClick={() => comment()}
-        >
-          Commenter<span class="nb">{remarks().length ? ` ${remarks().length}` : ' C'}</span>
-        </button>
-        <button class="btn court" onClick={openHelp}>
-          Aide
-        </button>
-        <button class="btn court" onClick={toggleTheme}>
-          {isDark() ? 'Thème clair' : 'Thème sombre'}
-        </button>
-      </div>
-    </header>
+      {V.pr ? <span class="titre-pr">{V.pr.title}</span> : null}
+      <b>{V.head ?? V.label}</b>
+      <span class="soft">{`par rapport à ${V.base ?? ''}`}</span>
+    </p>
+  ) : null;
+}
+
+function Actions() {
+  return (
+    <div class="actions">
+      <button class="btn" onClick={openPalette} aria-label="Rechercher">
+        <Ico name="search" size={18} />
+        <span class="court">
+          {'Rechercher '}
+          <span class="nb">{MAC ? '⌘ K' : 'Ctrl K'}</span>
+        </span>
+      </button>
+      <button
+        class={`btn court${isPicking() ? ' oui' : ''}`}
+        aria-pressed={isPicking()}
+        title="Commenter (C)"
+        onClick={() => comment()}
+      >
+        Commenter<span class="nb">{remarks().length ? ` ${remarks().length}` : ' C'}</span>
+      </button>
+      <button class="btn court" onClick={openHelp}>
+        Aide
+      </button>
+      <button class="btn court" onClick={toggleTheme}>
+        {isDark() ? 'Thème clair' : 'Thème sombre'}
+      </button>
+    </div>
   );
 }
 
@@ -213,35 +229,10 @@ function App() {
 
   return (
     <>
-      <a
-        class="skip"
-        href="#main"
-        onClick={(e) => {
-          e.preventDefault();
-          document.getElementById('main')!.focus();
-        }}
-      >
-        Aller au contenu
-      </a>
+      <SkipLink />
       <Header at={at} />
       <main id="main" tabIndex={-1}>
-        {at === 'revue' ? (
-          <Visit />
-        ) : at === 'modules' ? (
-          <Modules focus={focus} />
-        ) : at === 'echanges' ? (
-          <Exchanges focus={focus} />
-        ) : at === 'sequences' ? (
-          <UseCases focus={focus} />
-        ) : at === 'patterns' ? (
-          <Patterns focus={focus} />
-        ) : at === 'decisions' ? (
-          <Decisions key={focus} focus={focus} />
-        ) : at === 'mermaid' ? (
-          <Workshop />
-        ) : (
-          <Overview />
-        )}
+        <CurrentScreen at={at} focus={focus} />
       </main>
       <SheetPane />
       <Remarks />
@@ -249,6 +240,41 @@ function App() {
       {ui.help ? <Help /> : null}
       {at === 'synthese' ? <Welcome /> : null}
     </>
+  );
+}
+
+function SkipLink() {
+  return (
+    <a
+      class="skip"
+      href="#main"
+      onClick={(e) => {
+        e.preventDefault();
+        document.getElementById('main')!.focus();
+      }}
+    >
+      Aller au contenu
+    </a>
+  );
+}
+
+function CurrentScreen({ at, focus }: { at: string; focus: string | undefined }) {
+  return at === 'revue' ? (
+    <Visit />
+  ) : at === 'modules' ? (
+    <Modules focus={focus} />
+  ) : at === 'echanges' ? (
+    <Exchanges focus={focus} />
+  ) : at === 'sequences' ? (
+    <UseCases focus={focus} />
+  ) : at === 'patterns' ? (
+    <Patterns focus={focus} />
+  ) : at === 'decisions' ? (
+    <Decisions key={focus} focus={focus} />
+  ) : at === 'mermaid' ? (
+    <Workshop />
+  ) : (
+    <Overview />
   );
 }
 

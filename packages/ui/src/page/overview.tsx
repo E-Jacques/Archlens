@@ -1,4 +1,5 @@
 // Vue d'ensemble : la carte des changements d'une branche, ou celle du dépôt.
+import type { TouchedModule } from '@archlens/core/review/delta.ts';
 import { useState } from 'preact/hooks';
 import { HOST } from '../lib/host.ts';
 import { Ico, type IconName } from '../lib/icons.tsx';
@@ -211,41 +212,49 @@ function TouchList() {
   return (
     <section class="touches">
       <h2>{uml ? 'Classes touchées' : 'Ce qui change'}</h2>
-      {others ? (
-        <p class="soft">
-          {`${n(others, 'autre changement', 'autres changements')} hors des classes (routes, fonctions, configuration) : `}
-          <Link
-            onClick={() => {
-              ui.look = 'carte';
-              repaint();
-            }}
-          >
-            voir la carte
-          </Link>
-        </p>
-      ) : null}
+      <OthersNote others={others} />
       {mods.map((m) => {
         const xs = listed(m.id);
 
-        return (
-          <details key={`${m.id}${uml}`} open={mods.length < 5 || undefined}>
-            <summary>
-              <span class={`signe ${TONES[m.status!]}`}>{SIGNS[m.status!]}</span>
-              {` ${m.name} `}
-              <span class="soft">{xs.length || ''}</span>
-            </summary>
-            <div>
-              <Link onClick={() => showChanges(m.id, true)}>Voir le module</Link>
-              {xs.slice(0, 40).map((t) => (
-                <TouchRow key={t.id} t={t} />
-              ))}
-              {xs.length > 40 ? <p class="soft">{`et ${xs.length - 40} autres sur la carte`}</p> : null}
-            </div>
-          </details>
-        );
+        return <ModuleTouches key={`${m.id}${uml}`} mods={mods} m={m} xs={xs} />;
       })}
       {!mods.length && !uml ? <p class="soft">Aucun élément de code ne change de fonctionnement.</p> : null}
     </section>
+  );
+}
+
+function OthersNote({ others }: { others: number }) {
+  return others ? (
+    <p class="soft">
+      {`${n(others, 'autre changement', 'autres changements')} hors des classes (routes, fonctions, configuration) : `}
+      <Link
+        onClick={() => {
+          ui.look = 'carte';
+          repaint();
+        }}
+      >
+        voir la carte
+      </Link>
+    </p>
+  ) : null;
+}
+
+function ModuleTouches({ mods, m, xs }: { mods: TouchedModule[]; m: TouchedModule; xs: Touch[] }) {
+  return (
+    <details open={mods.length < 5 || undefined}>
+      <summary>
+        <span class={`signe ${TONES[m.status!]}`}>{SIGNS[m.status!]}</span>
+        {` ${m.name} `}
+        <span class="soft">{xs.length || ''}</span>
+      </summary>
+      <div>
+        <Link onClick={() => showChanges(m.id, true)}>Voir le module</Link>
+        {xs.slice(0, 40).map((t) => (
+          <TouchRow key={t.id} t={t} />
+        ))}
+        {xs.length > 40 ? <p class="soft">{`et ${xs.length - 40} autres sur la carte`}</p> : null}
+      </div>
+    </details>
   );
 }
 
@@ -533,35 +542,7 @@ export function Overview() {
             onlink: (l) => (uml ? showRelation(l as Relation) : showLink(l as DeltaLink)),
           });
 
-  const top = (
-    <>
-      {R ? (
-        <Segmented
-          options={[
-            ['carte', 'Carte'],
-            ['classes', 'Classes'],
-            ['depot', 'Dépôt entier'],
-          ]}
-          value={ui.repoOnly ? 'depot' : ui.look}
-          label="Que regarder"
-          onPick={(v) => {
-            ui.repoOnly = v === 'depot';
-            if (!ui.repoOnly) ui.look = v;
-            if (v !== 'classes') ui.umlOf = undefined;
-            repaint();
-          }}
-        />
-      ) : null}
-      {uml && ui.umlOf ? (
-        <button class="btn cible" title="Montrer tous les modules" onClick={() => toClasses()}>
-          {mname(ui.umlOf)}
-          <Ico name="close" size={18} />
-        </button>
-      ) : null}
-      {branch ? <LegendFilter key={`${ui.look}${ui.umlOf}`} /> : <ViewSwitch />}
-      {HOST?.refresh ? <Refresh /> : null}
-    </>
-  );
+  const top = <OverviewTools uml={uml} branch={branch} />;
 
   const quiet = branch ? D!.quiet : [];
 
@@ -573,28 +554,7 @@ export function Overview() {
 
   const panel = (
     <>
-      <div class="apercu" data-apercu="1">
-        {V.pr && branch ? (
-          <p class="pr">
-            <a href={V.pr.url} target="_blank" rel="noopener">
-              {`#${V.pr.number}`}
-              <Ico name="out" size={15} />
-            </a>
-            {` ${V.pr.title}`}
-          </p>
-        ) : null}
-        {branch ? (
-          <>
-            <p class={`verdict${R!.verdict.level === 'fluide' ? '' : ' mal'}`}>
-              <Ico name={VERDICT_ICON[R!.verdict.level]} />
-              {capital(R!.verdict.level)}
-            </p>
-            <h1>{R!.verdict.text.replace(FINAL_PERIOD, '')}</h1>
-          </>
-        ) : (
-          <h1>{`${n(code.length, 'module')} dans ${n(V.systems.length, 'système')}`}</h1>
-        )}
-      </div>
+      <OverviewHead branch={branch} />
       {!branch ? (
         <button class="cta" onClick={() => go('modules')}>
           Explorer les modules
@@ -628,19 +588,7 @@ export function Overview() {
           <ReadingList />
         </Fold>
       ) : null}
-      {quiet.length ? (
-        <Fold title={`Sans effet sur le fonctionnement (${quiet.length})`}>
-          <ul class="calmes">
-            {quiet.slice(0, 80).map((q) => (
-              <li key={q.path} title={q.path}>
-                <b>{lastOf(q.path)}</b>
-                <span class="soft">{q.why}</span>
-              </li>
-            ))}
-            {quiet.length > 80 ? <li class="soft">{`et ${quiet.length - 80} autres`}</li> : null}
-          </ul>
-        </Fold>
-      ) : null}
+      <QuietFiles quiet={quiet} />
       {branch ? <Facts /> : null}
       {minor.length && (branch || !R) ? (
         <Fold title={n(minor.length, 'point mineur', 'points mineurs')}>
@@ -649,31 +597,11 @@ export function Overview() {
           ))}
         </Fold>
       ) : null}
-      {branch && R!.resolved.length ? (
-        <Fold title={`Réglé par cette branche (${R!.resolved.length})`}>
-          <ul>
-            {R!.resolved.map((f) => (
-              <li>{f.title}</li>
-            ))}
-          </ul>
-        </Fold>
-      ) : null}
+      <ResolvedFindings branch={branch} />
       {branch && R!.preexisting ? (
         <p class="soft">{`${n(R!.preexisting, 'autre point existait', 'autres points existaient')} déjà avant la branche.`}</p>
       ) : null}
-      {V.warnings.length ? (
-        <Fold title={`Limites de la lecture (${V.warnings.length})`}>
-          <p class="soft">
-            archlens lit les fichiers du dépôt sans rien lancer ni construire. Le reste de l’analyse n’est pas
-            touché.
-          </p>
-          <ul class="limites">
-            {V.warnings.map((w) => (
-              <li>{w}</li>
-            ))}
-          </ul>
-        </Fold>
-      ) : null}
+      <ReadingLimits />
     </>
   );
 
@@ -686,4 +614,107 @@ export function Overview() {
       label={branch ? 'Résumé des changements' : 'Résumé du dépôt'}
     />
   );
+}
+
+function OverviewTools({ uml, branch }: { uml: boolean; branch: boolean }) {
+  return (
+    <>
+      {R ? (
+        <Segmented
+          options={[
+            ['carte', 'Carte'],
+            ['classes', 'Classes'],
+            ['depot', 'Dépôt entier'],
+          ]}
+          value={ui.repoOnly ? 'depot' : ui.look}
+          label="Que regarder"
+          onPick={(v) => {
+            ui.repoOnly = v === 'depot';
+            if (!ui.repoOnly) ui.look = v;
+            if (v !== 'classes') ui.umlOf = undefined;
+            repaint();
+          }}
+        />
+      ) : null}
+      {uml && ui.umlOf ? (
+        <button class="btn cible" title="Montrer tous les modules" onClick={() => toClasses()}>
+          {mname(ui.umlOf)}
+          <Ico name="close" size={18} />
+        </button>
+      ) : null}
+      {branch ? <LegendFilter key={`${ui.look}${ui.umlOf}`} /> : <ViewSwitch />}
+      {HOST?.refresh ? <Refresh /> : null}
+    </>
+  );
+}
+
+function OverviewHead({ branch }: { branch: boolean }) {
+  return (
+    <div class="apercu" data-apercu="1">
+      {V.pr && branch ? (
+        <p class="pr">
+          <a href={V.pr.url} target="_blank" rel="noopener">
+            {`#${V.pr.number}`}
+            <Ico name="out" size={15} />
+          </a>
+          {` ${V.pr.title}`}
+        </p>
+      ) : null}
+      {branch ? (
+        <>
+          <p class={`verdict${R!.verdict.level === 'fluide' ? '' : ' mal'}`}>
+            <Ico name={VERDICT_ICON[R!.verdict.level]} />
+            {capital(R!.verdict.level)}
+          </p>
+          <h1>{R!.verdict.text.replace(FINAL_PERIOD, '')}</h1>
+        </>
+      ) : (
+        <h1>{`${n(code.length, 'module')} dans ${n(V.systems.length, 'système')}`}</h1>
+      )}
+    </div>
+  );
+}
+
+function QuietFiles({ quiet }: { quiet: { path: string; why: string }[] }) {
+  return quiet.length ? (
+    <Fold title={`Sans effet sur le fonctionnement (${quiet.length})`}>
+      <ul class="calmes">
+        {quiet.slice(0, 80).map((q) => (
+          <li key={q.path} title={q.path}>
+            <b>{lastOf(q.path)}</b>
+            <span class="soft">{q.why}</span>
+          </li>
+        ))}
+        {quiet.length > 80 ? <li class="soft">{`et ${quiet.length - 80} autres`}</li> : null}
+      </ul>
+    </Fold>
+  ) : null;
+}
+
+function ResolvedFindings({ branch }: { branch: boolean }) {
+  return branch && R!.resolved.length ? (
+    <Fold title={`Réglé par cette branche (${R!.resolved.length})`}>
+      <ul>
+        {R!.resolved.map((f) => (
+          <li>{f.title}</li>
+        ))}
+      </ul>
+    </Fold>
+  ) : null;
+}
+
+function ReadingLimits() {
+  return V.warnings.length ? (
+    <Fold title={`Limites de la lecture (${V.warnings.length})`}>
+      <p class="soft">
+        archlens lit les fichiers du dépôt sans rien lancer ni construire. Le reste de l’analyse n’est pas
+        touché.
+      </p>
+      <ul class="limites">
+        {V.warnings.map((w) => (
+          <li>{w}</li>
+        ))}
+      </ul>
+    </Fold>
+  ) : null;
 }

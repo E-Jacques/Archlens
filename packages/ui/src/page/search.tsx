@@ -178,44 +178,19 @@ export function Palette() {
 
   return (
     <Modal class="palette" label="Recherche" onClose={close}>
-      <div class="rech">
-        <input
-          placeholder="Un module, une classe, une route…"
-          aria-label="Rechercher"
-          autocomplete="off"
-          spellcheck={false}
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="hits"
-          aria-activedescendant={hits.length ? `hit${at}` : ''}
-          value={text}
-          onInput={(e) => {
-            setText(e.currentTarget.value);
-            setAt(0);
-          }}
-          onKeyDown={onKeyDown}
-        />
-        <button class="fant" aria-label="Fermer" onClick={close}>
-          <Ico name="close" />
-        </button>
-      </div>
+      <SearchField
+        hits={hits}
+        at={at}
+        text={text}
+        setText={setText}
+        setAt={setAt}
+        onKeyDown={onKeyDown}
+        close={close}
+      />
       {text.trim() ? null : <p class="soft debut">Aller à une vue</p>}
       <ul role="listbox" id="hits" ref={list}>
         {hits.map((x, i) => (
-          <li
-            key={i}
-            class={`res${i === at ? ' ici' : ''}`}
-            role="option"
-            id={`hit${i}`}
-            aria-selected={i === at}
-            onClick={() => run(x)}
-            onMouseMove={() => {
-              if (at !== i) setAt(i);
-            }}
-          >
-            <span class="grow">{x.label}</span>
-            <span class="soft">{x.right}</span>
-          </li>
+          <HitRow key={i} i={i} at={at} run={run} x={x} setAt={setAt} />
         ))}
       </ul>
       {hits.length ? null : (
@@ -226,5 +201,67 @@ export function Palette() {
       )}
       <p class="soft court debut">↑ ↓ pour choisir, Entrée pour ouvrir, Échap pour fermer</p>
     </Modal>
+  );
+}
+
+interface SearchFieldProps {
+  hits: Hit[];
+  at: number;
+  text: string;
+  setText: (value: string) => void;
+  setAt: (value: number) => void;
+  onKeyDown: (e: KeyboardEvent) => void;
+  close: () => void;
+}
+
+function SearchField({ hits, at, text, setText, setAt, onKeyDown, close }: SearchFieldProps) {
+  return (
+    <div class="rech">
+      <input
+        placeholder="Un module, une classe, une route…"
+        aria-label="Rechercher"
+        autocomplete="off"
+        spellcheck={false}
+        role="combobox"
+        aria-expanded="true"
+        aria-controls="hits"
+        aria-activedescendant={hits.length ? `hit${at}` : ''}
+        value={text}
+        onInput={(e) => {
+          setText(e.currentTarget.value);
+          setAt(0);
+        }}
+        onKeyDown={onKeyDown}
+      />
+      <button class="fant" aria-label="Fermer" onClick={close}>
+        <Ico name="close" />
+      </button>
+    </div>
+  );
+}
+
+interface HitRowProps {
+  i: number;
+  at: number;
+  run: (x?: Hit) => void;
+  x: Hit;
+  setAt: (value: number) => void;
+}
+
+function HitRow({ i, at, run, x, setAt }: HitRowProps) {
+  return (
+    <li
+      class={`res${i === at ? ' ici' : ''}`}
+      role="option"
+      id={`hit${i}`}
+      aria-selected={i === at}
+      onClick={() => run(x)}
+      onMouseMove={() => {
+        if (at !== i) setAt(i);
+      }}
+    >
+      <span class="grow">{x.label}</span>
+      <span class="soft">{x.right}</span>
+    </li>
   );
 }

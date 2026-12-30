@@ -1,5 +1,6 @@
 // Cas d'usage sans écran : ce qui se passe quand une route est appelée, un message reçu ou une commande lancée.
-import type { LaneView, Step } from '@archlens/core/review/sequences.ts';
+import type { ScreenView, ScreenNodeView } from '@archlens/core/review/screens.ts';
+import type { LaneView, Step, SequenceView } from '@archlens/core/review/sequences.ts';
 import { useState } from 'preact/hooks';
 import { Ico } from '../lib/icons.tsx';
 import { n, plain, uniq } from '../lib/text.ts';
@@ -82,18 +83,7 @@ function StepSheet({ q, s, from }: { q: SequenceRow; s: Step; from: string }) {
         <Ico name="next" />
         <One l={lane(s.to)} />
       </div>
-      {s.was ? (
-        <Part title="Ce qui change">
-          <p class="soft">Avant</p>
-          <code>{s.was.sig}</code>
-          <p class="soft">Maintenant</p>
-          <code>{s.sig}</code>
-        </Part>
-      ) : s.sig !== s.text ? (
-        <Part title="Signature">
-          <code>{s.sig}</code>
-        </Part>
-      ) : null}
+      <StepChange s={s} />
       <Next to={s.next} />
       {s.inside ? (
         <p>
@@ -108,6 +98,21 @@ function StepSheet({ q, s, from }: { q: SequenceRow; s: Step; from: string }) {
       </Part>
     </>
   );
+}
+
+function StepChange({ s }: { s: Step }) {
+  return s.was ? (
+    <Part title="Ce qui change">
+      <p class="soft">Avant</p>
+      <code>{s.was.sig}</code>
+      <p class="soft">Maintenant</p>
+      <code>{s.sig}</code>
+    </Part>
+  ) : s.sig !== s.text ? (
+    <Part title="Signature">
+      <code>{s.sig}</code>
+    </Part>
+  ) : null;
 }
 
 const Row = ({ q, here }: { q: SequenceRow; here: boolean }) => (
@@ -146,45 +151,53 @@ function List({ cur }: { cur: SequenceRow }) {
           onInput={(e) => setText(e.currentTarget.value)}
         />
       ) : null}
-      {R ? (
-        <section class="touches">
-          <h2>Ce que la branche change</h2>
-          {changed.length ? (
-            <div class="pan">
-              <Some of={changed} max={30}>
-                {(q) => <Row key={q.key} q={q} here={q === cur} />}
-              </Some>
-            </div>
-          ) : (
-            <p class="soft">{s ? 'Rien ne correspond.' : 'Aucune séquence ne change.'}</p>
-          )}
-        </section>
-      ) : null}
-      {rest.length ? (
-        <section class="touches">
-          <h2>{R ? 'Sans changement' : 'Toutes les séquences'}</h2>
-          {uniq(rest.map((q) => q.project)).map((p) => {
-            const xs = rest.filter((q) => q.project === p);
-
-            return (
-              <details key={p} open={!!s || xs.includes(cur) || (!R && rest.length < 16) || undefined}>
-                <summary>
-                  {pname(p)}
-                  <span class="soft">{` ${xs.length}`}</span>
-                </summary>
-                <div class="suites">
-                  <Some of={xs} max={40}>
-                    {(q) => <Row key={q.key} q={q} here={q === cur} />}
-                  </Some>
-                </div>
-              </details>
-            );
-          })}
-        </section>
-      ) : null}
+      <ChangedSequences changed={changed} cur={cur} s={s} />
+      <OtherSequences rest={rest} s={s} cur={cur} />
       {!hit.length && !R ? <p class="soft">Rien ne correspond.</p> : null}
     </>
   );
+}
+
+function ChangedSequences({ changed, cur, s }: { changed: SequenceView[]; cur: SequenceView; s: string }) {
+  return R ? (
+    <section class="touches">
+      <h2>Ce que la branche change</h2>
+      {changed.length ? (
+        <div class="pan">
+          <Some of={changed} max={30}>
+            {(q) => <Row key={q.key} q={q} here={q === cur} />}
+          </Some>
+        </div>
+      ) : (
+        <p class="soft">{s ? 'Rien ne correspond.' : 'Aucune séquence ne change.'}</p>
+      )}
+    </section>
+  ) : null;
+}
+
+function OtherSequences({ rest, s, cur }: { rest: SequenceView[]; s: string; cur: SequenceView }) {
+  return rest.length ? (
+    <section class="touches">
+      <h2>{R ? 'Sans changement' : 'Toutes les séquences'}</h2>
+      {uniq(rest.map((q) => q.project)).map((p) => {
+        const xs = rest.filter((q) => q.project === p);
+
+        return (
+          <details key={p} open={!!s || xs.includes(cur) || (!R && rest.length < 16) || undefined}>
+            <summary>
+              {pname(p)}
+              <span class="soft">{` ${xs.length}`}</span>
+            </summary>
+            <div class="suites">
+              <Some of={xs} max={40}>
+                {(q) => <Row key={q.key} q={q} here={q === cur} />}
+              </Some>
+            </div>
+          </details>
+        );
+      })}
+    </section>
+  ) : null;
 }
 
 export const sides = () =>
@@ -244,36 +257,8 @@ export function Sequences({ focus, apps }: { focus?: string; apps: Kids }) {
 
   const panel = (
     <>
-      <div class="apercu" data-apercu="1">
-        <p class="soft">{`${{ http: 'Route', message: 'Message écouté', commande: 'Commande', action: 'Action' }[cur.kind]}, ${cur.tech}, ${pname(cur.project)}`}</p>
-        <h1 class="nom">{cur.label}</h1>
-        {cur.was ? <p class="soft">{`Avant : ${cur.was}`}</p> : null}
-        {R ? (
-          <p>
-            {cur.status ? <Stat of={cur.status} /> : <span class="soft">Cette séquence ne change pas.</span>}
-            {counts.length ? (
-              <span class="soft">{` ${n(counts[0][1], `participant ${counts[0][0]}`, `participants ${counts[0][0]}s`)}${counts
-                .slice(1)
-                .map(([k, c]) => `, ${c} ${k}${c > 1 ? 's' : ''}`)
-                .join('')}`}</span>
-            ) : null}
-          </p>
-        ) : null}
-      </div>
-      {from.length ? (
-        <section class="touches">
-          <h2>Appelée par</h2>
-          <div class="puces">
-            <Some of={from} max={8}>
-              {([s, n]) => (
-                <button key={s.key} class="puce" onClick={() => go('sequences', `scr:${s.key}::${n.id}`)}>
-                  {s.title}
-                </button>
-              )}
-            </Some>
-          </div>
-        </section>
-      ) : null}
+      <SequenceHead cur={cur} counts={counts} />
+      <Callers from={from} />
       {cur.cut ? <p class="soft">Séquence très longue : la fin n’est pas montrée.</p> : null}
       <List cur={cur} />
     </>
@@ -288,4 +273,42 @@ export function Sequences({ focus, apps }: { focus?: string; apps: Kids }) {
       label="Cas d’usage"
     />
   );
+}
+
+function SequenceHead({ cur, counts }: { cur: SequenceView; counts: (readonly [string, number])[] }) {
+  return (
+    <div class="apercu" data-apercu="1">
+      <p class="soft">{`${{ http: 'Route', message: 'Message écouté', commande: 'Commande', action: 'Action' }[cur.kind]}, ${cur.tech}, ${pname(cur.project)}`}</p>
+      <h1 class="nom">{cur.label}</h1>
+      {cur.was ? <p class="soft">{`Avant : ${cur.was}`}</p> : null}
+      {R ? (
+        <p>
+          {cur.status ? <Stat of={cur.status} /> : <span class="soft">Cette séquence ne change pas.</span>}
+          {counts.length ? (
+            <span class="soft">{` ${n(counts[0][1], `participant ${counts[0][0]}`, `participants ${counts[0][0]}s`)}${counts
+              .slice(1)
+              .map(([k, c]) => `, ${c} ${k}${c > 1 ? 's' : ''}`)
+              .join('')}`}</span>
+          ) : null}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function Callers({ from }: { from: (readonly [ScreenView, ScreenNodeView])[] }) {
+  return from.length ? (
+    <section class="touches">
+      <h2>Appelée par</h2>
+      <div class="puces">
+        <Some of={from} max={8}>
+          {([s, n]) => (
+            <button key={s.key} class="puce" onClick={() => go('sequences', `scr:${s.key}::${n.id}`)}>
+              {s.title}
+            </button>
+          )}
+        </Some>
+      </div>
+    </section>
+  ) : null;
 }

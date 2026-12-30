@@ -1,3 +1,7 @@
+import type { PatternRole } from '@archlens/core/model.ts';
+import type { VNode } from 'preact';
+import type { Confidence, LayerViolation } from '@archlens/core/model.ts';
+import type { PatternCard } from '@archlens/core/patterns/catalog.ts';
 import { useRef, useState } from 'preact/hooks';
 import { Ico } from '../lib/icons.tsx';
 import { PHONE } from '../lib/nav.ts';
@@ -72,9 +76,43 @@ export function Patterns({ focus }: { focus?: string }) {
       requestAnimationFrame(() => art.current?.scrollIntoView({ block: 'start' }));
   };
 
-  const row = (p: PatternRow) => (
+  const row = (p: PatternRow) => <PatternRowButton key={p.key} p={p} cur={cur} pick={pick} />;
+
+  const sure = xs.filter((p) => !p.missing);
+  const hints = xs.filter((p) => p.missing);
+
+  const list = () => (
+    <PatternList text={text} setText={setText} sure={sure} row={row} xs={xs} hints={hints} />
+  );
+
+  return (
+    <Page title="Patterns" lead={lead}>
+      <FamilyFilter families={families} family={family} setFamily={setFamily} />
+      <div class="cols">
+        <Chooser
+          list={list}
+          text={cur.pattern}
+          name={`Pattern, ${n(all.filter((p) => !p.missing).length, 'reconnu')}`}
+        />
+        <article class="pan pattern" aria-live="polite" ref={art} key={cur.key}>
+          <Detail p={cur} />
+        </article>
+      </div>
+    </Page>
+  );
+}
+
+function PatternRowButton({
+  p,
+  cur,
+  pick,
+}: {
+  p: PatternRow;
+  cur: PatternRow;
+  pick: (p: PatternRow) => void;
+}) {
+  return (
     <button
-      key={p.key}
       class={`ligne${p === cur ? ' ici' : ''}`}
       aria-current={p === cur ? 'true' : undefined}
       onClick={() => pick(p)}
@@ -101,11 +139,19 @@ export function Patterns({ focus }: { focus?: string }) {
       )}
     </button>
   );
+}
 
-  const sure = xs.filter((p) => !p.missing);
-  const hints = xs.filter((p) => p.missing);
+interface PatternListProps {
+  text: string;
+  setText: (value: string) => void;
+  sure: PatternRow[];
+  row: (p: PatternRow) => VNode;
+  xs: PatternRow[];
+  hints: PatternRow[];
+}
 
-  const list = () => (
+function PatternList({ text, setText, sure, row, xs, hints }: PatternListProps) {
+  return (
     <section class="pan liste" aria-label="Patterns reconnus">
       {all.length > 12 ? (
         <input
@@ -133,38 +179,36 @@ export function Patterns({ focus }: { focus?: string }) {
       ) : null}
     </section>
   );
+}
 
-  return (
-    <Page title="Patterns" lead={lead}>
-      {all.length > 12 && families.length > 1 ? (
-        <div class="outils">
-          <Segmented
-            options={[
-              ['', 'Tous', all.length],
-              ...families.map((f): [string, string, number] => [
-                f,
-                f,
-                all.filter((p) => p.card.family === f).length,
-              ]),
-            ]}
-            value={family}
-            onPick={setFamily}
-            label="Famille"
-          />
-        </div>
-      ) : null}
-      <div class="cols">
-        <Chooser
-          list={list}
-          text={cur.pattern}
-          name={`Pattern, ${n(all.filter((p) => !p.missing).length, 'reconnu')}`}
-        />
-        <article class="pan pattern" aria-live="polite" ref={art} key={cur.key}>
-          <Detail p={cur} />
-        </article>
-      </div>
-    </Page>
-  );
+function FamilyFilter({
+  families,
+  family,
+  setFamily,
+}: {
+  families: (
+    'Architecture' | 'Front-end' | 'Domaine et intégration' | 'Création' | 'Structure' | 'Comportement'
+  )[];
+  family: string;
+  setFamily: (value: string) => void;
+}) {
+  return all.length > 12 && families.length > 1 ? (
+    <div class="outils">
+      <Segmented
+        options={[
+          ['', 'Tous', all.length],
+          ...families.map((f): [string, string, number] => [
+            f,
+            f,
+            all.filter((p) => p.card.family === f).length,
+          ]),
+        ]}
+        value={family}
+        onPick={setFamily}
+        label="Famille"
+      />
+    </div>
+  ) : null;
 }
 
 function Detail({ p }: { p: PatternRow }) {
@@ -182,36 +226,8 @@ function Detail({ p }: { p: PatternRow }) {
         </div>
         <p class="gros">{p.card.intent}</p>
       </div>
-      {p.missing ? (
-        <div class="encadre">
-          <h3>Ce qui manque pour en être sûr</h3>
-          {p.missing.map((m) => (
-            <p key={m}>
-              <Rich>{m}</Rich>
-            </p>
-          ))}
-        </div>
-      ) : null}
-      {p.violations?.length ? (
-        <div class="encadre-mal">
-          <h3>
-            <Ico name="haute" size={18} />
-            {n(p.violations.length, 'dépendance à contresens', 'dépendances à contresens')}
-          </h3>
-          <ul>
-            {p.violations.slice(0, 8).map((v, i) => (
-              <li key={i}>
-                <b>{v.from}</b>
-                {' → '}
-                <b>{v.to}</b>
-                <br />
-                {v.message}
-                <Locs of={v.locs.slice(0, 4)} />
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
+      <Missing p={p} />
+      <Violations p={p} />
       <Diagram
         src={p.diagram}
         name={`${p.pattern}-${p.subject}`}
@@ -220,75 +236,129 @@ function Detail({ p }: { p: PatternRow }) {
         max={420}
       />
       <div class="cols">
-        <section>
-          <h3>Qui joue quel rôle</h3>
-          {roles.map(([r, xs]) => (
-            <div key={r} class="role">
-              <span class="soft">{r}</span>
-              <div class="puces">
-                {xs!.slice(0, 8).map((x) =>
-                  x.typeId ? (
-                    <button class="puce" onClick={() => showType(x.typeId!)}>
-                      {x.name}
-                    </button>
-                  ) : (
-                    <b>{x.name}</b>
-                  ),
-                )}
-                {xs!.length > 8 ? <span class="soft">{`et ${xs!.length - 8} autres`}</span> : null}
-              </div>
-            </div>
-          ))}
-        </section>
-        <section>
-          <h3>Comment s’en servir ici</h3>
-          {p.usage.map((u) => (
-            <p>
-              <Rich>{u}</Rich>
-            </p>
-          ))}
-          {p.usageSites.length ? (
-            <details>
-              <summary>{`Déjà utilisé dans ${n(p.usageSites.length, 'endroit')}`}</summary>
-              {p.usageSites.slice(0, 10).map((u) => (
-                <div>
-                  {u.what}
-                  <div class="locs">
-                    <Where at={u} />
-                  </div>
-                </div>
-              ))}
-            </details>
-          ) : null}
-          {p.missing ? (
-            <h3 class="conf-titre">Ce qui y fait penser</h3>
-          ) : (
-            <h3 class="conf-titre">
-              <Term of="confiance">Confiance</Term>
-              {` ${sure.toLowerCase()} `}
-              <Bars level={level} />
-            </h3>
-          )}
-          <p class="soft">
-            <Rich>{p.evidence.slice(0, 3).join(' ; ')}</Rich>.
-          </p>
-        </section>
+        <Roles roles={roles} />
+        <Usage p={p} sure={sure} level={level} />
       </div>
       <div class="question">
         <h3 class="soft">La question à poser en revue</h3>
         <p>{p.card.ask}</p>
       </div>
-      <details>
-        <summary>Ce que ce pattern apporte et ce qu’il coûte</summary>
-        <dl class="faits">
-          <dt>Apporte</dt>
-          <dd>{p.card.benefits.join(' ; ')}</dd>
-          <dt>Coûte</dt>
-          <dd>{p.card.watch.join(' ; ')}</dd>
-          <dt>Plus simple</dt>
-          <dd>{p.card.alternative}</dd>
-        </dl>
-      </details>
+      <CatalogFacts p={p} />
     </>
+  );
+}
+
+function Missing({ p }: { p: PatternRow }) {
+  return p.missing ? (
+    <div class="encadre">
+      <h3>Ce qui manque pour en être sûr</h3>
+      {p.missing.map((m) => (
+        <p key={m}>
+          <Rich>{m}</Rich>
+        </p>
+      ))}
+    </div>
+  ) : null;
+}
+
+function Violations({ p }: { p: PatternRow }) {
+  return p.violations?.length ? (
+    <div class="encadre-mal">
+      <h3>
+        <Ico name="haute" size={18} />
+        {n(p.violations.length, 'dépendance à contresens', 'dépendances à contresens')}
+      </h3>
+      <ul>
+        {p.violations.slice(0, 8).map((v, i) => (
+          <li key={i}>
+            <b>{v.from}</b>
+            {' → '}
+            <b>{v.to}</b>
+            <br />
+            {v.message}
+            <Locs of={v.locs.slice(0, 4)} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  ) : null;
+}
+
+function Roles({ roles }: { roles: [string, PatternRole[] | undefined][] }) {
+  return (
+    <section>
+      <h3>Qui joue quel rôle</h3>
+      {roles.map(([r, xs]) => (
+        <div key={r} class="role">
+          <span class="soft">{r}</span>
+          <div class="puces">
+            {xs!.slice(0, 8).map((x) =>
+              x.typeId ? (
+                <button class="puce" onClick={() => showType(x.typeId!)}>
+                  {x.name}
+                </button>
+              ) : (
+                <b>{x.name}</b>
+              ),
+            )}
+            {xs!.length > 8 ? <span class="soft">{`et ${xs!.length - 8} autres`}</span> : null}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function Usage({ p, sure, level }: { p: PatternRow; sure: string; level: number }) {
+  return (
+    <section>
+      <h3>Comment s’en servir ici</h3>
+      {p.usage.map((u) => (
+        <p>
+          <Rich>{u}</Rich>
+        </p>
+      ))}
+      {p.usageSites.length ? (
+        <details>
+          <summary>{`Déjà utilisé dans ${n(p.usageSites.length, 'endroit')}`}</summary>
+          {p.usageSites.slice(0, 10).map((u) => (
+            <div>
+              {u.what}
+              <div class="locs">
+                <Where at={u} />
+              </div>
+            </div>
+          ))}
+        </details>
+      ) : null}
+      {p.missing ? (
+        <h3 class="conf-titre">Ce qui y fait penser</h3>
+      ) : (
+        <h3 class="conf-titre">
+          <Term of="confiance">Confiance</Term>
+          {` ${sure.toLowerCase()} `}
+          <Bars level={level} />
+        </h3>
+      )}
+      <p class="soft">
+        <Rich>{p.evidence.slice(0, 3).join(' ; ')}</Rich>.
+      </p>
+    </section>
+  );
+}
+
+function CatalogFacts({ p }: { p: PatternRow }) {
+  return (
+    <details>
+      <summary>Ce que ce pattern apporte et ce qu’il coûte</summary>
+      <dl class="faits">
+        <dt>Apporte</dt>
+        <dd>{p.card.benefits.join(' ; ')}</dd>
+        <dt>Coûte</dt>
+        <dd>{p.card.watch.join(' ; ')}</dd>
+        <dt>Plus simple</dt>
+        <dd>{p.card.alternative}</dd>
+      </dl>
+    </details>
   );
 }

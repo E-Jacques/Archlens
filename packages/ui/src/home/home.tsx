@@ -1,5 +1,5 @@
 // L'accueil, commun au téléphone et à l'application locale : choisir quoi regarder, puis suivre l'analyse.
-import { render, type ComponentChildren } from 'preact';
+import { render, type ComponentChildren, type RefObject } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { parseTarget, Trouble, type GitHub, type Pull, type Repo } from '@archlens/github/client.ts';
 import { flipTheme, isDark, toast } from '../lib/actions.ts';
@@ -180,22 +180,34 @@ function Pages<T>({
   return (
     <div class="liens">
       {items.map(children)}
-      {state === 'lecture' ? (
-        <p class="soft" role="status">
-          Lecture sur GitHub…
-        </p>
-      ) : state === 'suite' ? (
-        <button class="btn" onClick={() => setPage({ n: page.n + 1, attempt: 0 })}>
-          Voir la suite
-        </button>
-      ) : state === 'fin' ? (
-        items.length ? null : (
-          <p class="soft">{none}</p>
-        )
-      ) : (
-        <Problem e={state} retry={() => setPage({ ...page, attempt: page.attempt + 1 })} />
-      )}
+      <PageState state={state} setPage={setPage} page={page} items={items} none={none} />
     </div>
+  );
+}
+
+interface PageStateProps {
+  state: Trouble | 'lecture' | 'suite' | 'fin';
+  setPage: (value: { n: number; attempt: number }) => void;
+  page: { n: number; attempt: number };
+  items: unknown[];
+  none: string;
+}
+
+function PageState({ state, setPage, page, items, none }: PageStateProps) {
+  return state === 'lecture' ? (
+    <p class="soft" role="status">
+      Lecture sur GitHub…
+    </p>
+  ) : state === 'suite' ? (
+    <button class="btn" onClick={() => setPage({ n: page.n + 1, attempt: 0 })}>
+      Voir la suite
+    </button>
+  ) : state === 'fin' ? (
+    items.length ? null : (
+      <p class="soft">{none}</p>
+    )
+  ) : (
+    <Problem e={state} retry={() => setPage({ ...page, attempt: page.attempt + 1 })} />
   );
 }
 
@@ -215,22 +227,17 @@ const matches = (b: FolderBranch, text: string) => {
 
 const bare = (s: string) => s.trim().replace(REF_PREFIX, '').replace(ORIGIN_PREFIX, '');
 
-/** Choisir une branche : les plus récentes d'abord, à filtrer ou à coller. */
-function BranchPicker({
-  id,
-  title,
-  branches,
-  value,
-  onPick,
-  copy,
-}: {
+interface BranchPickerProps {
   id: string;
   title: string;
   branches: FolderBranch[];
   value: string;
   onPick: (v: string) => void;
   copy?: string;
-}) {
+}
+
+/** Choisir une branche : les plus récentes d'abord, à filtrer ou à coller. */
+function BranchPicker({ id, title, branches, value, onPick, copy }: BranchPickerProps) {
   const [text, setText] = useState<string>();
   const input = useRef<HTMLInputElement>(null);
   const sorted = [...branches].sort((a, b) => b.at.localeCompare(a.at));
@@ -273,43 +280,85 @@ function BranchPicker({
       }}
     >
       <label for={id}>{title}</label>
-      <input
-        ref={input}
+      <BranchInput
+        input={input}
         id={id}
-        type="search"
-        autocomplete="off"
-        autocapitalize="off"
-        spellcheck={false}
-        role="combobox"
-        aria-expanded={open}
-        aria-controls={`${id}-liste`}
-        placeholder="Chercher ou coller un nom"
-        value={text ?? (value === COPY ? copy : value)}
-        onFocus={() => setText('')}
-        onInput={(e) => type(e.currentTarget.value, (e as InputEvent).inputType === 'insertFromPaste')}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && rows[0]) choose(rows[0][0]);
-          else if (e.key === 'Escape') {
-            setText(undefined);
-            e.currentTarget.blur();
-          }
-        }}
+        open={open}
+        text={text}
+        value={value}
+        copy={copy}
+        setText={setText}
+        type={type}
+        rows={rows}
+        choose={choose}
       />
-      {open ? (
-        <div class="liens liste-branches" id={`${id}-liste`}>
-          {rows.slice(0, 60).map(([v, name, sub]) => (
-            <button key={v} class={`lien${v === value ? ' ici' : ''}`} onClick={() => choose(v)}>
-              <b>{name}</b>
-              <span class="soft">{sub}</span>
-            </button>
-          ))}
-          {rows.length ? null : (
-            <p class="soft">Aucune branche de ce nom. Si elle vient d’être poussée, lancez « git fetch ».</p>
-          )}
-        </div>
-      ) : null}
+      <BranchChoices open={open} id={id} rows={rows} value={value} choose={choose} />
     </div>
   );
+}
+
+interface BranchInputProps {
+  input: RefObject<HTMLInputElement>;
+  id: string;
+  open: boolean;
+  text: string | undefined;
+  value: string;
+  copy: string | undefined;
+  setText: (value: string | undefined) => void;
+  type: (t: string, pasted: boolean) => void;
+  rows: [string, string, string][];
+  choose: (v: string) => void;
+}
+
+function BranchInput({ input, id, open, text, value, copy, setText, type, rows, choose }: BranchInputProps) {
+  return (
+    <input
+      ref={input}
+      id={id}
+      type="search"
+      autocomplete="off"
+      autocapitalize="off"
+      spellcheck={false}
+      role="combobox"
+      aria-expanded={open}
+      aria-controls={`${id}-liste`}
+      placeholder="Chercher ou coller un nom"
+      value={text ?? (value === COPY ? copy : value)}
+      onFocus={() => setText('')}
+      onInput={(e) => type(e.currentTarget.value, (e as InputEvent).inputType === 'insertFromPaste')}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && rows[0]) choose(rows[0][0]);
+        else if (e.key === 'Escape') {
+          setText(undefined);
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
+interface BranchChoicesProps {
+  open: boolean;
+  id: string;
+  rows: [string, string, string][];
+  value: string;
+  choose: (v: string) => void;
+}
+
+function BranchChoices({ open, id, rows, value, choose }: BranchChoicesProps) {
+  return open ? (
+    <div class="liens liste-branches" id={`${id}-liste`}>
+      {rows.slice(0, 60).map(([v, name, sub]) => (
+        <button key={v} class={`lien${v === value ? ' ici' : ''}`} onClick={() => choose(v)}>
+          <b>{name}</b>
+          <span class="soft">{sub}</span>
+        </button>
+      ))}
+      {rows.length ? null : (
+        <p class="soft">Aucune branche de ce nom. Si elle vient d’être poussée, lancez « git fetch ».</p>
+      )}
+    </div>
+  ) : null;
 }
 
 function FolderHome() {
@@ -364,70 +413,95 @@ function FolderHome() {
     <Frame>
       <h1>{f.name}</h1>
       <p class="lead">{f.root}</p>
-      <section class="pan bloc-accueil">
-        <h2>{f.request.kind === 'branche' ? 'Ce qui change en ce moment' : 'Le dépôt'}</h2>
-        <p class="soft">{`${f.why[0].toUpperCase()}${f.why.slice(1)}.`}</p>
+      <RequestPanel f={f} />
+      <ComparePanel f={f} head={head} setHead={setHead} base={base} setBase={setBase} same={same} />
+      <GitHubPanel f={f} />
+    </Frame>
+  );
+}
+
+function RequestPanel({ f }: { f: Folder }) {
+  return (
+    <section class="pan bloc-accueil">
+      <h2>{f.request.kind === 'branche' ? 'Ce qui change en ce moment' : 'Le dépôt'}</h2>
+      <p class="soft">{`${f.why[0].toUpperCase()}${f.why.slice(1)}.`}</p>
+      <button
+        class="cta"
+        onClick={() => (f.request.kind === 'branche' ? go('comparer', f.request.base) : go('dossier'))}
+      >
+        {f.request.kind === 'branche' ? 'Voir les changements' : 'Voir l’architecture'}
+        <Ico name="next" />
+      </button>
+      {f.request.kind === 'branche' ? (
+        <button class="btn" onClick={() => go('dossier')}>
+          <Ico name="classes" />
+          Voir tout le dépôt
+        </button>
+      ) : null}
+    </section>
+  );
+}
+
+interface ComparePanelProps {
+  f: Folder;
+  head: string;
+  setHead: (value: string) => void;
+  base: string;
+  setBase: (value: string) => void;
+  same: boolean;
+}
+
+function ComparePanel({ f, head, setHead, base, setBase, same }: ComparePanelProps) {
+  return f.branches.length ? (
+    <section class="pan bloc-accueil">
+      <h2>Comparer deux branches</h2>
+      <BranchPicker
+        id="tete"
+        title="Ce que change la branche"
+        branches={f.branches}
+        value={head}
+        onPick={setHead}
+        copy={`Copie de travail${f.branch ? `, sur ${f.branch}` : ''}`}
+      />
+      <BranchPicker id="base" title="par rapport à" branches={f.branches} value={base} onPick={setBase} />
+      <div class="puces">
         <button
           class="cta"
-          onClick={() => (f.request.kind === 'branche' ? go('comparer', f.request.base) : go('dossier'))}
+          disabled={same || !base}
+          onClick={() => (head === COPY ? go('comparer', base) : go('comparer', base, head))}
         >
-          {f.request.kind === 'branche' ? 'Voir les changements' : 'Voir l’architecture'}
-          <Ico name="next" />
+          Comparer
         </button>
-        {f.request.kind === 'branche' ? (
-          <button class="btn" onClick={() => go('dossier')}>
-            <Ico name="classes" />
-            Voir tout le dépôt
-          </button>
+        {head !== COPY ? (
+          <button class="btn" onClick={() => go('dossier', head)}>{`Voir seulement ${head}`}</button>
         ) : null}
-      </section>
-      {f.branches.length ? (
-        <section class="pan bloc-accueil">
-          <h2>Comparer deux branches</h2>
-          <BranchPicker
-            id="tete"
-            title="Ce que change la branche"
-            branches={f.branches}
-            value={head}
-            onPick={setHead}
-            copy={`Copie de travail${f.branch ? `, sur ${f.branch}` : ''}`}
-          />
-          <BranchPicker id="base" title="par rapport à" branches={f.branches} value={base} onPick={setBase} />
-          <div class="puces">
-            <button
-              class="cta"
-              disabled={same || !base}
-              onClick={() => (head === COPY ? go('comparer', base) : go('comparer', base, head))}
-            >
-              Comparer
-            </button>
-            {head !== COPY ? (
-              <button class="btn" onClick={() => go('dossier', head)}>{`Voir seulement ${head}`}</button>
-            ) : null}
-          </div>
-          {same ? (
-            <p class="soft">Choisissez deux branches différentes.</p>
-          ) : (
-            <p class="soft">
-              La comparaison part de leur ancêtre commun. Votre copie de travail n’est pas modifiée.
-            </p>
-          )}
-        </section>
+      </div>
+      {same ? (
+        <p class="soft">Choisissez deux branches différentes.</p>
+      ) : (
+        <p class="soft">
+          La comparaison part de leur ancêtre commun. Votre copie de travail n’est pas modifiée.
+        </p>
+      )}
+    </section>
+  ) : null;
+}
+
+function GitHubPanel({ f }: { f: Folder }) {
+  return (
+    <section class="pan bloc-accueil">
+      <h2>GitHub</h2>
+      {f.gitHub ? (
+        <button class="btn" onClick={() => goRepo('depot', f.gitHub!)}>
+          <Ico name="swap" />
+          {`Pull requests de ${f.gitHub}`}
+        </button>
       ) : null}
-      <section class="pan bloc-accueil">
-        <h2>GitHub</h2>
-        {f.gitHub ? (
-          <button class="btn" onClick={() => goRepo('depot', f.gitHub!)}>
-            <Ico name="swap" />
-            {`Pull requests de ${f.gitHub}`}
-          </button>
-        ) : null}
-        <button class="btn" onClick={() => go('github')}>
-          <Ico name="search" />
-          {f.gitHub ? 'Un autre dépôt GitHub' : 'Ouvrir un dépôt GitHub'}
-        </button>
-      </section>
-    </Frame>
+      <button class="btn" onClick={() => go('github')}>
+        <Ico name="search" />
+        {f.gitHub ? 'Un autre dépôt GitHub' : 'Ouvrir un dépôt GitHub'}
+      </button>
+    </section>
   );
 }
 
@@ -466,50 +540,69 @@ function Connect() {
     <Frame back={[host.folder ? 'github' : '', 'GitHub']}>
       <h1>Connecter GitHub</h1>
       <p class="lead">archlens lit vos dépôts et vos pull requests. Il n’y écrit rien.</p>
-      <ol class="etapes">
-        <li>
-          <div>
-            <p>
-              Créez un jeton limité à la lecture. GitHub s’ouvre avec les bons droits déjà choisis ; il reste
-              à indiquer les dépôts.
-            </p>
-            <p>
-              <a
-                class="lienb"
-                target={host.folder ? '_blank' : undefined}
-                rel="noopener"
-                href="https://github.com/settings/personal-access-tokens/new?name=archlens&description=Lecture%20des%20d%C3%A9p%C3%B4ts%20et%20des%20pull%20requests&expires_in=90&contents=read&pull_requests=read"
-              >
-                Créer le jeton sur GitHub
-                <Ico name="out" size={16} />
-              </a>
-            </p>
-          </div>
-        </li>
-        <li>
-          <div class="champ">
-            <label for="jeton">Collez-le ici</label>
-            <input
-              ref={input}
-              id="jeton"
-              type="password"
-              autocomplete="off"
-              placeholder="github_pat_…"
-              value={text}
-              onInput={(e) => setText(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void connect();
-              }}
-            />
-          </div>
-        </li>
-      </ol>
+      <TokenSteps input={input} text={text} setText={setText} connect={connect} />
       {problem ? <Problem e={problem} /> : null}
       <button class="cta" disabled={busy} onClick={connect}>
         Se connecter
       </button>
       <p class="soft">{host.tokenNote}</p>
     </Frame>
+  );
+}
+
+interface TokenStepsProps {
+  input: RefObject<HTMLInputElement>;
+  text: string;
+  setText: (value: string) => void;
+  connect: () => Promise<void>;
+}
+
+function TokenSteps({ input, text, setText, connect }: TokenStepsProps) {
+  return (
+    <ol class="etapes">
+      <TokenHelp />
+      <li>
+        <div class="champ">
+          <label for="jeton">Collez-le ici</label>
+          <input
+            ref={input}
+            id="jeton"
+            type="password"
+            autocomplete="off"
+            placeholder="github_pat_…"
+            value={text}
+            onInput={(e) => setText(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void connect();
+            }}
+          />
+        </div>
+      </li>
+    </ol>
+  );
+}
+
+function TokenHelp() {
+  return (
+    <li>
+      <div>
+        <p>
+          Créez un jeton limité à la lecture. GitHub s’ouvre avec les bons droits déjà choisis ; il reste à
+          indiquer les dépôts.
+        </p>
+        <p>
+          <a
+            class="lienb"
+            target={host.folder ? '_blank' : undefined}
+            rel="noopener"
+            href="https://github.com/settings/personal-access-tokens/new?name=archlens&description=Lecture%20des%20d%C3%A9p%C3%B4ts%20et%20des%20pull%20requests&expires_in=90&contents=read&pull_requests=read"
+          >
+            Créer le jeton sur GitHub
+            <Ico name="out" size={16} />
+          </a>
+        </p>
+      </div>
+    </li>
   );
 }
 
@@ -535,85 +628,114 @@ function Repos() {
   return (
     <Frame back={host.folder ? ['', 'Accueil'] : undefined}>
       <h1>{token ? 'Vos dépôts' : 'Voir une pull request par son architecture'}</h1>
-      {token ? null : (
-        <>
-          <p class="lead">
-            Ce qu’elle change dans les modules, les échanges et les classes, plutôt que ligne à ligne.
-          </p>
-          <button class="cta" onClick={() => go('connexion')}>
-            Connecter GitHub
-          </button>
-        </>
-      )}
-      <div class="champ">
-        <label for="recherche">{token ? 'Dépôt ou pull request' : 'Ou ouvrir un dépôt public'}</label>
-        <input
-          id="recherche"
-          type="search"
-          enterkeyhint="go"
-          autocapitalize="off"
-          spellcheck={false}
-          placeholder={token ? 'Filtrer, ou coller une adresse' : 'propriétaire/dépôt, ou une adresse'}
-          value={text}
-          onInput={(e) => setText(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') open();
-          }}
-        />
-      </div>
+      <ReposLead token={token} />
+      <RepoSearch token={token} text={text} setText={setText} open={open} />
       {target ? (
         <button class="cta" onClick={open}>
           Ouvrir
         </button>
       ) : null}
-      {recents.length ? (
-        <section class="liens">
-          <h2>Revues récentes</h2>
-          {recents.slice(0, 5).map((x) => (
-            <Row
-              key={`${x.repo}#${x.number}`}
-              title={x.title}
-              sub={`${x.repo}${x.number ? ` #${x.number}` : ''}, ${ago(x.at)}`}
-              onClick={() => (x.number ? goTarget(x) : goRepo('lire', x.repo))}
-            />
-          ))}
-        </section>
-      ) : null}
-      {token ? (
-        <>
-          <h2>Dépôts</h2>
-          <Pages<Repo>
-            id="depots"
-            read={(p, s) => host.gh.repos(p, s)}
-            none="Ce jeton ne donne accès à aucun dépôt."
-          >
-            {(r) =>
-              shown(r) ? (
-                <Row
-                  key={r.full_name}
-                  title={r.full_name}
-                  sub={[r.language, r.pushed_at && ago(r.pushed_at)].filter(Boolean).join(', ')}
-                  badge={r.private ? 'privé' : undefined}
-                  onClick={() => goRepo('depot', r.full_name)}
-                />
-              ) : null
-            }
-          </Pages>
-        </>
-      ) : null}
-      {host.canDisconnect() ? (
-        <button
-          class="btn"
-          onClick={async () => {
-            await host.disconnect();
-            paint();
-          }}
-        >
-          {host.recents ? 'Se déconnecter et oublier les revues' : 'Se déconnecter'}
-        </button>
-      ) : null}
+      <RecentReviews recents={recents} />
+      <RepoList token={token} shown={shown} />
+      <SignOut />
     </Frame>
   );
+}
+
+function ReposLead({ token }: { token: boolean }) {
+  return token ? null : (
+    <>
+      <p class="lead">
+        Ce qu’elle change dans les modules, les échanges et les classes, plutôt que ligne à ligne.
+      </p>
+      <button class="cta" onClick={() => go('connexion')}>
+        Connecter GitHub
+      </button>
+    </>
+  );
+}
+
+interface RepoSearchProps {
+  token: boolean;
+  text: string;
+  setText: (value: string) => void;
+  open: () => void;
+}
+
+function RepoSearch({ token, text, setText, open }: RepoSearchProps) {
+  return (
+    <div class="champ">
+      <label for="recherche">{token ? 'Dépôt ou pull request' : 'Ou ouvrir un dépôt public'}</label>
+      <input
+        id="recherche"
+        type="search"
+        enterkeyhint="go"
+        autocapitalize="off"
+        spellcheck={false}
+        placeholder={token ? 'Filtrer, ou coller une adresse' : 'propriétaire/dépôt, ou une adresse'}
+        value={text}
+        onInput={(e) => setText(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') open();
+        }}
+      />
+    </div>
+  );
+}
+
+function RecentReviews({ recents }: { recents: Recent[] }) {
+  return recents.length ? (
+    <section class="liens">
+      <h2>Revues récentes</h2>
+      {recents.slice(0, 5).map((x) => (
+        <Row
+          key={`${x.repo}#${x.number}`}
+          title={x.title}
+          sub={`${x.repo}${x.number ? ` #${x.number}` : ''}, ${ago(x.at)}`}
+          onClick={() => (x.number ? goTarget(x) : goRepo('lire', x.repo))}
+        />
+      ))}
+    </section>
+  ) : null;
+}
+
+function RepoList({ token, shown }: { token: boolean; shown: (r: Repo) => boolean }) {
+  return token ? (
+    <>
+      <h2>Dépôts</h2>
+      <Pages<Repo>
+        id="depots"
+        read={(p, s) => host.gh.repos(p, s)}
+        none="Ce jeton ne donne accès à aucun dépôt."
+      >
+        {(r) =>
+          shown(r) ? (
+            <Row
+              key={r.full_name}
+              title={r.full_name}
+              sub={[r.language, r.pushed_at && ago(r.pushed_at)].filter(Boolean).join(', ')}
+              badge={r.private ? 'privé' : undefined}
+              onClick={() => goRepo('depot', r.full_name)}
+            />
+          ) : null
+        }
+      </Pages>
+    </>
+  ) : null;
+}
+
+function SignOut() {
+  return host.canDisconnect() ? (
+    <button
+      class="btn"
+      onClick={async () => {
+        await host.disconnect();
+        paint();
+      }}
+    >
+      {host.recents ? 'Se déconnecter et oublier les revues' : 'Se déconnecter'}
+    </button>
+  ) : null;
 }
 
 function Pulls({ repo }: { repo: string }) {
@@ -628,23 +750,7 @@ function Pulls({ repo }: { repo: string }) {
         Voir l’architecture du dépôt
       </button>
       <h2>Pull requests</h2>
-      <div class="segs" role="group" aria-label="État">
-        {(
-          [
-            ['open', 'Ouvertes'],
-            ['closed', 'Fermées'],
-          ] as const
-        ).map(([k, l]) => (
-          <button
-            key={k}
-            class={`seg${k === state ? ' oui' : ''}`}
-            aria-pressed={k === state}
-            onClick={() => setState(k)}
-          >
-            {l}
-          </button>
-        ))}
-      </div>
+      <StateSwitch state={state} setState={setState} />
       <Pages<Pull>
         key={state}
         id={`${repo}${state}`}
@@ -665,8 +771,43 @@ function Pulls({ repo }: { repo: string }) {
   );
 }
 
+function StateSwitch({
+  state,
+  setState,
+}: {
+  state: 'open' | 'closed';
+  setState: (value: 'open' | 'closed') => void;
+}) {
+  return (
+    <div class="segs" role="group" aria-label="État">
+      {(
+        [
+          ['open', 'Ouvertes'],
+          ['closed', 'Fermées'],
+        ] as const
+      ).map(([k, l]) => (
+        <button
+          key={k}
+          class={`seg${k === state ? ' oui' : ''}`}
+          aria-pressed={k === state}
+          onClick={() => setState(k)}
+        >
+          {l}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- Analyse en cours
-function Run({ q, title, lead, back }: { q: Request; title: string; lead: string; back: [string, string] }) {
+interface RunProps {
+  q: Request;
+  title: string;
+  lead: string;
+  back: [string, string];
+}
+
+function Run({ q, title, lead, back }: RunProps) {
   const far = q.kind === 'distant';
 
   const steps = far
@@ -715,31 +856,51 @@ function Run({ q, title, lead, back }: { q: Request; title: string; lead: string
     <Frame back={back}>
       <h1>{name}</h1>
       <p class="lead">{lead}</p>
-      {failed ? (
-        <>
-          <Problem e={failed.e} retry={() => setAttempt(attempt + 1)} />
-          {failed.kept ? (
-            <button
-              class="btn"
-              onClick={() => location.replace(failed.kept!.url)}
-            >{`Ouvrir la version gardée ${ago(failed.kept.at)}`}</button>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <ol class="suivi">
-            {steps.map((s, k) => (
-              <li key={s} class={k < here ? 'fait' : k === here ? 'ici' : ''}>
-                {k < here ? <Ico name="ok" size={22} /> : <span class="rond" />}
-                {s}
-                {k === here ? <span class="nb">{detail}</span> : null}
-              </li>
-            ))}
-          </ol>
-          <p class="soft">{`Le calcul se fait sur ${host.here}. Le code n’est envoyé nulle part.`}</p>
-        </>
-      )}
+      <Progress
+        failed={failed}
+        setAttempt={setAttempt}
+        attempt={attempt}
+        steps={steps}
+        here={here}
+        detail={detail}
+      />
     </Frame>
+  );
+}
+
+interface ProgressProps {
+  failed: { e: Trouble; kept?: { at: number; url: string } } | undefined;
+  setAttempt: (value: number) => void;
+  attempt: number;
+  steps: string[];
+  here: number;
+  detail: string | undefined;
+}
+
+function Progress({ failed, setAttempt, attempt, steps, here, detail }: ProgressProps) {
+  return failed ? (
+    <>
+      <Problem e={failed.e} retry={() => setAttempt(attempt + 1)} />
+      {failed.kept ? (
+        <button
+          class="btn"
+          onClick={() => location.replace(failed.kept!.url)}
+        >{`Ouvrir la version gardée ${ago(failed.kept.at)}`}</button>
+      ) : null}
+    </>
+  ) : (
+    <>
+      <ol class="suivi">
+        {steps.map((s, k) => (
+          <li key={s} class={k < here ? 'fait' : k === here ? 'ici' : ''}>
+            {k < here ? <Ico name="ok" size={22} /> : <span class="rond" />}
+            {s}
+            {k === here ? <span class="nb">{detail}</span> : null}
+          </li>
+        ))}
+      </ol>
+      <p class="soft">{`Le calcul se fait sur ${host.here}. Le code n’est envoyé nulle part.`}</p>
+    </>
   );
 }
 

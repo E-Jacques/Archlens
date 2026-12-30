@@ -301,21 +301,27 @@ function Aim() {
         <i key={s.key} class="vise" style={rect(s.box)} />
       ))}
       {box ? <i class="cadre" style={rect(box)} /> : null}
-      <div
-        class="viseur-aide"
-        onPointerDown={(e) => e.stopPropagation()}
-        onPointerUp={(e) => e.stopPropagation()}
-      >
-        <span>Cliquez un élément, ou tracez un cadre</span>
-        {remarks().length ? (
-          <button class="btn" onClick={showRemarks}>
-            {n(remarks().length, 'remarque')}
-          </button>
-        ) : null}
-        <button class="btn" onClick={() => comment(false)}>
-          Terminer
+      <AimHelp />
+    </div>
+  );
+}
+
+function AimHelp() {
+  return (
+    <div
+      class="viseur-aide"
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
+    >
+      <span>Cliquez un élément, ou tracez un cadre</span>
+      {remarks().length ? (
+        <button class="btn" onClick={showRemarks}>
+          {n(remarks().length, 'remarque')}
         </button>
-      </div>
+      ) : null}
+      <button class="btn" onClick={() => comment(false)}>
+        Terminer
+      </button>
     </div>
   );
 }
@@ -449,82 +455,13 @@ function List() {
       {all.length ? (
         <ul class="remarques">
           {all.map((r) => (
-            <li key={r.id}>
-              <Aimed of={r.elements} />
-              <p>{r.texte}</p>
-              {r.envoyee?.length ? (
-                <p class="soft">
-                  Publiée{' '}
-                  {r.envoyee.map((u, i) => (
-                    <a key={u} href={u} target="_blank" rel="noopener">
-                      {i ? `, ${i + 1}` : 'sur GitHub'}
-                    </a>
-                  ))}
-                </p>
-              ) : V.pr ? (
-                <p class="soft">{`Ira ${SCOPE[scopeOf(r.elements)]}`}</p>
-              ) : null}
-              <div class="rangee">
-                {r.envoyee?.length ? null : (
-                  <button
-                    class="btn"
-                    onClick={() => {
-                      writing = { targets: r.elements, id: r.id };
-                      list = false;
-                      repaint();
-                    }}
-                  >
-                    Modifier
-                  </button>
-                )}
-                <button
-                  class="btn"
-                  onClick={() => {
-                    saved.remarks = all.filter((x) => x !== r);
-                    void keep();
-                  }}
-                >
-                  Retirer
-                </button>
-              </div>
-            </li>
+            <RemarkRow key={r.id} r={r} all={all} />
           ))}
         </ul>
       ) : (
         <p class="soft">Aucune remarque. Appuyez sur C, puis cliquez un élément.</p>
       )}
-      {all.length ? (
-        <div class="rangee">
-          {V.pr && HOST?.publish && left.length ? (
-            <button class="cta petit" disabled={busy} onClick={() => (sure ? void send() : setSure(true))}>
-              {busy
-                ? 'Publication…'
-                : sure
-                  ? `Confirmer : publier ${n(left.length, 'remarque')} sur la PR #${V.pr.number}`
-                  : 'Publier sur la pull request'}
-            </button>
-          ) : null}
-          {HOST?.remarks ? (
-            <button
-              class={V.pr ? 'btn' : 'cta petit'}
-              onClick={async () => {
-                await keep();
-                if (path)
-                  void copy(
-                    `Lis ${path} et traite mes remarques en suivant son mode d’emploi.`,
-                    'Consigne copiée',
-                  );
-              }}
-            >
-              Copier la consigne pour l’agent
-            </button>
-          ) : null}
-          <button class="btn" onClick={() => store('remarques.json', file(), 'application/json')}>
-            <Ico name="copy" size={18} />
-            Enregistrer le JSON
-          </button>
-        </div>
-      ) : null}
+      <RemarkActions all={all} left={left} busy={busy} sure={sure} send={send} setSure={setSure} />
       {path ? (
         <p class="soft">
           À jour dans <code>{path}</code>
@@ -532,6 +469,94 @@ function List() {
       ) : null}
     </Modal>
   );
+}
+
+function RemarkRow({ r, all }: { r: Remark; all: Remark[] }) {
+  return (
+    <li>
+      <Aimed of={r.elements} />
+      <p>{r.texte}</p>
+      {r.envoyee?.length ? (
+        <p class="soft">
+          Publiée{' '}
+          {r.envoyee.map((u, i) => (
+            <a key={u} href={u} target="_blank" rel="noopener">
+              {i ? `, ${i + 1}` : 'sur GitHub'}
+            </a>
+          ))}
+        </p>
+      ) : V.pr ? (
+        <p class="soft">{`Ira ${SCOPE[scopeOf(r.elements)]}`}</p>
+      ) : null}
+      <div class="rangee">
+        {r.envoyee?.length ? null : (
+          <button
+            class="btn"
+            onClick={() => {
+              writing = { targets: r.elements, id: r.id };
+              list = false;
+              repaint();
+            }}
+          >
+            Modifier
+          </button>
+        )}
+        <button
+          class="btn"
+          onClick={() => {
+            saved.remarks = all.filter((x) => x !== r);
+            void keep();
+          }}
+        >
+          Retirer
+        </button>
+      </div>
+    </li>
+  );
+}
+
+interface RemarkActionsProps {
+  all: Remark[];
+  left: Remark[];
+  busy: boolean;
+  sure: boolean;
+  send: () => Promise<void>;
+  setSure: (value: boolean) => void;
+}
+
+function RemarkActions({ all, left, busy, sure, send, setSure }: RemarkActionsProps) {
+  return all.length ? (
+    <div class="rangee">
+      {V.pr && HOST?.publish && left.length ? (
+        <button class="cta petit" disabled={busy} onClick={() => (sure ? void send() : setSure(true))}>
+          {busy
+            ? 'Publication…'
+            : sure
+              ? `Confirmer : publier ${n(left.length, 'remarque')} sur la PR #${V.pr.number}`
+              : 'Publier sur la pull request'}
+        </button>
+      ) : null}
+      {HOST?.remarks ? (
+        <button
+          class={V.pr ? 'btn' : 'cta petit'}
+          onClick={async () => {
+            await keep();
+            if (path)
+              void copy(
+                `Lis ${path} et traite mes remarques en suivant son mode d’emploi.`,
+                'Consigne copiée',
+              );
+          }}
+        >
+          Copier la consigne pour l’agent
+        </button>
+      ) : null}
+      <button class="btn" onClick={() => store('remarques.json', file(), 'application/json')}>
+        <Ico name="copy" size={18} />
+        Enregistrer le JSON
+      </button>
+    </div>
+  ) : null;
 }
 
 export const Remarks = () => (

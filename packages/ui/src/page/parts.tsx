@@ -230,16 +230,7 @@ export function useDrawer(
 
 export type { Pad };
 
-/** La carte partout, un panneau à côté ou en bas. `id` : la surface n'est redessinée que s'il change. `top` : commandes posées en haut. */
-export function MapScreen({
-  id,
-  draw,
-  top,
-  panel,
-  panelClass = '',
-  label,
-  at = 'aperçu',
-}: {
+interface MapScreenProps {
   id: string;
   draw: (pad: Pad) => Surface;
   top: Kids;
@@ -247,7 +238,10 @@ export function MapScreen({
   panelClass?: string;
   label?: string;
   at?: Stage;
-}) {
+}
+
+/** La carte partout, un panneau à côté ou en bas. `id` : la surface n'est redessinée que s'il change. `top` : commandes posées en haut. */
+export function MapScreen({ id, draw, top, panel, panelClass = '', label, at = 'aperçu' }: MapScreenProps) {
   const zone = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
 
@@ -300,18 +294,24 @@ export function MapScreen({
         <div class="carte-haut" ref={bar}>
           {top}
         </div>
-        <div class="zoom">
-          <button aria-label="Agrandir" onClick={() => ui.map?.zoom(1.5)}>
-            +
-          </button>
-          <button aria-label="Réduire" onClick={() => ui.map?.zoom(1 / 1.5)}>
-            −
-          </button>
-          <button aria-label="Tout voir" title="Tout voir" onClick={() => ui.map?.fit()}>
-            <Ico name="fit" size={22} />
-          </button>
-        </div>
+        <ZoomButtons />
       </section>
+    </div>
+  );
+}
+
+function ZoomButtons() {
+  return (
+    <div class="zoom">
+      <button aria-label="Agrandir" onClick={() => ui.map?.zoom(1.5)}>
+        +
+      </button>
+      <button aria-label="Réduire" onClick={() => ui.map?.zoom(1 / 1.5)}>
+        −
+      </button>
+      <button aria-label="Tout voir" title="Tout voir" onClick={() => ui.map?.fit()}>
+        <Ico name="fit" size={22} />
+      </button>
     </div>
   );
 }
@@ -331,18 +331,15 @@ export function Chooser({ list, text, name }: { list: () => JSX.Element; text: s
   );
 }
 
-/** Une boîte de dialogue ouverte tant que le composant est là. */
-export function Modal({
-  class: cls,
-  label,
-  onClose,
-  children,
-}: {
+interface ModalProps {
   class: string;
   label: string;
   onClose: () => void;
   children: Kids;
-}) {
+}
+
+/** Une boîte de dialogue ouverte tant que le composant est là. */
+export function Modal({ class: cls, label, onClose, children }: ModalProps) {
   const at = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {

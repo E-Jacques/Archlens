@@ -165,96 +165,9 @@ export function Decisions({ focus }: { focus?: string }) {
 
   return (
     <div class="page">
-      {questions.length > 1 ? (
-        <div class="choix-question">
-          <label for="question">Question</label>
-          <select id="question" value={d.q} onChange={(e) => go('decisions', e.currentTarget.value)}>
-            {questions.map((q) => (
-              <option key={q} value={q}>
-                {q}
-              </option>
-            ))}
-          </select>
-        </div>
-      ) : null}
-      <div class="entre">
-        <div class="grow">
-          {free ? (
-            <input
-              class="titre-libre"
-              aria-label="Votre question"
-              placeholder="Quelle est la question ?"
-              value={d.title}
-              onInput={(e) => {
-                const v = e.currentTarget.value;
-
-                change(() => {
-                  d.title = v;
-                });
-              }}
-            />
-          ) : (
-            <h1>{d.q}</h1>
-          )}
-          <p class="lead">Notez chaque option de 1 à 5. Le poids dit combien un critère compte.</p>
-        </div>
-        <button class="cta" onClick={() => save('decision.md', markdown(d, say), 'text/markdown')}>
-          Exporter la fiche de décision
-        </button>
-      </div>
-      <section class="resultat" aria-label="Résultat">
-        {d.options.map((o, i) => {
-          const s = score(d, o);
-
-          return (
-            <div key={i} class={`bloc${i === win ? ' gagne' : ''}`}>
-              <b class="note">
-                {s ? (
-                  <>
-                    {fr(s)}
-                    <span>{' sur 5'}</span>
-                  </>
-                ) : (
-                  <span class="soft">Pas encore notée</span>
-                )}
-              </b>
-              <Block v={s} />
-              <label class="soft" for={`option-${i}`}>{`Option ${i + 1}`}</label>
-              <input
-                id={`option-${i}`}
-                value={o.name}
-                onInput={(e) => {
-                  const v = e.currentTarget.value;
-
-                  change(() => {
-                    o.name = v;
-                  });
-                }}
-              />
-              <div class="tete">{i === win ? <Tag bad>En tête</Tag> : null}</div>
-              {o.pros.length + o.cons.length ? (
-                <ul class="pour">
-                  {o.pros.map((p) => (
-                    <li>
-                      <Ico name="ok" size={16} />
-                      {p}
-                    </li>
-                  ))}
-                  {o.cons.map((p) => (
-                    <li class="soft">
-                      <Ico name="none" size={16} />
-                      {p}
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-              {d.options.length > 2 && free ? (
-                <Link onClick={() => change(() => d.options.splice(i, 1))}>Retirer</Link>
-              ) : null}
-            </div>
-          );
-        })}
-      </section>
+      <QuestionChoice questions={questions} d={d} />
+      <QuestionTitle free={free} d={d} change={change} say={say} />
+      <Results d={d} win={win} change={change} free={free} />
       <p class="conclusion" role="status">
         {say}
       </p>
@@ -265,116 +178,306 @@ export function Decisions({ focus }: { focus?: string }) {
           </Link>
         </p>
       ) : null}
-      <section class="pan criteres">
-        <h2>Critères</h2>
-        {d.criteria.map((c, ci) => {
-          const heavy = (v: number) =>
-            change(() => {
-              c.weight = Math.min(5, Math.max(0, v));
-            });
+      <Criteria d={d} change={change} name={name} setName={setName} add={add} />
+      <Context d={d} change={change} />
+    </div>
+  );
+}
 
-          return (
-            <div key={c.name} class="critere">
-              <div>
-                <b>{c.name}</b>
-                <div class="poids">
-                  <span class="soft">Poids</span>
-                  <button
-                    class="fant"
-                    aria-label={`Moins de poids pour ${c.name}`}
-                    onClick={() => heavy(c.weight - 1)}
-                  >
-                    −
-                  </button>
-                  <b>{c.weight}</b>
-                  <button
-                    class="fant"
-                    aria-label={`Plus de poids pour ${c.name}`}
-                    onClick={() => heavy(c.weight + 1)}
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-              {d.options.map((o, oi) => {
-                const v = o.scores[c.name] ?? 0;
+function QuestionChoice({ questions, d }: { questions: string[]; d: Draft }) {
+  return questions.length > 1 ? (
+    <div class="choix-question">
+      <label for="question">Question</label>
+      <select id="question" value={d.q} onChange={(e) => go('decisions', e.currentTarget.value)}>
+        {questions.map((q) => (
+          <option key={q} value={q}>
+            {q}
+          </option>
+        ))}
+      </select>
+    </div>
+  ) : null;
+}
 
-                return (
-                  <div key={oi} class="note-ligne">
-                    <span class="soft">{o.name}</span>
-                    <div class="entre">
-                      <div class="crans" role="group" aria-label={`${o.name}, ${c.name}`}>
-                        {[1, 2, 3, 4, 5].map((k) => (
-                          <button
-                            key={k}
-                            class={`cran${k <= v ? ' plein' : ''}`}
-                            aria-label={`${k} sur 5`}
-                            aria-pressed={k === v}
-                            onClick={() =>
-                              change(() => {
-                                if (v === k) delete o.scores[c.name];
-                                else o.scores[c.name] = k;
-                              })
-                            }
-                          />
-                        ))}
-                      </div>
-                      <b>{v || '–'}</b>
-                    </div>
-                  </div>
-                );
-              })}
-              <button
-                class="fant"
-                aria-label={`Retirer le critère ${c.name}`}
-                onClick={() => change(() => d.criteria.splice(ci, 1))}
-              >
-                <Ico name="close" size={18} />
-              </button>
-            </div>
-          );
-        })}
-        <div class="ajout">
-          <div>
-            <label for="nouveau-critere">Nouveau critère</label>
-            <input
-              id="nouveau-critere"
-              placeholder="Par exemple : délai de livraison"
-              value={name}
-              onInput={(e) => setName(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') add();
-              }}
+interface QuestionTitleProps {
+  free: boolean;
+  d: Draft;
+  change: (fn: () => void) => void;
+  say: string;
+}
+
+function QuestionTitle({ free, d, change, say }: QuestionTitleProps) {
+  return (
+    <div class="entre">
+      <div class="grow">
+        {free ? (
+          <input
+            class="titre-libre"
+            aria-label="Votre question"
+            placeholder="Quelle est la question ?"
+            value={d.title}
+            onInput={(e) => {
+              const v = e.currentTarget.value;
+
+              change(() => {
+                d.title = v;
+              });
+            }}
+          />
+        ) : (
+          <h1>{d.q}</h1>
+        )}
+        <p class="lead">Notez chaque option de 1 à 5. Le poids dit combien un critère compte.</p>
+      </div>
+      <button class="cta" onClick={() => save('decision.md', markdown(d, say), 'text/markdown')}>
+        Exporter la fiche de décision
+      </button>
+    </div>
+  );
+}
+
+interface ResultsProps {
+  d: Draft;
+  win: number;
+  change: (fn: () => void) => void;
+  free: boolean;
+}
+
+function Results({ d, win, change, free }: ResultsProps) {
+  return (
+    <section class="resultat" aria-label="Résultat">
+      {d.options.map((o, i) => {
+        const s = score(d, o);
+
+        return <OptionResult key={i} i={i} win={win} s={s} o={o} change={change} d={d} free={free} />;
+      })}
+    </section>
+  );
+}
+
+interface OptionResultProps {
+  i: number;
+  win: number;
+  s: number;
+  o: Option;
+  change: (fn: () => void) => void;
+  d: Draft;
+  free: boolean;
+}
+
+function OptionResult({ i, win, s, o, change, d, free }: OptionResultProps) {
+  return (
+    <div class={`bloc${i === win ? ' gagne' : ''}`}>
+      <b class="note">
+        {s ? (
+          <>
+            {fr(s)}
+            <span>{' sur 5'}</span>
+          </>
+        ) : (
+          <span class="soft">Pas encore notée</span>
+        )}
+      </b>
+      <Block v={s} />
+      <label class="soft" for={`option-${i}`}>{`Option ${i + 1}`}</label>
+      <input
+        id={`option-${i}`}
+        value={o.name}
+        onInput={(e) => {
+          const v = e.currentTarget.value;
+
+          change(() => {
+            o.name = v;
+          });
+        }}
+      />
+      <div class="tete">{i === win ? <Tag bad>En tête</Tag> : null}</div>
+      <Pros o={o} />
+      {d.options.length > 2 && free ? (
+        <Link onClick={() => change(() => d.options.splice(i, 1))}>Retirer</Link>
+      ) : null}
+    </div>
+  );
+}
+
+function Pros({ o }: { o: Option }) {
+  return o.pros.length + o.cons.length ? (
+    <ul class="pour">
+      {o.pros.map((p) => (
+        <li>
+          <Ico name="ok" size={16} />
+          {p}
+        </li>
+      ))}
+      {o.cons.map((p) => (
+        <li class="soft">
+          <Ico name="none" size={16} />
+          {p}
+        </li>
+      ))}
+    </ul>
+  ) : null;
+}
+
+interface CriteriaProps {
+  d: Draft;
+  change: (fn: () => void) => void;
+  name: string;
+  setName: (value: string) => void;
+  add: () => void;
+}
+
+function Criteria({ d, change, name, setName, add }: CriteriaProps) {
+  return (
+    <section class="pan criteres">
+      <h2>Critères</h2>
+      {d.criteria.map((c, ci) => {
+        const heavy = (v: number) =>
+          change(() => {
+            c.weight = Math.min(5, Math.max(0, v));
+          });
+
+        return <CriterionRow key={c.name} c={c} heavy={heavy} d={d} change={change} ci={ci} />;
+      })}
+      <NewCriterion name={name} setName={setName} add={add} />
+    </section>
+  );
+}
+
+interface CriterionRowProps {
+  c: { name: string; weight: number };
+  heavy: (v: number) => void;
+  d: Draft;
+  change: (fn: () => void) => void;
+  ci: number;
+}
+
+function CriterionRow({ c, heavy, d, change, ci }: CriterionRowProps) {
+  return (
+    <div class="critere">
+      <Weight c={c} heavy={heavy} />
+      {d.options.map((o, oi) => {
+        const v = o.scores[c.name] ?? 0;
+
+        return <ScoreRow key={oi} o={o} c={c} v={v} change={change} />;
+      })}
+      <button
+        class="fant"
+        aria-label={`Retirer le critère ${c.name}`}
+        onClick={() => change(() => d.criteria.splice(ci, 1))}
+      >
+        <Ico name="close" size={18} />
+      </button>
+    </div>
+  );
+}
+
+function Weight({ c, heavy }: { c: { name: string; weight: number }; heavy: (v: number) => void }) {
+  return (
+    <div>
+      <b>{c.name}</b>
+      <div class="poids">
+        <span class="soft">Poids</span>
+        <button class="fant" aria-label={`Moins de poids pour ${c.name}`} onClick={() => heavy(c.weight - 1)}>
+          −
+        </button>
+        <b>{c.weight}</b>
+        <button class="fant" aria-label={`Plus de poids pour ${c.name}`} onClick={() => heavy(c.weight + 1)}>
+          +
+        </button>
+      </div>
+    </div>
+  );
+}
+
+interface ScoreRowProps {
+  o: Option;
+  c: { name: string; weight: number };
+  v: number;
+  change: (fn: () => void) => void;
+}
+
+function ScoreRow({ o, c, v, change }: ScoreRowProps) {
+  return (
+    <div class="note-ligne">
+      <span class="soft">{o.name}</span>
+      <div class="entre">
+        <div class="crans" role="group" aria-label={`${o.name}, ${c.name}`}>
+          {[1, 2, 3, 4, 5].map((k) => (
+            <button
+              key={k}
+              class={`cran${k <= v ? ' plein' : ''}`}
+              aria-label={`${k} sur 5`}
+              aria-pressed={k === v}
+              onClick={() =>
+                change(() => {
+                  if (v === k) delete o.scores[c.name];
+                  else o.scores[c.name] = k;
+                })
+              }
             />
-          </div>
-          <button class="btn" onClick={add}>
-            Ajouter
-          </button>
+          ))}
         </div>
-      </section>
-      <section class="pan">
-        <label class="gras" for="contexte">
-          Contexte
-        </label>
-        <p class="soft">
-          {'Il ouvre la fiche exportée, un '}
-          <Term of="ADR" />
-          {' à ranger dans le dépôt.'}
-        </p>
-        <textarea
-          class="prose"
-          id="contexte"
-          placeholder="Pourquoi se poser la question maintenant ?"
-          value={d.context}
-          onInput={(e) => {
-            const v = e.currentTarget.value;
+        <b>{v || '–'}</b>
+      </div>
+    </div>
+  );
+}
 
-            change(() => {
-              d.context = v;
-            });
+function NewCriterion({
+  name,
+  setName,
+  add,
+}: {
+  name: string;
+  setName: (value: string) => void;
+  add: () => void;
+}) {
+  return (
+    <div class="ajout">
+      <div>
+        <label for="nouveau-critere">Nouveau critère</label>
+        <input
+          id="nouveau-critere"
+          placeholder="Par exemple : délai de livraison"
+          value={name}
+          onInput={(e) => setName(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') add();
           }}
         />
-      </section>
+      </div>
+      <button class="btn" onClick={add}>
+        Ajouter
+      </button>
     </div>
+  );
+}
+
+function Context({ d, change }: { d: Draft; change: (fn: () => void) => void }) {
+  return (
+    <section class="pan">
+      <label class="gras" for="contexte">
+        Contexte
+      </label>
+      <p class="soft">
+        {'Il ouvre la fiche exportée, un '}
+        <Term of="ADR" />
+        {' à ranger dans le dépôt.'}
+      </p>
+      <textarea
+        class="prose"
+        id="contexte"
+        placeholder="Pourquoi se poser la question maintenant ?"
+        value={d.context}
+        onInput={(e) => {
+          const v = e.currentTarget.value;
+
+          change(() => {
+            d.context = v;
+          });
+        }}
+      />
+    </section>
   );
 }
