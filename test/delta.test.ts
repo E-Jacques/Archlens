@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { before, test } from 'node:test';
 import { libraryRepo } from './library.ts';
 import { analyze } from '@archlens/core/analysis/snapshot.ts';
@@ -221,6 +224,105 @@ test('Java et Rust : corps changé, tests internes ignorés', async () => {
     ),
     [],
   );
+});
+
+test('du code exécuté au premier niveau d’un fichier ajouté ou retiré se voit', async () => {
+  const kept = { 'package.json': '{"name":"x"}', 'a.ts': 'export const a = 1;' };
+  const config = { 'db.config.ts': "export default registerAs('db', () => ({ host: 'x' }));" };
+  const start = { 'main.ts': "import { a } from './a';\nstart(a);" };
+
+  const added = await compare(kept, { ...kept, ...config, ...start });
+
+  assert.deepEqual(seen(added), ['ajouté fichier db.config.ts', 'ajouté fichier main.ts']);
+  assert.deepEqual(added.quiet, []);
+  assert.deepEqual(seen(await compare({ ...kept, ...config }, kept)), ['retiré fichier db.config.ts']);
+
+  const barrel = await compare(kept, {
+    ...kept,
+    'index.ts':
+      "'use strict';\nimport { a } from './a';\nexport * from './a';\nexport { a };\nexport default a;",
+  });
+
+  assert.deepEqual(barrel.touches, []);
+  assert.deepEqual(barrel.quiet, [{ path: 'index.ts', why: 'imports et réexports seulement' }]);
+});
+
+test('Rust : un impl écrit loin de son type se voit dans son fichier', async () => {
+  const crate = (body: string, other = '') => ({
+    'Cargo.toml': '[package]\nname="x"',
+    'src/lib.rs': 'mod a;\npub struct S;',
+    'src/a.rs': `use crate::S;\nimpl S { pub fn go(&self) -> u8 { ${body} } }\n${other}`,
+  });
+
+  const parts = (delta: Delta) =>
+    delta.touches.filter((touch) => touch.file === 'src/a.rs').flatMap((touch) => touch.parts);
+
+  const changed = await compare(crate('1'), crate('2'));
+
+  assert.deepEqual(seen(changed), ['modifié fichier a.rs', 'modifié struct S']);
+  assert.deepEqual(parts(changed), [{ status: 'modifié', text: 'implémentation de S' }]);
+  assert.deepEqual(changed.quiet, []);
+
+  // Le type vient d'une autre crate : ce fichier est le seul endroit où le changement peut se lire.
+  const foreign = (body: string) => crate('1', `impl Go for Vec<u8> { fn go(&self) -> u8 { ${body} } }`);
+
+  assert.deepEqual(parts(await compare(foreign('1'), foreign('2'))), [
+    { status: 'modifié', text: 'implémentation de Vec' },
+  ]);
+
+  const comment = await compare(crate('1'), crate('/* un */ 1'));
+
+  assert.deepEqual(comment.touches, []);
+  assert.deepEqual(comment.quiet, [{ path: 'src/a.rs', why: 'commentaires, imports ou mise en forme' }]);
+
+  const before = { 'Cargo.toml': '[package]\nname="x"', 'src/lib.rs': 'pub struct S;' };
+
+  assert.deepEqual(seen(await compare(before, crate('1'))), ['ajouté fichier a.rs', 'modifié struct S']);
+});
+
+test('Rust : les fichiers de tests sont rangés avec les tests, pas une commande « test »', async () => {
+  const kept = { 'Cargo.toml': '[package]\nname="x"', 'src/lib.rs': 'pub struct S;' };
+
+  const delta = await compare(kept, {
+    ...kept,
+    'src/tests.rs': 'fn aide() {}',
+    'src/api_tests.rs': 'fn aide() {}',
+    'src/api_test.rs': 'fn aide() {}',
+    'src/test.rs': 'pub fn run() {}',
+  });
+
+  assert.deepEqual(seen(delta), ['ajouté fonction run']);
+
+  assert.deepEqual(
+    delta.quiet.map((quiet) => quiet.why),
+    ['test', 'test', 'test'],
+  );
+});
+
+test('première branche d’un dépôt : la base sans code donne une revue où tout est ajouté', () => {
+  const repo = folder({ 'README.md': 'x' });
+
+  const git = (...argumentList: string[]) =>
+    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...argumentList], { cwd: repo });
+
+  git('init', '-q', '-b', 'main');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  git('checkout', '-qb', 'feature');
+  writeFileSync(path.join(repo, 'a.ts'), 'export class A {}');
+  git('add', '.');
+  git('commit', '-qm', 'code');
+
+  const result = cli(['review', '--base', 'main', '--head', 'feature', '-f', 'json', '--quiet'], repo);
+
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(seen((JSON.parse(result.out) as View).review!.delta), ['ajouté class A']);
+
+  // Rien à lire dans la branche elle-même : l'erreur reste.
+  const empty = cli(['review', '--base', 'feature', '--head', 'main', '--direct', '--quiet'], repo);
+
+  assert.notEqual(empty.code, 0);
+  assert.match(empty.err, /Aucun fichier TypeScript, Rust ou Java/);
 });
 
 test('Capacitor : un module généré, écarté de git, n’est pas un manque', async () => {

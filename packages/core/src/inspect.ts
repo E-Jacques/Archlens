@@ -54,7 +54,7 @@ export async function inspect(
     else throw new UserError(text);
   }
 
-  const snapshot = base && (await analyze(base.tree, otherOptions));
+  const snapshot = base && (await analyze(base.tree, { ...otherOptions, allowEmpty: true }));
   const otherSnapshot = await analyze(head, otherOptions);
 
   otherSnapshot.warnings.push(...missing, ...(options.warnings ?? []));
