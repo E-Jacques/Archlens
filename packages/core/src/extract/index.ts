@@ -16,6 +16,8 @@ const JAVA_INFO_FILE = /(package|module)-info\.java$/;
 const TEST_FOLDER = /(^|\/)(src\/(test|it|integrationTest)|tests?|__tests__|__mocks__|e2e|benches)\//;
 const TS_TEST_FILE = /\.(test|spec|e2e-spec|stories)\.[cm]?tsx?$/;
 const JAVA_TEST_FILE = /(Test|Tests|IT)\.java$/;
+/** `test.rs` seul reste du code : c'est souvent une commande « test ». */
+const RUST_TEST_FILE = /(^|\/)(tests|\w+_tests?)\.rs$/;
 
 const EXTRACT: Record<Grammar, (path: string, root: SyntaxNode) => FileFacts> = {
   java: extractJava,
@@ -65,7 +67,7 @@ export const languageOf = (file: string): Language | undefined => {
 };
 
 export const isTest = (file: string): boolean =>
-  TEST_FOLDER.test(file) || TS_TEST_FILE.test(file) || JAVA_TEST_FILE.test(file);
+  TEST_FOLDER.test(file) || TS_TEST_FILE.test(file) || JAVA_TEST_FILE.test(file) || RUST_TEST_FILE.test(file);
 
 export async function extract(file: string, source: string): Promise<FileFacts> {
   const grammar = grammarOf(file)!;

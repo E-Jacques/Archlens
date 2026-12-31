@@ -223,6 +223,8 @@ export interface FileFacts {
   lines: number;
   /** Empreinte du code hors types, fonctions, constantes et imports. */
   code?: string;
+  /** Du code s'exécute au premier niveau : un appel, un `export default` calculé, une macro. */
+  runsAtTop?: boolean;
   hasSyntaxErrors: boolean;
 }
 

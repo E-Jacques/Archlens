@@ -39,6 +39,8 @@ const NON_CODE_SCOPE = /^(parent|bom|references)$/;
 export interface AnalyzeOptions {
   includeTests?: boolean;
   exclude?: RegExp[];
+  /** Une base sans code encore : tout ce qu'apporte la branche est nouveau. */
+  allowEmpty?: boolean;
   onProgress?: (message: string) => void;
 }
 
@@ -500,7 +502,7 @@ async function readFiles({ all, options, tree, warnings, workspace }: ReadFilesI
         workspace.projects.find((project) => project.id === file.project)!,
         true,
       );
-  if (!files.length)
+  if (!files.length && !options.allowEmpty)
     throw new UserError(
       `Aucun fichier TypeScript, Rust ou Java à analyser dans ${tree.root} (${tree.label}).`,
     );

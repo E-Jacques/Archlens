@@ -1,3 +1,4 @@
+import { head as headOf } from '../analysis/index.ts';
 import { roleOf } from '../analysis/roles.ts';
 import type {
   EdgeKind,
@@ -12,6 +13,7 @@ import { isSource, isTest } from '../extract/index.ts';
 import { messageSignature, type Review, type FileChange } from './diff.ts';
 import { projectName } from './audit.ts';
 
+const LOOSE_CODE = 'code hors des fonctions et des classes';
 const MAX_NAMES = 4;
 const MAX_ANNOTATION = 80;
 /** Ordre de lecture : ce dont beaucoup dépendent d'abord, puis les routes et les messages. */
@@ -364,6 +366,39 @@ const kindOf = (callable: Callable, path: string) =>
       ? 'hook'
       : 'fonction';
 
+/** Un fichier de code dont rien n'est à montrer : dit pourquoi. */
+const whyNothing = (change: FileChange, first: FileFacts | undefined, second: FileFacts | undefined) =>
+  !first && !second
+    ? 'non analysé'
+    : change.status === 'déplacé'
+      ? 'déplacé tel quel'
+      : change.status === 'modifié'
+        ? 'commentaires, imports ou mise en forme'
+        : 'imports et réexports seulement';
+
+/** Les `impl` Rust d'un type déclaré ailleurs, par type : ce que ce fichier lui apporte. */
+function distantImplementations(file: FileFacts | undefined): Map<string, string> {
+  const here = new Set(file?.types.map((type) => type.name));
+  const out = new Map<string, string>();
+
+  for (const implementation of file?.implementations ?? []) {
+    const name = headOf(implementation.type);
+
+    if (here.has(name)) continue;
+
+    const text = [
+      implementation.trait ?? '',
+      ...implementation.methods.map(
+        (callable) => `${messageSignature(callable)} ${callable.code} ${marks(callable)}`,
+      ),
+    ].join('\n');
+
+    out.set(name, `${out.get(name) ?? ''}\n${text}`);
+  }
+
+  return out;
+}
+
 const POINT = { server: 'route', client: 'appel', publish: 'message émis', subscribe: 'message écouté' };
 
 export function delta(review: Review): Delta {
@@ -526,10 +561,21 @@ class DeltaBuilder {
     this.recordRest(change, file, otherFile, before);
   }
 
-  private recordRest(change: FileChange, first: any, second: any, before: number): void {
+  private recordRest(
+    change: FileChange,
+    first: FileFacts | undefined,
+    second: FileFacts | undefined,
+    before: number,
+  ): void {
     const annotated = this.touches.some(
       (touch) => touch.file === change.path && touch.parts.some((part) => part.text.startsWith('annotation')),
     );
+
+    const nothing = () =>
+      this.touches.length + this.lost.length + this.fresh.length === before &&
+      !this.touches.some((touch) => touch.file === change.path || touch.file === change.from);
+
+    const implementations = this.implementationParts(first, second);
 
     if (first && second && first.code !== second.code && !annotated)
       this.put(
@@ -538,23 +584,34 @@ class DeltaBuilder {
         { name: change.path.split('/').pop()!, line: 1, endLine: 0 },
         'fichier',
         'modifié',
-        [{ status: 'modifié', text: 'code hors des fonctions et des classes' }],
+        [{ status: 'modifié', text: LOOSE_CODE }, ...implementations],
       );
-    if (
-      this.touches.length + this.lost.length + this.fresh.length === before &&
-      !this.touches.some((touch) => touch.file === change.path || touch.file === change.from)
-    )
-      this.quiet.push({
-        path: change.path,
-        why:
-          !first && !second
-            ? 'non analysé'
-            : change.status === 'déplacé'
-              ? 'déplacé tel quel'
-              : change.status === 'modifié'
-                ? 'commentaires, imports ou mise en forme'
-                : 'imports et réexports seulement',
-      });
+    else if (implementations.length || (!first !== !second && nothing() && (first ?? second)!.runsAtTop)) {
+      const status = !first ? 'ajouté' : !second ? 'retiré' : 'modifié';
+
+      this.put(
+        (second ?? first)!.path,
+        second ? this.head : this.base,
+        { name: change.path.split('/').pop()!, line: 1, endLine: 0 },
+        'fichier',
+        status,
+        implementations.length ? implementations : [{ status, text: LOOSE_CODE }],
+      );
+    }
+
+    if (nothing()) this.quiet.push({ path: change.path, why: whyNothing(change, first, second) });
+  }
+
+  /** Le détail se lit sur le type ; ici, on dit que ce fichier y participe. */
+  private implementationParts(first: FileFacts | undefined, second: FileFacts | undefined): Part[] {
+    const [was, is] = [distantImplementations(first), distantImplementations(second)];
+
+    return [...new Set([...is.keys(), ...was.keys()])]
+      .filter((name) => was.get(name) !== is.get(name))
+      .map((name) => ({
+        status: !was.has(name) ? 'ajouté' : !is.has(name) ? 'retiré' : 'modifié',
+        text: `implémentation de ${name}`,
+      }));
   }
 
   private recordPlainFile(change: FileChange): void {

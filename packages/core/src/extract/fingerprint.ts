@@ -35,6 +35,18 @@ const ASIDE = [
   'use_declaration',
 ];
 
+const RUNNING = new Set([
+  'if_statement',
+  'for_statement',
+  'for_in_statement',
+  'while_statement',
+  'do_statement',
+  'try_statement',
+  'switch_statement',
+  'macro_invocation',
+  'macro_definition',
+]);
+
 /** Même texte pour deux mises en forme du même code. Les chaînes gardent leurs blancs. */
 const squeeze = (text: string): string =>
   text
@@ -123,6 +135,7 @@ export function fingerprint(file: FileFacts, source: string, root: SyntaxNode): 
   for (const type of file.types) sign(type, own(type.methods));
   sign(whole, [...file.types, ...parts]);
   file.code = whole.code;
+  file.runsAtTop = root.namedChildren.some((node) => node !== null && runs(node)) || undefined;
   for (const part of [
     ...parts,
     ...file.types,
@@ -130,6 +143,20 @@ export function fingerprint(file: FileFacts, source: string, root: SyntaxNode): 
     file.top,
   ])
     delete part.span;
+}
+
+/** Une instruction de premier niveau qui fait quelque chose, sans rien déclarer. */
+function runs(node: SyntaxNode): boolean {
+  if (node.type === 'export_statement') {
+    const value = node.childForFieldName('value');
+
+    return value !== null && value.type !== 'identifier';
+  }
+
+  // `'use strict'` n'est qu'une consigne.
+  if (node.type === 'expression_statement') return node.namedChildren[0]?.type !== 'string';
+
+  return RUNNING.has(node.type);
 }
 
 function signRouteHandlers(file: FileFacts, bare: string) {
