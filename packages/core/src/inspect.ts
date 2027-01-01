@@ -4,6 +4,7 @@ import { parseMermaid, type Diagram } from './mermaid/parse.ts';
 import { SEVERITIES, type Finding, type Snapshot } from './model.ts';
 import { buildView, type View } from './report/view.ts';
 import { audit } from './review/audit.ts';
+import { plainChanges } from './review/plain.ts';
 import { review, type Review } from './review/diff.ts';
 import { UserError, type RawChange, type SourceTree } from './source/tree.ts';
 
@@ -67,13 +68,9 @@ export async function inspect(
     return { snapshot: otherSnapshot, findings, view: buildView(otherSnapshot, findings, options.repo) };
   }
 
-  const otherReview = review(
-    snapshot,
-    otherSnapshot,
-    base.changes.filter((change) => !patterns.some((pattern) => pattern.test(change.path))),
-    config,
-    reference,
-  );
+  const changes = base.changes.filter((change) => !patterns.some((pattern) => pattern.test(change.path)));
+  const plain = plainChanges(base.tree, head, changes);
+  const otherReview = review(snapshot, otherSnapshot, changes, config, reference, plain);
 
   return inspectionOf(otherSnapshot, otherReview, options);
 }

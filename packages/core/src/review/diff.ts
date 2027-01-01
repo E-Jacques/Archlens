@@ -21,6 +21,8 @@ import { DEFAULTS, type Config } from '../config.ts';
 import { isSource, isTest } from '../extract/index.ts';
 import type { Diagram } from '../mermaid/parse.ts';
 import type { RawChange } from '../source/tree.ts';
+import { guardsEverything, unguarded } from './guards.ts';
+import type { PlainChange } from './plain.ts';
 import { audit, projectName, type KeyedFinding } from './audit.ts';
 
 /** Part de structure commune à partir de laquelle un doublon devient sérieux. */
@@ -185,8 +187,9 @@ export function review(
   changes: RawChange[],
   config: Config = DEFAULTS,
   reference?: Diagram,
+  plain: Map<string, PlainChange> = new Map(),
 ): Review {
-  return new Reviewer(base, head, changes, config, reference).run();
+  return new Reviewer(base, head, changes, config, reference, plain).run();
 }
 
 const bySeverity = (first: Finding, second: Finding): number =>
@@ -200,6 +203,7 @@ class Reviewer {
   private readonly config: Config;
   private readonly reference: Diagram | undefined;
   private readonly changes: RawChange[];
+  private readonly plain: Map<string, PlainChange>;
   private patterns!: Review['patterns'];
   // ---- Organisation du dépôt
   private added!: TypeDeclaration[];
@@ -236,7 +240,9 @@ class Reviewer {
     changes: RawChange[],
     config: Config = DEFAULTS,
     reference?: Diagram,
+    plain: Map<string, PlainChange> = new Map(),
   ) {
+    this.plain = plain;
     this.head = head;
     this.base = base;
     this.config = config;
@@ -285,6 +291,8 @@ class Reviewer {
     this.comparePatterns();
     this.reportModules();
     this.reportTechs();
+    this.reportUnguarded();
+    this.reportLosses();
     this.reviewAddedTypes();
     this.addAuditFindings();
 
@@ -684,6 +692,44 @@ class Reviewer {
     });
   }
 
+  private reportUnguarded(): void {
+    const moved = new Map(this.types.flatMap((change) => (change.old ? [[change.type.id, change.old]] : [])));
+
+    const everywhere = guardsEverything(this.head.files);
+
+    for (const type of this.head.types) {
+      const old = moved.get(type.id) ?? this.baseTypes.get(type.id);
+
+      for (const { name, at } of old ? unguarded(old, type, everywhere) : [])
+        this.findings.push({
+          rule: 'GARDE-RETIREE',
+          severity: 'haute',
+          title: `${name} n’est plus gardé`,
+          detail: 'La garde posée sur la méthode ou sur sa classe a disparu.',
+          locs: [at],
+          recommendation:
+            'Vérifier qu’une garde globale protège encore cet accès, ou qu’il doit être public.',
+        });
+    }
+  }
+
+  private reportLosses(): void {
+    for (const [file, { losses }] of this.plain)
+      if (losses.length)
+        this.findings.push({
+          rule: 'DONNEES-SUPPRIMEES',
+          severity: 'haute',
+          title: `${file.split('/').pop()} supprime des données`,
+          detail: `${losses
+            .slice(0, MAX_DETAILS)
+            .map((loss) => loss.text)
+            .join(' ; ')}.`,
+          locs: losses.slice(0, MAX_PLACES).map((loss) => ({ file, line: loss.line })),
+          recommendation:
+            'Vérifier que plus rien ne lit ces données, version encore en service comprise, et qu’une sauvegarde existe.',
+        });
+  }
+
   private reviewAddedTypes(): void {
     this.added = this.types.filter((change) => change.status === 'ajouté').map((change) => change.type);
 
@@ -1008,6 +1054,8 @@ class Reviewer {
         otherChange.weight += otherChange.reasons.length;
       }
 
+      otherChange.reasons.push(...this.plainReasons(change.path));
+
       return otherChange;
     }
 
@@ -1026,6 +1074,17 @@ class Reviewer {
     otherChange.impact = otherChange.reasons.length || change.status !== 'modifié' ? 'structure' : 'interne';
 
     return otherChange;
+  }
+
+  /** Une dépendance vers un module du dépôt est déjà dite comme une référence. */
+  private plainReasons(path: string): string[] {
+    const mine = new Set([...this.head.projects, ...this.base.projects].map((project) => project.name));
+
+    return (this.plain.get(path)?.reasons ?? []).filter((reason) => {
+      const [, kind, name] = reason.split(' ');
+
+      return kind !== 'dépendance' || !mine.has(name);
+    });
   }
 
   private explainFunctions(change: RawChange[][number], otherChange: FileChange): void {

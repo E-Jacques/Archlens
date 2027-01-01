@@ -8,6 +8,7 @@ import { analyze } from '@archlens/core/analysis/snapshot.ts';
 import { DiskTree } from '@archlens/node/local.ts';
 import { delta, type Delta } from '@archlens/core/review/delta.ts';
 import { review } from '@archlens/core/review/diff.ts';
+import { plainChanges } from '@archlens/core/review/plain.ts';
 import type { View } from '@archlens/core/report/view.ts';
 import type { RawChange } from '@archlens/core/source/tree.ts';
 import { cli, folder, snapshot, type Files } from './helpers.ts';
@@ -323,6 +324,121 @@ test('première branche d’un dépôt : la base sans code donne une revue où t
 
   assert.notEqual(empty.code, 0);
   assert.match(empty.err, /Aucun fichier TypeScript, Rust ou Java/);
+});
+
+test('une méthode qui change sans changer d’appel montre ses lignes', async () => {
+  const notes = async (first: string, second: string) =>
+    (await compare({ 'a.ts': first }, { 'a.ts': second })).touches[0].parts[0].notes;
+
+  const body = (test: string, extra = '') =>
+    `export function f(age: number) {\n  // ${test}\n  if (${test}) return 1;${extra}\n  return 0;\n}`;
+
+  assert.deepEqual(await notes(body('age >= 18'), body('age < 18')), [
+    '− if (age >= 18) return 1;',
+    '+ if (age < 18) return 1;',
+  ]);
+
+  assert.deepEqual(
+    await notes(
+      body('age > 1'),
+      body('age > 1', '\n  age += 1;\n  age += 2;\n  age += 3;\n  age += 4;\n  age += 5;'),
+    ),
+    ['+ age += 1;', '+ age += 2;', '+ age += 3;', 'et 2 autres lignes'],
+  );
+
+  assert.deepEqual(await notes('export const MAX = 5;', 'export const MAX = 500;'), ['5 → 500']);
+});
+
+test('décorateurs : nommés sur les méthodes et les champs, même si autre chose change', async () => {
+  const entity = (options: string, extra = '') => ({
+    'a.ts': `@Entity() export class U { @Column({ ${options} }) mail!: string; ${extra} }`,
+  });
+
+  const [touch] = (await compare(entity('nullable: true'), entity('nullable: false', 'age!: number;')))
+    .touches;
+
+  assert.deepEqual(touch.parts, [
+    {
+      status: 'modifié',
+      text: 'mail: string',
+      notes: ['+ @Column({ nullable: false })', '− @Column({ nullable: true })'],
+    },
+    { status: 'ajouté', text: 'age: number' },
+  ]);
+});
+
+test('une garde retirée est signalée ; déplacée sur la classe, non', async () => {
+  const controller = (onClass: string, onMethod: string) => ({
+    'package.json': '{"name":"x"}',
+    'a.ts': `${onClass} @Controller('a') export class C { ${onMethod} @Get('b') b(): string { return 'x'; } }`,
+  });
+
+  const rules = async (first: Files, second: Files) =>
+    review(await snapshot(first), await snapshot(second), []).findings.map((finding) => finding.rule);
+
+  const guard = '@UseGuards(AdminGuard)';
+
+  assert.deepEqual(await rules(controller('', guard), controller('', '')), ['GARDE-RETIREE']);
+  assert.deepEqual(await rules(controller(guard, ''), controller('', '')), ['GARDE-RETIREE']);
+  assert.deepEqual(await rules(controller(guard, ''), controller(guard, '@Public()')), ['GARDE-RETIREE']);
+  assert.deepEqual(await rules(controller('', guard), controller(guard, '')), []);
+  assert.deepEqual(await rules(controller('', ''), controller('', guard)), []);
+
+  // Une garde globale prend le relais, sauf pour ce qu'on ouvre exprès.
+  const everywhere = {
+    'm.ts':
+      "import { APP_GUARD } from '@nestjs/core';\nexport const p = [{ provide: APP_GUARD, useClass: G }];",
+  };
+
+  assert.deepEqual(await rules(controller('', guard), { ...controller('', ''), ...everywhere }), []);
+
+  assert.deepEqual(await rules(controller('', guard), { ...controller('', '@Public()'), ...everywhere }), [
+    'GARDE-RETIREE',
+  ]);
+});
+
+test('dépendances, variables et SQL : ce qui change est nommé, sans valeur secrète', () => {
+  const before: Files = {
+    'package.json': '{"dependencies":{"a":"1","b":"1"},"devDependencies":{"c":"1"}}',
+    'Cargo.toml': '[dependencies]\nx = "1"\ny = { version = "1", features = ["f"] }',
+    '.env.example': 'HOST=x\nTOKEN=abc',
+    'casse/package.json': '{',
+  };
+
+  const after: Files = {
+    'package.json': '{"dependencies":{"a":"2","d":"1"},"devDependencies":{"c":"1"}}',
+    'Cargo.toml': '[dependencies]\nx = "1"\ny = { version = "1", features = ["f", "g"] }',
+    '.env.example': 'TOKEN=def\nPORT=1',
+    'casse/package.json': '{}',
+    'db/1.sql':
+      "-- DROP TABLE no;\nCREATE TABLE teams (\n  id int\n);\nINSERT INTO t VALUES ('a; DROP TABLE no');\nALTER TABLE t\n  DROP COLUMN c;\nDELETE FROM t WHERE id = 1;",
+    'db/1.down.sql': 'DROP TABLE teams;',
+  };
+
+  const changes = Object.keys(after).map((file): RawChange => ({
+    path: file,
+    status: file in before ? 'modifié' : 'ajouté',
+    added: 1,
+    removed: 1,
+  }));
+
+  const plain = plainChanges(new DiskTree(folder(before)), new DiskTree(folder(after)), changes);
+  const reasons = (file: string) => plain.get(file)?.reasons;
+
+  assert.deepEqual(reasons('package.json'), ['+ dépendance d 1', '− dépendance b 1', '~ dépendance a 1 → 2']);
+  assert.deepEqual(reasons('Cargo.toml'), ['~ dépendance y 1 [f] → 1 [f, g]']);
+  assert.deepEqual(reasons('.env.example'), ['+ variable PORT', '− variable HOST', '~ variable TOKEN']);
+  assert.equal(reasons('casse/package.json'), undefined);
+
+  assert.deepEqual(reasons('db/1.sql'), [
+    '+ CREATE TABLE teams',
+    "+ INSERT INTO t VALUES ('a; DROP TABLE no')",
+    '+ ALTER TABLE t DROP COLUMN c',
+    '+ DELETE FROM t WHERE id = 1',
+  ]);
+
+  assert.deepEqual(plain.get('db/1.sql')!.losses, [{ text: 'ALTER TABLE t DROP COLUMN c', line: 6 }]);
+  assert.deepEqual(plain.get('db/1.down.sql')!.losses, []);
 });
 
 test('Capacitor : un module généré, écarté de git, n’est pas un manque', async () => {
