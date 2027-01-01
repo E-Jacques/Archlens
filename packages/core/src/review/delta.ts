@@ -2,6 +2,7 @@ import { head as headOf } from '../analysis/index.ts';
 import { roleOf } from '../analysis/roles.ts';
 import type {
   EdgeKind,
+  Field,
   Callable,
   InterfacePoint,
   Snapshot,
@@ -16,11 +17,18 @@ import { projectName } from './audit.ts';
 const LOOSE_CODE = 'code hors des fonctions et des classes';
 const MAX_NAMES = 4;
 const MAX_ANNOTATION = 80;
+const MAX_LINE = 110;
+const MAX_LINES = 3;
+const MAX_VALUE = 60;
 /** Ordre de lecture : ce dont beaucoup dépendent d'abord, puis les routes et les messages. */
 const MAX_DEPENDENTS_WEIGHT = 20;
 const CONTRACT_WEIGHT = 5;
 const PLAIN_DATA_WEIGHT = 5;
 
+const BLANKS = /\s+/g;
+const OUTER_BRACES = /^\{([\s\S]*)\}$/;
+const BLOCK_COMMENT = /\/\*[\s\S]*?\*\//g;
+const WORD = /[\w"'`]/;
 const SELF_PREFIX = /^(this|self)\./;
 const SHORT_RECEIVER = /^[\w.]{1,30}$/;
 const INHERITANCE_TEXT = /^(hérite de|réalise) /;
@@ -28,7 +36,6 @@ const VALUE_PREFIX = /^valeur /;
 const TSX_FILE = /\.tsx$/;
 const UPPERCASE_START = /^[A-Z]/;
 const HOOK_NAME = /^use[A-Z]/;
-const ADDED_OR_REMOVED_MARK = /^[+−] /;
 const CHANGE_MARK = /^[+−~] /;
 const INHERITED_TYPE = /^(?:hérite de|réalise) ([\w$.]+)/;
 
@@ -173,8 +180,64 @@ const marks = (callable: Callable) =>
 const same = (first: Callable, second: Callable) =>
   first.code === second.code && marks(first) === marks(second);
 
+type Annotated = { annotations: { text: string }[] };
+
 const label = (callable: Callable) =>
   callable.kind === 'constructor' ? `new ${messageSignature(callable)}` : messageSignature(callable);
+
+const clip = (text: string) => (text.length > MAX_LINE ? `${text.slice(0, MAX_LINE)}…` : text);
+
+const annotationNotes = (first: Annotated, second: Annotated): string[] => {
+  const [was, is] = [first, second].map((item) =>
+    item.annotations.map((annotation) => annotation.text.replace(BLANKS, ' ')).filter(Boolean),
+  );
+
+  return [
+    ...is.filter((text) => !was.includes(text)).map((text) => `+ ${clip(text)}`),
+    ...was.filter((text) => !is.includes(text)).map((text) => `− ${clip(text)}`),
+  ];
+};
+
+/** Les lignes qui diffèrent entre deux corps, sans commentaires ni ponctuation seule. */
+function lineNotes(first: string, second: string): string[] {
+  const linesOf = (body: string) =>
+    body
+      .replace(OUTER_BRACES, '$1')
+      .replace(BLOCK_COMMENT, '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => WORD.test(line) && !line.startsWith('//'));
+
+  const minus = (lines: string[], others: string[]) => {
+    const rest = [...others];
+
+    return lines.filter((line) => {
+      const index = rest.indexOf(line);
+
+      if (index >= 0) rest.splice(index, 1);
+
+      return index < 0;
+    });
+  };
+
+  const [was, is] = [linesOf(first), linesOf(second)];
+  const [less, more] = [minus(was, is), minus(is, was)];
+
+  if (!less.length && !more.length)
+    return was.join('\n') === is.join('\n') ? [] : ['mêmes lignes, dans un autre ordre'];
+
+  const rest = Math.max(0, less.length - MAX_LINES) + Math.max(0, more.length - MAX_LINES);
+
+  return [
+    ...less.slice(0, MAX_LINES).map((line) => `− ${clip(line)}`),
+    ...more.slice(0, MAX_LINES).map((line) => `+ ${clip(line)}`),
+    rest ? `et ${rest} autre${rest > 1 ? 's' : ''} ligne${rest > 1 ? 's' : ''}` : '',
+  ];
+}
+
+/** « 5 → 500 », quand les deux valeurs tiennent sur une ligne. */
+const valueNote = (was: string | undefined, is: string | undefined): string | undefined =>
+  was && is && was !== is && was.length <= MAX_VALUE && is.length <= MAX_VALUE ? `${was} → ${is}` : undefined;
 
 /** Compare des fonctions par signature, puis rapproche par nom celles dont seule la signature a bougé. */
 function functions(first: Callable[], second: Callable[]): { after?: Callable; before?: Callable }[] {
@@ -221,13 +284,26 @@ function functionPart({
   if (!callable || !otherCallable)
     return { status: callable ? 'retiré' : 'ajouté', text: label((otherCallable ?? callable)!) };
 
+  const calls = behaviour(callable, otherCallable);
+
+  const notes = [
+    ...calls,
+    ...annotationNotes(callable, otherCallable),
+    callable.visibility !== otherCallable.visibility
+      ? `visibilité : ${callable.visibility} → ${otherCallable.visibility}`
+      : '',
+    // Les appels ne disent rien : on montre les lignes.
+    ...(calls.length ? [] : lineNotes(callable.body, otherCallable.body)),
+  ].filter(Boolean);
+
   return {
     status: 'modifié',
     text: label(otherCallable),
     notes: [
       messageSignature(callable) !== messageSignature(otherCallable) ? `était ${label(callable)}` : '',
-      ...behaviour(callable, otherCallable),
-      marks(callable) !== marks(otherCallable) ? 'annotations différentes' : '',
+      ...(notes.length || messageSignature(callable) !== messageSignature(otherCallable)
+        ? notes
+        : ['déclaration différente']),
     ].filter(Boolean),
   };
 }
@@ -315,11 +391,21 @@ function compareFields(first: TypeDeclaration, second: TypeDeclaration, fields: 
     const foundField = was.get(field.name);
 
     was.delete(field.name);
-    if (!foundField) fields.push({ status: 'ajouté', text: show(field) });
-    else if (foundField.type !== field.type)
-      fields.push({ status: 'modifié', text: show(field), notes: [`était ${show(foundField)}`] });
-    else if (foundField.initializer !== field.initializer)
-      fields.push({ status: 'modifié', text: show(field), notes: ['valeur initiale différente'] });
+
+    if (!foundField) {
+      fields.push({ status: 'ajouté', text: show(field) });
+      continue;
+    }
+
+    const notes = [
+      foundField.type !== field.type ? `était ${show(foundField)}` : '',
+      foundField.type === field.type && foundField.initializer !== field.initializer
+        ? (valueNote(foundField.initializer, field.initializer) ?? 'valeur initiale différente')
+        : '',
+      ...annotationNotes(foundField, field),
+    ].filter(Boolean);
+
+    if (notes.length) fields.push({ status: 'modifié', text: show(field), notes });
   }
 
   for (const field of was.values()) fields.push({ status: 'retiré', text: show(field) });
@@ -365,6 +451,12 @@ const kindOf = (callable: Callable, path: string) =>
     : HOOK_NAME.test(callable.name)
       ? 'hook'
       : 'fonction';
+
+const constantNotes = (first: Field, second: Field): string[] | undefined => {
+  const note = valueNote(first.initializer, second.initializer);
+
+  return note ? [note] : undefined;
+};
 
 /** Un fichier de code dont rien n'est à montrer : dit pourquoi. */
 const whyNothing = (change: FileChange, first: FileFacts | undefined, second: FileFacts | undefined) =>
@@ -635,8 +727,14 @@ class DeltaBuilder {
       endLine: 1,
       from: change.from,
       parts: change.reasons.map((firstText) => ({
-        status: firstText.startsWith('+') ? 'ajouté' : firstText.startsWith('−') ? 'retiré' : undefined,
-        text: firstText.replace(ADDED_OR_REMOVED_MARK, ''),
+        status: firstText.startsWith('+')
+          ? 'ajouté'
+          : firstText.startsWith('−')
+            ? 'retiré'
+            : firstText.startsWith('~')
+              ? 'modifié'
+              : undefined,
+        text: firstText.replace(CHANGE_MARK, ''),
       })),
       dependents: 0,
     });
@@ -652,7 +750,7 @@ class DeltaBuilder {
       if (!foundField) this.put(change.path, this.head, field, 'constante', 'ajouté', []);
       else if (foundField.code !== field.code)
         this.put(change.path, this.head, field, 'constante', 'modifié', [
-          { status: 'modifié', text: 'valeur' },
+          { status: 'modifié', text: 'valeur', notes: constantNotes(foundField, field) },
         ]);
     }
 

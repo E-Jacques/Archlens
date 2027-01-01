@@ -91,6 +91,16 @@ export const RULES = {
     why: 'Un moyen de communication de plus à exploiter, surveiller et apprendre.',
     ask: 'Une techno déjà en place suffirait-elle ?',
   },
+  'GARDE-RETIREE': {
+    label: 'Garde retirée',
+    why: 'Une route sans garde répond à tout le monde, et rien ne le signale à l’exécution.',
+    ask: 'Cet accès doit-il vraiment être ouvert ?',
+  },
+  'DONNEES-SUPPRIMEES': {
+    label: 'Données supprimées',
+    why: 'Une fois la migration passée, revenir à la version précédente ne rend pas les données.',
+    ask: 'Quelqu’un lit-il encore ces données ?',
+  },
   DOUBLON: {
     label: 'Doublon',
     why: 'Deux versions d’un même concept divergent tôt ou tard. Fréquent quand du code est généré sans vue d’ensemble.',

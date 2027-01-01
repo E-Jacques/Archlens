@@ -93,7 +93,7 @@ Une app ouvre une pull request GitHub et montre son diff d'architecture, avec la
 - **Modules** : Maven (y compris imbriqué), Gradle, Cargo, npm, pnpm, Nx (`project.json`, tags, dépendances implicites, frontières ESLint). Chaque classe est rattachée à son module. Les dépendances non déclarées ou inutiles sont signalées.
 - **Échanges** : Spring, JAX-RS, Feign, Express, NestJS, serveur Node sans framework, fetch, axios, axum, actix, reqwest ; Kafka, RabbitMQ, NATS ; gRPC. Un appel est relié à la route qui le sert, même entre deux langages.
 - **Patterns** : les 23 du GoF, et ceux de l'industrie (hexagonale, clean, couches, atomic design, Feature-Sliced Design, CQRS, event sourcing, DDD, repository, saga, outbox, BFF, etc.). En TypeScript, les variantes écrites en objets et les fonctions qui s'en servent comptent comme des classes. Un cas incertain est rangé dans « Pistes », avec ce qui manque pour en être sûr. Pour les styles d'architecture, les dépendances à contresens sont listées.
-- **Changements** : routes retirées mais encore appelées, contrats modifiés, cycles, doublons, code mal rangé ou sans usage, nouvelles dépendances.
+- **Changements** : routes retirées mais encore appelées, contrats modifiés, cycles, doublons, code mal rangé ou sans usage, nouvelles dépendances entre modules, paquets externes ajoutés ou changés de version (npm, Cargo), instructions des fichiers `.sql`, route qui perd sa garde, migration qui supprime des données.
 
 ## Commandes
 
@@ -130,6 +130,7 @@ Facultatif : `archlens.json` à la racine.
 - Une séquence suit les types écrits dans le code. Un appel dont le type n'est pas lisible (objet littéral, `any`, réflexion) n'apparaît pas ; une interface qui a plusieurs implémentations termine la séquence.
 - Écrans : Angular et React. En React, sont suivis React Router (objets, JSX, `lazy`), TanStack Router (fichiers ou code), les hooks, TanStack Query, SWR, Zustand et `react-hook-form` ; les hooks maison sont suivis jusqu'à la requête. Ne le sont pas : l'état passé par `Context`, Redux, les routes de Next.js, les fichiers `.jsx`, et `react-query-auth`. En Angular, sont suivis les routes (`children`, `loadChildren`, `loadComponent`, gardes, résolveurs, `resources`), les gabarits, `signal`, `computed`, `linkedSignal`, `input`, `resource`, `httpResource`, `toSignal`, le SignalStore de NgRx, et `HttpClient` avec `subscribe` ou `firstValueFrom`. Ne le sont pas : les observables combinés, le Store NgRx classique, une adresse de navigation calculée à l'exécution.
 - La reconnaissance des patterns repose sur des indices de structure et de nommage. Chaque fiche affiche ces indices et un niveau de confiance.
+- Une garde posée autrement que par un décorateur ou une annotation (garde globale, middleware, appel dans le corps) n'est pas suivie. Le SQL écrit dans du code n'est pas lu comme une migration.
 - Les fichiers `.js` ne sont pas analysés. GraphQL, WebSocket et Spring Cloud Stream ne sont pas détectés. Avec RabbitMQ en Java, une file reliée à un exchange n'est pas rapprochée de son émetteur.
 - Un consommateur situé dans un autre dépôt n'est pas visible : un canal « sans abonné ici » peut être normal.
 
