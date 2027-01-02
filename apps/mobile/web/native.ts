@@ -1,8 +1,12 @@
 /** Fourni par MainActivity. C'est la seule partie propre à Android : une app iOS aurait la même à offrir. */
 export interface Native {
-  hasToken(): boolean;
-  setToken(text: string): void;
-  clearToken(): void;
+  /** Les forges connues, en JSON : `[{ kind, url, connected, added }]`. Le jeton n'y est jamais. */
+  forges(): string;
+  /** Ajoute une instance, après l'accord de l'utilisateur. Faux s'il refuse, ou si l'adresse ne va pas. */
+  addForge(kind: string, url: string): boolean;
+  removeForge(id: string): void;
+  setToken(forge: string, text: string): void;
+  clearToken(forge: string): void;
   version(): string;
   busy(on: boolean): void;
   theme(dark: boolean): void;

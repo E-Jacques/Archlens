@@ -1,0 +1,13 @@
+{
+  "name": "@archlens/forges",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Dépôts et demandes de fusion, chez GitHub ou GitLab. Un contrat, un adaptateur par forge ; chaque appli fournit son transport.",
+  "exports": {
+    "./*": "./src/*"
+  },
+  "dependencies": {
+    "@archlens/core": "*"
+  }
+}

@@ -2,6 +2,7 @@ package dev.archlens.mobile;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
@@ -29,8 +30,9 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
-/** Une seule page web, servie depuis l'app. Rien d'autre que GitHub n'est joignable. */
+/** Une seule page web, servie depuis l'app. Rien d'autre que les forges connues n'est joignable. */
 public final class MainActivity extends Activity {
     /** Hôte réservé par Android aux pages embarquées : il n'existe pas sur le réseau. */
     private static final String HOST = "appassets.androidplatform.net", ORIGIN = "https://" + HOST + "/";
@@ -38,6 +40,7 @@ public final class MainActivity extends Activity {
     private static final int SAVE = 1, PICK = 2;
 
     private Vault vault;
+    private Forges forges;
     private FrameLayout root;
     private WebView web;
     private View full;
@@ -49,6 +52,7 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         vault = new Vault(this);
+        forges = new Forges(this, vault);
         root = new FrameLayout(this);
         setContentView(root);
         // La page reste entre les barres du système, et au-dessus du clavier.
@@ -89,7 +93,7 @@ public final class MainActivity extends Activity {
         if (state == null || web.restoreState(state) == null) web.loadUrl(ORIGIN + "index.html" + (state == null ? wanted(getIntent()) : ""));
     }
 
-    /** Texte partagé depuis une autre app : la page y cherche une adresse GitHub. */
+    /** Texte partagé depuis une autre app : la page y cherche une adresse GitHub ou GitLab. */
     private static String wanted(Intent i) {
         String t = i != null && Intent.ACTION_SEND.equals(i.getAction()) ? i.getStringExtra(Intent.EXTRA_TEXT) : null;
         return t == null ? "" : "#ouvrir/" + Uri.encode(t.length() > 2000 ? t.substring(0, 2000) : t);
@@ -138,13 +142,35 @@ public final class MainActivity extends Activity {
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+    /** Pose une question et attend la réponse. À appeler hors du fil de l'interface, comme le sont les appels de la page. */
+    private boolean agreed(String question) {
+        CompletableFuture<Boolean> answer = new CompletableFuture<>();
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) { answer.complete(false); return; }
+            new AlertDialog.Builder(this).setMessage(question)
+                    .setPositiveButton("Lire", (d, w) -> answer.complete(true))
+                    .setNegativeButton("Annuler", null)
+                    .setOnDismissListener(d -> answer.complete(false)).show();
+        });
+        return answer.join();
+    }
     private void launch(Intent i, int request) { try { startActivityForResult(i, request); } catch (ActivityNotFoundException e) { toast("Aucune app ne sait faire cela ici"); } }
 
     /** Ce que la page peut demander à l'app. Elle peut poser ou effacer le jeton, jamais le lire. */
     private final class Bridge {
-        @JavascriptInterface public boolean hasToken() { return vault.get() != null; }
-        @JavascriptInterface public void setToken(String t) { vault.put(t); }
-        @JavascriptInterface public void clearToken() { vault.clear(); }
+        @JavascriptInterface public String forges() { return forges.json(); }
+        @JavascriptInterface public void setToken(String forge, String t) { if (forges.known(forge)) vault.put(forge, t); }
+        @JavascriptInterface public void clearToken(String forge) { vault.clear(forge); }
+        /** Un hôte de plus que la page pourra joindre : c'est l'utilisateur qui l'accorde, pas la page. */
+        @JavascriptInterface public boolean addForge(String kind, String url) {
+            String id = Forges.idOf(kind, url);
+            if (id == null) return false;
+            if (forges.known(id)) return true;
+            if (!agreed("Lire le GitLab de " + id + " ?")) return false;
+            forges.add(id);
+            return true;
+        }
+        @JavascriptInterface public void removeForge(String id) { forges.remove(id); }
         @JavascriptInterface public String version() { return BuildConfig.VERSION_NAME; }
         @JavascriptInterface public void theme(boolean dark) { runOnUiThread(() -> { getPreferences(MODE_PRIVATE).edit().putBoolean("dark", dark).apply(); paint(dark); }); }
         /** L'écran reste allumé pendant une analyse. */
@@ -158,9 +184,9 @@ public final class MainActivity extends Activity {
     private final class Pages extends WebViewClient {
         @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest q) {
             Uri u = q.getUrl();
-            if (!"https".equals(u.getScheme()) || !HOST.equals(u.getHost()) || !"GET".equals(q.getMethod())) return GitHub.reply(403, "text/plain", new HashMap<>(), GitHub.empty());
+            if (!"https".equals(u.getScheme()) || !HOST.equals(u.getHost()) || !"GET".equals(q.getMethod())) return Forges.reply(403, "text/plain", new HashMap<>(), Forges.empty());
             String path = u.toString().substring(ORIGIN.length()).split("#")[0];
-            if (path.startsWith("gh/")) return GitHub.get(path.substring(3), vault.get());
+            if (path.startsWith("forge/")) return forges.get(path.substring(6));
             path = path.split("\\?")[0];
             try {
                 Map<String, String> headers = new HashMap<>();
@@ -168,17 +194,17 @@ public final class MainActivity extends Activity {
                 headers.put("X-Content-Type-Options", "nosniff");
                 String ext = path.substring(path.lastIndexOf('.') + 1);
                 String type = switch (ext) { case "html" -> "text/html"; case "css" -> "text/css"; case "js" -> "text/javascript"; case "wasm" -> "application/wasm"; default -> "application/octet-stream"; };
-                return GitHub.reply(200, type, headers, getAssets().open(path));
+                return Forges.reply(200, type, headers, getAssets().open(path));
             } catch (IOException e) {
-                return GitHub.reply(404, "text/plain", new HashMap<>(), GitHub.empty());
+                return Forges.reply(404, "text/plain", new HashMap<>(), Forges.empty());
             }
         }
 
-        /** Un lien vers GitHub s'ouvre dehors ; tout autre lien est ignoré. */
+        /** Un lien vers une forge connue s'ouvre dehors ; tout autre lien est ignoré. */
         @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest q) {
             Uri u = q.getUrl();
             if ("https".equals(u.getScheme()) && HOST.equals(u.getHost())) return false;
-            if ("https".equals(u.getScheme()) && "github.com".equals(u.getHost())) {
+            if ("https".equals(u.getScheme()) && u.getHost() != null && forges.hosts(u.getHost())) {
                 try { startActivity(new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE)); } catch (ActivityNotFoundException e) { toast("Aucun navigateur sur cet appareil"); }
             }
             return true;

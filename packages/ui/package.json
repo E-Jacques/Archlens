@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@archlens/core": "*",
-    "@archlens/github": "*",
+    "@archlens/forges": "*",
     "@dagrejs/dagre": "^3.1.5",
     "@fontsource-variable/albert-sans": "^5.3.1",
     "mermaid": "^13.0.0",

@@ -4,7 +4,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { libraryRepo } from './library.ts';
-import { run, type GitHubFile } from '@archlens/github/run.ts';
+import { toChange, type GitHubFile } from '@archlens/forges/github.ts';
+import { run } from '@archlens/forges/run.ts';
 import { ArchiveTree } from '@archlens/core/source/archive.ts';
 import { gitChanges } from '@archlens/node/local.ts';
 import { cli, folder } from './helpers.ts';
@@ -44,7 +45,7 @@ test('une pull request lue depuis les archives GitHub donne la même revue que l
     repo: 'library',
     base: { archive: stream(tar(repo, 'main')), label: 'main' },
     head: { archive: stream(tar(repo, 'feature')), label: 'feature' },
-    files,
+    files: files.map(toChange),
     pr: pullRequest,
   });
 

@@ -1,8 +1,8 @@
 /// <reference lib="webworker" />
 import { setGrammars } from '@archlens/core/extract/grammars.ts';
 import { UserError } from '@archlens/core/source/tree.ts';
-import { toJob, type Loaded } from '@archlens/github/client.ts';
-import { run } from '@archlens/github/run.ts';
+import { toJob, type Loaded } from '@archlens/forges/forge.ts';
+import { run } from '@archlens/forges/run.ts';
 
 // Les grammaires sont servies à côté du worker.
 setGrammars({

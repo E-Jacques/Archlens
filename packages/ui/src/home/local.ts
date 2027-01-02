@@ -1,10 +1,11 @@
 // L'accueil de l'application locale : tout passe par le serveur lancé par `archlens`.
-import { gitHub } from '@archlens/github/client.ts';
+import { publicInstances } from '@archlens/forges/registry.ts';
 import { analyse } from '../lib/host.ts';
 import type { Folder } from '../protocol.ts';
-import { startHome } from './home.tsx';
+import { startHome, type HomeAccount } from './home.tsx';
+import { relayed } from './relay.ts';
 
-let account = { connected: false, typed: false };
+let accounts: HomeAccount[] = [];
 
 async function call<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(
@@ -23,24 +24,37 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-const refresh = async (body?: object) => {
-  account = await call('/api/compte', body);
+const refresh = async (path: string, body?: object) => {
+  accounts = await call(path, body);
 };
 
-await refresh().catch(() => {});
+const accountOf = (forge: string) => accounts.find(({ instance }) => instance.id === forge)!;
+
+await refresh('/api/comptes').catch(() => {
+  accounts = publicInstances().map((instance) => ({
+    instance,
+    connected: false,
+    typed: false,
+    added: false,
+  }));
+});
 
 startHome({
-  gitHub: gitHub(
-    (path, signal) => fetch(`/gh/${path}`, { signal, cache: 'no-store' }),
-    () => account.connected,
-  ),
+  accounts: () => accounts,
+  client: (forge) => relayed(accountOf(forge).instance, () => accountOf(forge).connected),
   here: 'cet ordinateur',
-  connected: () => account.connected,
-  canDisconnect: () => account.typed,
-  connect: (token) => refresh({ token }),
-  disconnect: () => refresh({}),
+  setToken: (forge, token) => refresh('/api/comptes', { forge, token }),
+  add: ({ kind, url }) => refresh('/api/forges', { kind, url }),
+  remove: (forge) => refresh('/api/forges', { remove: forge }),
   tokenNote:
-    'Le jeton reste en mémoire tant qu’archlens tourne, et n’est envoyé qu’à GitHub. Pour ne pas le ressaisir, connectez-vous avec « gh auth login ».',
-  folder: () => call<Folder>('/api/dossier'),
+    'Le jeton reste en mémoire tant qu’archlens tourne, et n’est envoyé qu’à cette adresse. Pour ne pas le ressaisir, connectez-vous avec « gh auth login » ou « glab auth login ».',
+  folder: async () => {
+    const folder = await call<Folder>('/api/dossier');
+
+    // Le distant du dossier a pu faire connaître une instance de plus.
+    await refresh('/api/comptes');
+
+    return folder;
+  },
   open: analyse,
 });

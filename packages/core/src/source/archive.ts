@@ -9,7 +9,7 @@ const EXPORT_IGNORE = /\bexport-ignore\b/;
 const KEEP = /(^|\/)(archlens\.json|\.gitignore)$|\.(proto|mmd|mermaid|md)$/;
 const text = new TextDecoder();
 
-/** Dépôt lu dans l'archive `.tar.gz` que GitHub fournit pour un commit : ni disque, ni git. */
+/** Dépôt lu dans l'archive `.tar.gz` que GitHub ou GitLab fournit pour un commit : ni disque, ni git. */
 export class ArchiveTree implements SourceTree {
   label: string;
   root: string;
@@ -31,7 +31,7 @@ export class ArchiveTree implements SourceTree {
           new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>,
         ),
       )) {
-        // GitHub range tout sous un dossier « propriétaire-dépôt-sha ».
+        // Tout est rangé sous un dossier, nommé d'après le dépôt et le commit.
         const path = name.slice(name.indexOf('/') + 1);
 
         if (!path || ALWAYS_SKIP.test(path)) continue;

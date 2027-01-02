@@ -79,6 +79,7 @@ const ABBREVIATIONS = `
 const KEPT_NAMES = `
   loc locs refs refsAdded refsRemoved sig ret decl def lang langs coords ref nx pr
   onlyDependOnLibsWithTags notDependOnLibsWithTags
+  diff_refs
   le fin sur nom d q cx cy k
 `;
 

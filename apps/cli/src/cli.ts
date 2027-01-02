@@ -46,7 +46,7 @@ const HELP = `archlens : comprendre et relire l'architecture d'un dépôt (TypeS
 
 Pour commencer
   archlens [dossier]       Ouvre l'application dans le navigateur : ce dossier, ses branches,
-                           et les pull requests GitHub. Ctrl C pour l'arrêter.
+                           et les pull requests GitHub et GitLab. Ctrl C pour l'arrêter.
 
 Commandes
   analyze [dossier] [--ref <ref>]      Modules, interfaces, patterns, constats

@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -9,23 +8,17 @@ import { pipeline } from 'node:stream/promises';
 import type { Remark } from '@archlens/core/remarks.ts';
 import type { View } from '@archlens/core/report/view.ts';
 import { UserError } from '@archlens/core/source/tree.ts';
-import {
-  allowed,
-  GITHUB_API,
-  gitHub,
-  gitHubHeaders,
-  toJob,
-  Trouble,
-  type GitHub,
-} from '@archlens/github/client.ts';
-import { publish } from '@archlens/github/remarks.ts';
-import { run } from '@archlens/github/run.ts';
+import { toJob, Trouble } from '@archlens/forges/forge.ts';
+import { isForgeKind, isRepo, isToken, providerOf } from '@archlens/forges/registry.ts';
+import { publish } from '@archlens/forges/remarks.ts';
+import { run } from '@archlens/forges/run.ts';
+import { Accounts } from '@archlens/node/accounts.ts';
 import {
   branches,
   compareLocal,
-  gitHubRepo,
   inspectLocal,
   mainBranch,
+  originOf,
   situation,
 } from '@archlens/node/repo.ts';
 import { asset, homeHtml, html } from '@archlens/ui/html.ts';
@@ -40,7 +33,7 @@ const HTTP = {
   forbidden: 403,
   notFound: 404,
   serverError: 500,
-  /** Hors norme : GitHub n'a pas répondu. */
+  /** Hors norme : la forge n'a pas répondu. */
   unreachable: 599,
 };
 
@@ -49,13 +42,20 @@ const ID_LENGTH = 16;
 /** Deux millions d'octets : de quoi envoyer toutes les remarques d'une revue. */
 const MAX_BODY = 2e6;
 const MAX_REQUEST_LENGTH = 500;
-/** Les appels à GitHub passent par ici : le jeton ne quitte pas le terminal. */
-const PROXY_PREFIX = '/gh/';
+/** Les appels aux forges passent par ici, « /forge/gitlab.com/projects… » : les jetons ne quittent pas le terminal. */
+const PROXY_ROUTE = /^\/forge\/([^/?]+)\/(.*)$/;
+
+/** Ce que l'interface a besoin de lire dans une réponse relayée. */
+const KEPT_HEADERS = [
+  'link',
+  'x-ratelimit-remaining',
+  'x-ratelimit-reset',
+  'ratelimit-reset',
+  'content-type',
+];
 
 const COOKIE_SEPARATOR = /;\s*/;
-const TOKEN = /^[\w-]+$/;
 const VIEW_ROUTE = /^GET \/vue\/([0-9a-f]{16})$/;
-const REPOSITORY_NAME = /^[\w.-]+\/[\w.-]+$/;
 
 /** Fichiers fixes de l'accueil, par route. */
 const ASSETS: Record<string, { name: Parameters<typeof asset>[0]; type: string } | undefined> = {
@@ -64,44 +64,8 @@ const ASSETS: Record<string, { name: Parameters<typeof asset>[0]; type: string }
   'GET /home.css': { name: 'home.css', type: 'text/css; charset=utf-8' },
 };
 
-const API = process.env.ARCHLENS_GITHUB_API ?? GITHUB_API;
 const MAX_ARCHIVE = 1e9;
 const KEPT = 12;
-
-/** Le jeton GitHub : l'environnement, puis celui de `gh`, sinon celui saisi dans la page, gardé en mémoire seulement. */
-function account() {
-  let typed: string | undefined;
-  let found: string | undefined;
-  let looked = false;
-
-  const outside = () => {
-    if (!looked) {
-      looked = true;
-      found = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || undefined;
-
-      if (!found) {
-        const result = spawnSync('gh', ['auth', 'token', '--hostname', 'github.com'], {
-          encoding: 'utf8',
-          timeout: 5000,
-        });
-
-        if (result.status === 0) found = result.stdout.trim() || undefined;
-      }
-    }
-
-    return found;
-  };
-
-  return {
-    get: () => typed ?? outside(),
-    set: (text: string | undefined) => {
-      typed = text;
-    },
-    get typed() {
-      return typed !== undefined;
-    },
-  };
-}
 
 export interface App {
   url: string;
@@ -110,7 +74,7 @@ export interface App {
 }
 
 /**
- * L'application locale : l'accueil, les pages d'analyse, un relais en lecture vers GitHub, et les remarques.
+ * L'application locale : l'accueil, les pages d'analyse, un relais en lecture vers GitHub et GitLab, et les remarques.
  * Elle n'écoute que cette machine, et exige une clé tirée au sort : ni un autre site ouvert dans le navigateur, ni un autre utilisateur ne peut lire le dépôt.
  */
 export function serve(
@@ -130,9 +94,8 @@ class LocalServer {
   private readonly root: string;
   private readonly options: { port?: number; exclude?: string[]; includeTests?: boolean };
   private readonly key = randomBytes(KEY_BYTES).toString('base64url');
-  private readonly token = account();
+  private readonly accounts = new Accounts();
   private readonly views = new Map<string, Analysis>();
-  private gitHub!: GitHub;
   private server!: Server;
 
   constructor(root: string, options: { port?: number; exclude?: string[]; includeTests?: boolean } = {}) {
@@ -141,8 +104,6 @@ class LocalServer {
   }
 
   async run(): Promise<App> {
-    this.gitHub = gitHub(this.read, () => !!this.token.get());
-
     this.server = createServer((request, response) => {
       this.handle(request, response).catch((error: Error) => {
         if (response.destroyed || response.writableEnded) return;
@@ -184,16 +145,6 @@ class LocalServer {
     };
   }
 
-  private readonly read = async (path: string, signal?: AbortSignal): Promise<Response> => {
-    const text = this.token.get();
-
-    // fetch retire le jeton de lui-même quand GitHub redirige une archive vers un autre hôte.
-    return fetch(API + path, {
-      signal,
-      headers: gitHubHeaders(text),
-    });
-  };
-
   private folder(): Folder {
     const otherSituation = situation(this.root);
 
@@ -208,7 +159,7 @@ class LocalServer {
           ? { kind: 'branche', base: otherSituation.base! }
           : { kind: 'depot' },
       branches: branches(this.root),
-      gitHub: gitHubRepo(this.root),
+      remote: this.accounts.locate(originOf(this.root)),
     };
   }
 
@@ -238,13 +189,14 @@ class LocalServer {
 
     if (request.kind === 'distant') {
       say({ step: 0 });
-      const target = await this.gitHub.target(request.repo, request.number, '', signal);
+      const client = this.accounts.client(request.forge);
+      const target = await client.target(request.repo, request.number, '', signal);
 
       stamp = target.id;
       if (this.views.get(id)?.stamp === stamp) return id;
       say({ step: 1, title: target.title });
 
-      const loaded = await this.gitHub.load(target, {
+      const loaded = await client.load(target, {
         signal,
         max: MAX_ARCHIVE,
         onBytes: (bytes) => say({ step: 1, bytes }),
@@ -383,10 +335,11 @@ class LocalServer {
 
     if (file) return this.send(response, HTTP.ok, file.type, asset(file.name));
     if (route === 'GET /api/dossier') return this.json(response, this.folder());
-    if (route === 'GET /api/compte')
-      return this.json(response, { connected: !!this.token.get(), typed: this.token.typed });
+    if (route === 'GET /api/comptes') return this.json(response, this.accounts.list());
 
-    if (route === 'POST /api/compte') return this.setAccount(request, response);
+    if (route === 'POST /api/comptes') return this.setAccount(request, response);
+
+    if (route === 'POST /api/forges') return this.setForge(request, response);
 
     if (route === 'POST /api/analyse') return this.streamAnalysis(request, response);
 
@@ -409,55 +362,60 @@ class LocalServer {
       );
     }
 
-    if (request.method === 'GET' && url.pathname.startsWith(PROXY_PREFIX)) {
-      return this.relay(request, response, text);
-    }
+    const relayed = request.method === 'GET' && PROXY_ROUTE.exec(request.url!);
+
+    if (relayed) return this.relay(decodeURIComponent(relayed[1]), relayed[2], response, text);
 
     this.send(response, HTTP.notFound, text, 'Introuvable.');
   }
 
   private async publishRemarks(otherRequest: IncomingMessage, response: ServerResponse): Promise<void> {
-    // La seule écriture sur GitHub : des commentaires, sur une pull request relue ici, à la version relue.
+    // La seule écriture sur une forge : des commentaires, sur une demande de fusion relue ici, à la version relue.
     const sent = JSON.parse(await body(otherRequest, MAX_BODY)) as {
       request: unknown;
       remarks: Remark[];
       sha?: string;
     };
 
-    const request = parseRequest(sent.request);
+    const request = parseRequest(sent.request, this.accounts);
 
     if (request.kind !== 'distant' || !request.number || !Array.isArray(sent.remarks) || !sent.remarks.length)
       throw new UserError('Demande incomplète.');
-    if (!this.token.get()) throw new UserError('Connectez-vous à GitHub depuis l’accueil pour publier.');
 
-    const write = (path: string, error: unknown) =>
-      fetch(API + path, {
-        method: 'POST',
-        body: JSON.stringify(error),
-        headers: { ...gitHubHeaders(this.token.get()), 'content-type': 'application/json' },
-      });
+    const provider = providerOf(this.accounts.instance(request.forge).kind);
+
+    if (!this.accounts.transport(request.forge).connected())
+      throw new UserError(`Connectez-vous à ${provider.name} depuis l’accueil pour publier.`);
 
     return this.json(
       response,
-      await publish(this.gitHub, write, request.repo, request.number, sent.remarks, sent.sha),
+      await publish(
+        provider,
+        this.accounts.client(request.forge),
+        request.repo,
+        request.number,
+        sent.remarks,
+        sent.sha,
+      ),
     );
   }
 
   private async relay(
-    request: IncomingMessage,
+    forge: string,
+    path: string,
     response: ServerResponse,
     text: 'text/plain; charset=utf-8',
   ): Promise<void> {
-    const path = request.url!.slice(PROXY_PREFIX.length);
+    const known = this.accounts.instances.find((instance) => instance.id === forge);
 
-    if (!allowed(path)) return this.send(response, HTTP.forbidden, text, '');
+    if (!known || !providerOf(known.kind).allowed(path)) return this.send(response, HTTP.forbidden, text, '');
     const stop = new AbortController();
 
     response.on('close', () => stop.abort());
     let otherResponse: Response;
 
     try {
-      otherResponse = await this.read(path, stop.signal);
+      otherResponse = await this.accounts.transport(forge).read(path, stop.signal);
     } catch {
       if (!response.destroyed) this.send(response, HTTP.unreachable, text, '');
 
@@ -465,8 +423,8 @@ class LocalServer {
     }
 
     const kept = Object.fromEntries(
-      ['link', 'x-ratelimit-remaining', 'x-ratelimit-reset', 'content-type'].flatMap((host) =>
-        otherResponse.headers.has(host) ? [[host, otherResponse.headers.get(host)!]] : [],
+      KEPT_HEADERS.flatMap((name) =>
+        otherResponse.headers.has(name) ? [[name, otherResponse.headers.get(name)!]] : [],
       ),
     );
 
@@ -482,12 +440,10 @@ class LocalServer {
         response,
       );
     else response.end();
-
-    return;
   }
 
   private async streamAnalysis(otherRequest: IncomingMessage, response: ServerResponse): Promise<void> {
-    const request = parseRequest(JSON.parse(await body(otherRequest)));
+    const request = parseRequest(JSON.parse(await body(otherRequest)), this.accounts);
     const stop = new AbortController();
 
     response.on('close', () => stop.abort());
@@ -511,13 +467,24 @@ class LocalServer {
   }
 
   private async setAccount(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const { token: error } = JSON.parse(await body(request)) as { token?: unknown };
+    const { forge, token } = JSON.parse(await body(request)) as { forge: string; token?: unknown };
 
-    if (error !== undefined && (typeof error !== 'string' || !TOKEN.test(error)))
-      return this.json(response, { error: 'Jeton invalide.' }, HTTP.badRequest);
-    this.token.set(error);
+    if (token !== undefined && !isToken(token)) throw new UserError('Jeton invalide.');
+    this.accounts.setToken(forge, token);
 
-    return this.json(response, { connected: !!this.token.get(), typed: this.token.typed });
+    return this.json(response, this.accounts.list());
+  }
+
+  /** Ajoute une instance, ou retire celle qu'on a ajoutée. */
+  private async setForge(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const { kind, url, remove } = JSON.parse(await body(request)) as Record<string, unknown>;
+
+    if (typeof remove === 'string') this.accounts.remove(remove);
+    else if (isForgeKind(kind) && providerOf(kind).selfHosted && typeof url === 'string')
+      this.accounts.add(kind, url);
+    else throw new UserError('Demande incomplète.');
+
+    return this.json(response, this.accounts.list());
   }
 }
 
@@ -535,7 +502,7 @@ async function body(request: IncomingMessage, max = 100_000): Promise<string> {
 }
 
 /** Ne garde que les champs attendus : la demande sert aussi de clé de cache. */
-function parseRequest(payload: any): Request {
+function parseRequest(payload: any, accounts: Accounts): Request {
   const reference = (error: unknown) => {
     if (typeof error !== 'string' || !error || error.length > MAX_REQUEST_LENGTH)
       throw new UserError('Demande incomplète.');
@@ -549,13 +516,18 @@ function parseRequest(payload: any): Request {
     return payload.head
       ? { kind: 'branche', base: reference(payload.base), head: reference(payload.head) }
       : { kind: 'branche', base: reference(payload.base) };
+
   if (
     payload?.kind === 'distant' &&
-    REPOSITORY_NAME.test(payload.repo) &&
     (payload.number === undefined || (Number.isInteger(payload.number) && payload.number > 0))
-  )
-    return payload.number
-      ? { kind: 'distant', repo: payload.repo, number: payload.number }
-      : { kind: 'distant', repo: payload.repo };
+  ) {
+    const [forge, repo] = [reference(payload.forge), reference(payload.repo)];
+
+    if (isRepo(accounts.instance(forge).kind, repo))
+      return payload.number
+        ? { kind: 'distant', forge, repo, number: payload.number }
+        : { kind: 'distant', forge, repo };
+  }
+
   throw new UserError('Demande inconnue.');
 }

@@ -12,7 +12,7 @@ export class UserError extends Error {}
 export const MAX_FILE = 1_500_000;
 export const ALWAYS_SKIP = /(^|\/)(node_modules|\.git|target|dist)(\/|$)/;
 
-/** Un fichier changé entre deux versions, tel que git ou GitHub le rapporte. */
+/** Un fichier changé entre deux versions, tel que git ou une forge le rapporte. */
 export interface RawChange {
   path: string;
   from?: string;

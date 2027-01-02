@@ -21,6 +21,7 @@ import {
   type TypeRow,
   type Status,
   type PatternRow,
+  FORGE,
 } from './data.ts';
 import { memberKey, typeKey } from './remarks.tsx';
 import { membersOf, type Member } from './members.ts';
@@ -59,7 +60,6 @@ import { describe, outer, system, ties, type Tie } from './ties.ts';
 import { classOf, umlClasses, VERBED } from './uml.ts';
 
 const MOST = { patterns: 6, labels: 3, modulePatterns: 8 };
-const HEXADECIMAL = 16;
 
 type Point = (typeof points)[number];
 const verb = VERB;
@@ -245,24 +245,19 @@ const ClassesLink = ({ at, count, what }: { at: string; count: number; what: str
   </button>
 );
 
-/** Lien vers le fichier dans la pull request. GitHub repère un fichier par l'empreinte de son chemin. */
-function OnGitHub({ path }: { path: string }) {
-  const [at, setAt] = useState('');
+/** Lien vers le fichier dans la pull request ou la merge request. */
+function OnForge({ path }: { path: string }) {
+  const url = VIEW.pr?.url;
+  const [at, setAt] = useState(url);
 
   useEffect(() => {
-    globalThis.crypto?.subtle
-      ?.digest('SHA-256', new TextEncoder().encode(path))
-      .then((bytes) =>
-        setAt(
-          `#diff-${[...new Uint8Array(bytes)].map((x) => x.toString(HEXADECIMAL).padStart(2, '0')).join('')}`,
-        ),
-      )
-      .catch(() => {});
-  }, [path]);
+    // Sans empreinte possible (page ouverte en http), on garde l'adresse de la demande de fusion.
+    if (url) FORGE.fileUrl(url, path).then(setAt, () => {});
+  }, [url, path]);
 
-  return VIEW.pr ? (
-    <a class="btn" href={`${VIEW.pr.url}/files${at}`} target="_blank" rel="noopener">
-      Lire le code sur GitHub
+  return url ? (
+    <a class="btn" href={at} target="_blank" rel="noopener">
+      {`Lire le code sur ${FORGE.name}`}
       <Icon name="out" size={18} />
     </a>
   ) : null;
@@ -409,7 +404,7 @@ function TouchActions({ id, touch }: { id: string; touch: Touch }) {
           Toute la classe
         </button>
       ) : null}
-      <OnGitHub path={touch.file} />
+      <OnForge path={touch.file} />
     </div>
   );
 }

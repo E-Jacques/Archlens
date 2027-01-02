@@ -11,9 +11,6 @@ const LOCAL_BRANCH = 'refs/heads/';
 const ORIGIN_PREFIX = /^origin\//;
 const REFERENCE_PREFIX = /^refs\/(heads|remotes)\//;
 
-const GITHUB_REMOTE =
-  /^(?:https?:\/\/(?:[^/@]+@)?|ssh:\/\/git@|git@)(?:ssh\.)?github\.com(?::\d+)?[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
-
 const out = (root: string, ...argumentList: string[]) => {
   const result = spawnSync('git', argumentList, { cwd: root });
 
@@ -123,13 +120,9 @@ export function branches(root: string): Branch[] {
   });
 }
 
-/** « propriétaire/dépôt » si le distant est chez GitHub. */
-export function gitHubRepo(root: string): string | undefined {
-  if (!isGitRepo(root)) return undefined;
-  const url = out(root, 'remote', 'get-url', 'origin') ?? '';
-
-  return GITHUB_REMOTE.exec(url)?.[1];
-}
+/** L'adresse du distant, telle que git la connaît. */
+export const originOf = (root: string): string | undefined =>
+  isGitRepo(root) ? out(root, 'remote', 'get-url', 'origin') : undefined;
 
 type Options = Omit<InspectOptions, 'repo'>;
 

@@ -1,7 +1,23 @@
 // L'accueil, commun au téléphone et à l'application locale : choisir quoi regarder, puis suivre l'analyse.
 import { render, type ComponentChild, type ComponentChildren, type RefObject } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { parseTarget, Trouble, type GitHub, type Pull, type Repo } from '@archlens/github/client.ts';
+import {
+  Trouble,
+  type ChangeRequest,
+  type ForgeClient,
+  type ForgeKind,
+  type Instance,
+  type Repo,
+} from '@archlens/forges/forge.ts';
+import {
+  guessInstance,
+  instanceAt,
+  isToken,
+  parseAddress,
+  providerOf,
+  providers,
+  type Address,
+} from '@archlens/forges/registry.ts';
 import { flipTheme, isDark, toast } from '../lib/actions.ts';
 import { Icon } from '../lib/icons.tsx';
 import { ago, installTypo, plain } from '../lib/text.ts';
@@ -14,25 +30,33 @@ const MEGABYTE = 1e6;
 const REFERENCE_PREFIX = /^refs\/(heads|remotes)\//;
 const WORD_SEPARATOR = /[\s/_-]+/;
 const ORIGIN_PREFIX = /^origin\//;
-const TOKEN = /^[\w-]+$/;
 const POSITIVE_INTEGER = /^[1-9]\d*$/;
 
-export interface Recent {
+export interface Recent extends Address {
   title: string;
-  repo: string;
-  number?: number;
   at: number;
+}
+/** Une forge proposée à l'accueil, et l'état du compte. */
+export interface HomeAccount {
+  instance: Instance;
+  connected: boolean;
+  /** Vrai si le jeton a été saisi ici, et peut donc être oublié ici. */
+  typed: boolean;
+  /** Vrai si l'instance a été ajoutée à la main, et peut donc être retirée. */
+  added: boolean;
 }
 /** Ce que chaque appli fournit à l'accueil. */
 export interface HomeHost {
-  gitHub: GitHub;
+  /** Les forges connues, GitHub en tête. */
+  accounts(): HomeAccount[];
+  client(forge: string): ForgeClient;
   /** « ce téléphone » ou « cet ordinateur ». */
   here: string;
-  connected(): boolean;
-  /** Vrai si le jeton a été saisi ici, et peut donc être oublié ici. */
-  canDisconnect(): boolean;
-  connect(token: string): Promise<void>;
-  disconnect(): Promise<void>;
+  /** Pose un jeton, ou l'oublie. */
+  setToken(forge: string, token: string | undefined): Promise<void>;
+  /** Ajoute une instance installée ailleurs. */
+  add(instance: Instance): Promise<void>;
+  remove(forge: string): Promise<void>;
   /** Ce qui arrive au jeton saisi, dit à l'utilisateur. */
   tokenNote: string;
   /** Le dossier ouvert ; absent sur un téléphone. */
@@ -47,18 +71,28 @@ export interface HomeHost {
 type Step = Extract<Message, { step: number }>;
 let host: HomeHost;
 
+const hashOf = (...to: (string | number)[]) => to.map((segment) => encodeURIComponent(segment)).join('/');
+
 const go = (...to: (string | number)[]) => {
-  location.hash = to.map((segment) => encodeURIComponent(segment)).join('/');
+  location.hash = hashOf(...to);
 };
 
-const goTarget = (target: { repo: string; number?: number }) => {
-  const [owner, name] = target.repo.split('/');
+/** Une demande de fusion s'ouvre, un dépôt montre les siennes. */
+const goAddress = ({ forge, repo, number }: Address) =>
+  number ? go('revue', forge, repo, number) : go('depot', forge, repo);
 
-  if (target.number) go('revue', owner, name, target.number);
-  else go('depot', owner, name);
+const accountOf = (forge: string) => host.accounts().find(({ instance }) => instance.id === forge);
+const instances = () => host.accounts().map(({ instance }) => instance);
+const wordsOf = ({ instance }: HomeAccount) => providerOf(instance.kind).words;
+
+/** « GitLab » pour gitlab.com, sinon l'adresse. */
+const nameOf = (instance: Instance) => {
+  const provider = providerOf(instance.kind);
+
+  return instance.url === provider.home ? provider.name : instance.id;
 };
 
-const goRepo = (screen: string, repo: string) => go(screen, ...repo.split('/'));
+const capital = (text: string) => `${text[0].toUpperCase()}${text.slice(1)}`;
 
 const asTrouble = (error: unknown): Trouble =>
   error instanceof Trouble
@@ -132,7 +166,7 @@ const Row = ({
 );
 
 /** Un souci dit ce qui ne va pas, et ce qu'on peut faire. */
-const Problem = ({ trouble, retry }: { trouble: Trouble; retry?: () => void }) => (
+const Problem = ({ trouble, retry, forge }: { trouble: Trouble; retry?: () => void; forge?: string }) => (
   <div class="souci" role="alert">
     <p>{trouble.message}</p>
     {retry ? (
@@ -140,9 +174,9 @@ const Problem = ({ trouble, retry }: { trouble: Trouble; retry?: () => void }) =
         <button class="btn" onClick={retry}>
           Réessayer
         </button>
-        {trouble.kind === 'jeton' ? (
-          <button class="btn" onClick={() => go('connexion')}>
-            {host.connected() ? 'Changer de jeton' : 'Se connecter'}
+        {trouble.kind === 'jeton' && forge ? (
+          <button class="btn" onClick={() => go('connexion', forge)}>
+            {accountOf(forge)?.connected ? 'Changer de jeton' : 'Se connecter'}
           </button>
         ) : null}
       </div>
@@ -150,14 +184,16 @@ const Problem = ({ trouble, retry }: { trouble: Trouble; retry?: () => void }) =
   </div>
 );
 
-/** Une liste lue sur GitHub, page après page. */
+/** Une liste lue chez une forge, page après page. */
 function Pages<T>({
   id,
+  forge,
   read,
   none,
   children,
 }: {
   id: string;
+  forge: string;
   read: (page: number, signal: AbortSignal) => Promise<{ items: T[]; more: boolean }>;
   none: string;
   children: (item: T) => ComponentChildren;
@@ -186,12 +222,13 @@ function Pages<T>({
   return (
     <div class="liens">
       {items.map(children)}
-      <PageState state={state} setPage={setPage} page={page} items={items} none={none} />
+      <PageState forge={forge} state={state} setPage={setPage} page={page} items={items} none={none} />
     </div>
   );
 }
 
 interface PageStateProps {
+  forge: string;
   state: Trouble | 'lecture' | 'suite' | 'fin';
   setPage: (value: { index: number; attempt: number }) => void;
   page: { index: number; attempt: number };
@@ -199,10 +236,10 @@ interface PageStateProps {
   none: string;
 }
 
-function PageState({ state, setPage, page, items, none }: PageStateProps) {
+function PageState({ forge, state, setPage, page, items, none }: PageStateProps) {
   return state === 'lecture' ? (
     <p class="soft" role="status">
-      Lecture sur GitHub…
+      {`Lecture sur ${accountOf(forge) ? nameOf(accountOf(forge)!.instance) : forge}…`}
     </p>
   ) : state === 'suite' ? (
     <button class="btn" onClick={() => setPage({ index: page.index + 1, attempt: 0 })}>
@@ -213,7 +250,7 @@ function PageState({ state, setPage, page, items, none }: PageStateProps) {
       <p class="soft">{none}</p>
     )
   ) : (
-    <Problem trouble={state} retry={() => setPage({ ...page, attempt: page.attempt + 1 })} />
+    <Problem trouble={state} forge={forge} retry={() => setPage({ ...page, attempt: page.attempt + 1 })} />
   );
 }
 
@@ -447,7 +484,7 @@ function FolderHome() {
       <p class="lead">{folder.root}</p>
       <RequestPanel folder={folder} />
       <ComparePanel folder={folder} head={head} setHead={setHead} base={base} setBase={setBase} same={same} />
-      <GitHubPanel folder={folder} />
+      <ForgePanel remote={folder.remote} />
     </Frame>
   );
 }
@@ -529,26 +566,120 @@ function comparisonNote(same: boolean): ComponentChild {
   );
 }
 
-function GitHubPanel({ folder }: { folder: Folder }) {
+function ForgePanel({ remote }: { remote: Address | undefined }) {
+  const account = remote && accountOf(remote.forge);
+
   return (
     <section class="pan bloc-accueil">
-      <h2>GitHub</h2>
-      {folder.gitHub ? (
-        <button class="btn" onClick={() => goRepo('depot', folder.gitHub!)}>
+      <h2>GitHub et GitLab</h2>
+      {account ? (
+        <button class="btn" onClick={() => goAddress(remote)}>
           <Icon name="swap" />
-          {`Pull requests de ${folder.gitHub}`}
+          {`${capital(wordsOf(account).request)}s de ${remote.repo}`}
         </button>
       ) : null}
-      <button class="btn" onClick={() => go('github')}>
+      <button class="btn" onClick={() => go('forge', (account ?? favorite()).instance.id)}>
         <Icon name="search" />
-        {folder.gitHub ? 'Un autre dépôt GitHub' : 'Ouvrir un dépôt GitHub'}
+        {account ? 'Un autre dépôt distant' : 'Ouvrir un dépôt distant'}
       </button>
     </section>
   );
 }
 
-// ---------------------------------------------------------------- GitHub
-function Connect() {
+// ---------------------------------------------------------------- Forges
+/** La forge à montrer d'abord : la première où l'on est connecté. */
+const favorite = () => host.accounts().find((account) => account.connected) ?? host.accounts()[0];
+
+function ForgeSwitch({ here }: { here?: string }) {
+  return (
+    <div class="segs" role="group" aria-label="Forge">
+      {host.accounts().map(({ instance }) => (
+        <button
+          key={instance.id}
+          class={`seg${instance.id === here ? ' oui' : ''}`}
+          aria-pressed={instance.id === here}
+          onClick={() => go('forge', instance.id)}
+        >
+          {nameOf(instance)}
+        </button>
+      ))}
+      <button class={`seg${here ? '' : ' oui'}`} aria-pressed={!here} onClick={() => go('ajouter')}>
+        Auto-hébergé…
+      </button>
+    </div>
+  );
+}
+
+const SELF_HOSTED = providers.filter((provider) => provider.selfHosted);
+
+/** Ajouter une instance installée ailleurs : son adresse d'abord, le jeton ensuite. */
+function AddForge({ typed }: { typed: string | undefined }) {
+  const [kind, setKind] = useState<ForgeKind>(SELF_HOSTED[0].kind);
+  const [text, setText] = useState(typed ?? '');
+  const [problem, setProblem] = useState<Trouble>();
+
+  const add = async () => {
+    try {
+      const instance = instanceAt(kind, text);
+
+      await host.add(instance);
+      go('connexion', instance.id);
+    } catch (error) {
+      setProblem(asTrouble(error));
+    }
+  };
+
+  return (
+    <Frame back={['', 'Accueil']}>
+      <h1>{`Ajouter un ${providerOf(kind).name} auto-hébergé`}</h1>
+      <ForgeSwitch />
+      {SELF_HOSTED.length > 1 ? (
+        <StateSwitch
+          states={SELF_HOSTED.map(({ kind, name }) => ({ id: kind, label: name }))}
+          state={kind}
+          setState={(value) => setKind(value as ForgeKind)}
+        />
+      ) : null}
+      <AddressField text={text} setText={setText} add={add} />
+      {problem ? <Problem trouble={problem} /> : null}
+      <button class="cta" disabled={!text.trim()} onClick={add}>
+        Continuer
+      </button>
+      <p class="soft">{`C’est ${host.here} qui s’y connecte, par votre réseau ou votre VPN.`}</p>
+    </Frame>
+  );
+}
+
+function AddressField({
+  text,
+  setText,
+  add,
+}: {
+  text: string;
+  setText: (value: string) => void;
+  add: () => Promise<void>;
+}) {
+  return (
+    <div class="champ">
+      <label for="adresse">Son adresse</label>
+      <input
+        id="adresse"
+        type="url"
+        autocapitalize="off"
+        spellcheck={false}
+        placeholder="https://gitlab.mon-entreprise.fr"
+        value={text}
+        onInput={(event) => setText(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') void add();
+        }}
+      />
+    </div>
+  );
+}
+
+/** Le jeton saisi, et sa vérification auprès de la forge. Un jeton refusé n'est pas gardé. */
+function useConnection({ instance, connected }: HomeAccount) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Trouble>();
@@ -558,32 +689,47 @@ function Connect() {
     const otherText = text.trim();
 
     if (!otherText || busy) return input.current?.focus();
-    if (!TOKEN.test(otherText))
-      return setProblem(new Trouble('Ce texte ne ressemble pas à un jeton GitHub.'));
+    if (!isToken(otherText)) return setProblem(new Trouble('Ce texte ne ressemble pas à un jeton.'));
     setBusy(true);
-    const had = host.connected();
 
     try {
-      await host.connect(otherText);
+      await host.setToken(instance.id, otherText);
       setText('');
-      const me = await host.gitHub.user();
-
-      toast(`Bonjour ${me.login}`);
-      location.hash = host.folder ? 'github' : '';
+      toast(`Bonjour ${await host.client(instance.id).user()}`);
+      go('forge', instance.id);
     } catch (error) {
       const trouble = asTrouble(error);
 
-      if (!had || trouble.kind === 'jeton') await host.disconnect().catch(() => {});
+      if (!connected || trouble.kind === 'jeton') await host.setToken(instance.id, undefined).catch(() => {});
       setProblem(trouble);
       setBusy(false);
     }
   };
 
+  return { text, setText, busy, problem, input, connect };
+}
+
+function Connect({ account }: { account: HomeAccount }) {
+  const { instance } = account;
+  const { words, token } = providerOf(instance.kind);
+  const { text, setText, busy, problem, input, connect } = useConnection(account);
+  const name = nameOf(instance);
+
   return (
-    <Frame back={[host.folder ? 'github' : '', 'GitHub']}>
-      <h1>Connecter GitHub</h1>
-      <p class="lead">archlens lit vos dépôts et vos pull requests. Il n’y écrit rien.</p>
-      <TokenSteps input={input} text={text} setText={setText} connect={connect} />
+    <Frame back={[hashOf('forge', instance.id), name]}>
+      <h1>{`Connecter ${name}`}</h1>
+      <p class="lead">{`archlens lit vos dépôts et vos ${words.request}s. Il n’y écrit rien.`}</p>
+      <TokenSteps
+        hint={token.hint}
+        input={input}
+        text={text}
+        setText={setText}
+        connect={connect}
+        instance={instance}
+      />
+      {instance.url.startsWith('http:') ? (
+        <p class="soft">Cette adresse est en http : le jeton circulera en clair sur le réseau.</p>
+      ) : null}
       {problem ? <Problem trouble={problem} /> : null}
       <button class="cta" disabled={busy} onClick={connect}>
         Se connecter
@@ -594,16 +740,18 @@ function Connect() {
 }
 
 interface TokenStepsProps {
+  hint: string;
   input: RefObject<HTMLInputElement>;
   text: string;
   setText: (value: string) => void;
   connect: () => Promise<void>;
+  instance: Instance;
 }
 
-function TokenSteps({ input, text, setText, connect }: TokenStepsProps) {
+function TokenSteps({ hint, input, text, setText, connect, instance }: TokenStepsProps) {
   return (
     <ol class="etapes">
-      <TokenHelp />
+      <TokenHelp instance={instance} />
       <li>
         <div class="champ">
           <label for="jeton">Collez-le ici</label>
@@ -612,7 +760,7 @@ function TokenSteps({ input, text, setText, connect }: TokenStepsProps) {
             id="jeton"
             type="password"
             autocomplete="off"
-            placeholder="github_pat_…"
+            placeholder={hint}
             value={text}
             onInput={(event) => setText(event.currentTarget.value)}
             onKeyDown={(event) => {
@@ -625,22 +773,23 @@ function TokenSteps({ input, text, setText, connect }: TokenStepsProps) {
   );
 }
 
-function TokenHelp() {
+function TokenHelp({ instance }: { instance: Instance }) {
+  const { name, token } = providerOf(instance.kind);
+
   return (
     <li>
       <div>
         <p>
-          Créez un jeton limité à la lecture. GitHub s’ouvre avec les bons droits déjà choisis ; il reste à
-          indiquer les dépôts.
+          {`Créez un jeton limité à la lecture. ${name} s’ouvre avec les bons droits déjà choisis ; ${token.steps}.`}
         </p>
         <p>
           <a
             class="lienb"
             target={host.folder ? '_blank' : undefined}
             rel="noopener"
-            href="https://github.com/settings/personal-access-tokens/new?name=archlens&description=Lecture%20des%20d%C3%A9p%C3%B4ts%20et%20des%20pull%20requests&expires_in=90&contents=read&pull_requests=read"
+            href={token.page(instance.url)}
           >
-            Créer le jeton sur GitHub
+            {`Créer le jeton sur ${nameOf(instance)}`}
             <Icon name="out" size={16} />
           </a>
         </p>
@@ -649,11 +798,12 @@ function TokenHelp() {
   );
 }
 
-function Repos() {
+function Repos({ account }: { account: HomeAccount }) {
   const [text, setText] = useState('');
   const [recents, setRecents] = useState<Recent[]>([]);
-  const token = host.connected();
-  const target = parseTarget(text);
+  const { instance, connected } = account;
+  const address = parseAddress(text, instances(), instance);
+  const unknown = address ? undefined : guessInstance(text);
 
   useTask(async (signal) => {
     const items = (await host.recents?.().catch(() => [])) ?? [];
@@ -662,60 +812,66 @@ function Repos() {
   }, []);
 
   const open = () => {
-    if (target) goTarget(target);
-    else if (!token) toast('Écrivez propriétaire/dépôt, ou collez une adresse GitHub');
+    if (address) goAddress(address);
+    else if (unknown) go('ajouter', unknown.url);
+    else if (!connected) toast('Écrivez propriétaire/dépôt, ou collez une adresse');
   };
 
-  const shown = (repo: Repo) => !text || !!target || plain(repo.full_name).includes(plain(text));
+  const shown = (repo: Repo) => !text || !!address || plain(repo.path).includes(plain(text));
 
   return (
     <Frame back={host.folder ? ['', 'Accueil'] : undefined}>
-      <h1>{token ? 'Vos dépôts' : 'Voir une pull request par son architecture'}</h1>
-      <ReposLead token={token} />
-      <RepoSearch token={token} text={text} setText={setText} open={open} />
-      {target ? (
+      <h1>{connected ? 'Vos dépôts' : `Voir une ${wordsOf(account).request} par son architecture`}</h1>
+      {connected ? null : (
+        <p class="lead">
+          Ce qu’elle change dans les modules, les échanges et les classes, plutôt que ligne à ligne.
+        </p>
+      )}
+      <ForgeSwitch here={instance.id} />
+      <ConnectButton account={account} />
+      <RepoSearch account={account} text={text} setText={setText} open={open} />
+      {address || unknown ? (
         <button class="cta" onClick={open}>
-          Ouvrir
+          {address ? 'Ouvrir' : `Ajouter ${unknown!.id}`}
         </button>
       ) : null}
       <RecentReviews recents={recents} />
-      <RepoList token={token} shown={shown} />
-      <SignOut />
+      <RepoList account={account} shown={shown} />
+      <SignOut account={account} />
     </Frame>
   );
 }
 
-function ReposLead({ token }: { token: boolean }) {
-  return token ? null : (
-    <>
-      <p class="lead">
-        Ce qu’elle change dans les modules, les échanges et les classes, plutôt que ligne à ligne.
-      </p>
-      <button class="cta" onClick={() => go('connexion')}>
-        Connecter GitHub
-      </button>
-    </>
+function ConnectButton({ account: { instance, connected } }: { account: HomeAccount }) {
+  return connected ? null : (
+    <button class="cta" onClick={() => go('connexion', instance.id)}>
+      {`Connecter ${nameOf(instance)}`}
+    </button>
   );
 }
 
 interface RepoSearchProps {
-  token: boolean;
+  account: HomeAccount;
   text: string;
   setText: (value: string) => void;
   open: () => void;
 }
 
-function RepoSearch({ token, text, setText, open }: RepoSearchProps) {
+function RepoSearch({ account, text, setText, open }: RepoSearchProps) {
+  const { connected } = account;
+
   return (
     <div class="champ">
-      <label for="recherche">{token ? 'Dépôt ou pull request' : 'Ou ouvrir un dépôt public'}</label>
+      <label for="recherche">
+        {connected ? `Dépôt ou ${wordsOf(account).request}` : 'Ou ouvrir un dépôt public'}
+      </label>
       <input
         id="recherche"
         type="search"
         enterkeyhint="go"
         autocapitalize="off"
         spellcheck={false}
-        placeholder={token ? 'Filtrer, ou coller une adresse' : 'propriétaire/dépôt, ou une adresse'}
+        placeholder={connected ? 'Filtrer, ou coller une adresse' : 'propriétaire/dépôt, ou une adresse'}
         value={text}
         onInput={(event) => setText(event.currentTarget.value)}
         onKeyDown={(event) => {
@@ -727,38 +883,44 @@ function RepoSearch({ token, text, setText, open }: RepoSearchProps) {
 }
 
 function RecentReviews({ recents }: { recents: Recent[] }) {
-  return recents.length ? (
+  // Une revue dont la forge a été retirée ne peut plus être rouverte d'ici.
+  const known = recents.filter((recent) => accountOf(recent.forge)).slice(0, MOST_RECENTS);
+
+  return known.length ? (
     <section class="liens">
       <h2>Revues récentes</h2>
-      {recents.slice(0, MOST_RECENTS).map((recent) => (
+      {known.map((recent) => (
         <Row
-          key={`${recent.repo}#${recent.number}`}
+          key={`${recent.forge} ${recent.repo}#${recent.number}`}
           title={recent.title}
-          subtitle={`${recent.repo}${recent.number ? ` #${recent.number}` : ''}, ${ago(recent.at)}`}
-          onClick={() => (recent.number ? goTarget(recent) : goRepo('lire', recent.repo))}
+          subtitle={`${recent.repo}${recent.number ? ` ${wordsOf(accountOf(recent.forge)!).mark}${recent.number}` : ''}, ${ago(recent.at)}`}
+          onClick={() => (recent.number ? goAddress(recent) : go('lire', recent.forge, recent.repo))}
         />
       ))}
     </section>
   ) : null;
 }
 
-function RepoList({ token, shown }: { token: boolean; shown: (repo: Repo) => boolean }) {
-  return token ? (
+function RepoList({ account, shown }: { account: HomeAccount; shown: (repo: Repo) => boolean }) {
+  const forge = account.instance.id;
+
+  return account.connected ? (
     <>
       <h2>Dépôts</h2>
       <Pages<Repo>
         id="depots"
-        read={(progress, signal) => host.gitHub.repos(progress, signal)}
+        forge={forge}
+        read={(page, signal) => host.client(forge).repos(page, signal)}
         none="Ce jeton ne donne accès à aucun dépôt."
       >
         {(repo) =>
           shown(repo) ? (
             <Row
-              key={repo.full_name}
-              title={repo.full_name}
-              subtitle={[repo.language, repo.pushed_at && ago(repo.pushed_at)].filter(Boolean).join(', ')}
+              key={repo.path}
+              title={repo.path}
+              subtitle={[repo.language, repo.at && ago(repo.at)].filter(Boolean).join(', ')}
               badge={repo.private ? 'privé' : undefined}
-              onClick={() => goRepo('depot', repo.full_name)}
+              onClick={() => go('depot', forge, repo.path)}
             />
           ) : null
         }
@@ -767,46 +929,64 @@ function RepoList({ token, shown }: { token: boolean; shown: (repo: Repo) => boo
   ) : null;
 }
 
-function SignOut() {
-  return host.canDisconnect() ? (
-    <button
-      class="btn"
-      onClick={async () => {
-        await host.disconnect();
-        paint();
-      }}
-    >
-      {host.recents ? 'Se déconnecter et oublier les revues' : 'Se déconnecter'}
-    </button>
-  ) : null;
+function SignOut({ account: { instance, typed, added } }: { account: HomeAccount }) {
+  return (
+    <>
+      {typed ? (
+        <button
+          class="btn"
+          onClick={async () => {
+            await host.setToken(instance.id, undefined);
+            paint();
+          }}
+        >
+          {host.recents ? 'Se déconnecter et oublier ses revues' : 'Se déconnecter'}
+        </button>
+      ) : null}
+      {added ? (
+        <button
+          class="btn"
+          onClick={async () => {
+            await host.remove(instance.id);
+            go('forge', favorite().instance.id);
+          }}
+        >
+          {`Retirer ${nameOf(instance)}`}
+        </button>
+      ) : null}
+    </>
+  );
 }
 
-function Pulls({ repo }: { repo: string }) {
-  const [state, setState] = useState<'open' | 'closed'>('open');
+function Requests({ account, repo }: { account: HomeAccount; repo: string }) {
+  const { words, states } = providerOf(account.instance.kind);
+  const [state, setState] = useState(states[0].id);
+  const forge = account.instance.id;
 
   return (
-    <Frame back={host.folder ? ['github', 'GitHub'] : ['', 'Dépôts']}>
-      <h1>{repo.split('/')[1]}</h1>
+    <Frame back={[hashOf('forge', forge), nameOf(account.instance)]}>
+      <h1>{repo.split('/').at(-1)}</h1>
       <p class="lead">{repo}</p>
-      <button class="btn" onClick={() => goRepo('lire', repo)}>
+      <button class="btn" onClick={() => go('lire', forge, repo)}>
         <Icon name="classes" />
         Voir l’architecture du dépôt
       </button>
-      <h2>Pull requests</h2>
-      <StateSwitch state={state} setState={setState} />
-      <Pages<Pull>
+      <h2>{`${capital(words.request)}s`}</h2>
+      <StateSwitch states={states} state={state} setState={setState} />
+      <Pages<ChangeRequest>
         key={state}
         id={`${repo}${state}`}
-        read={(progress, signal) => host.gitHub.pulls(repo, state, progress, signal)}
-        none={state === 'open' ? 'Aucune pull request ouverte.' : 'Aucune pull request fermée.'}
+        forge={forge}
+        read={(page, signal) => host.client(forge).requests(repo, state, page, signal)}
+        none={states.find(({ id }) => id === state)!.none}
       >
-        {(pull) => (
+        {(request) => (
           <Row
-            key={pull.number}
-            title={pull.title}
-            subtitle={`#${pull.number} de ${pull.user?.login ?? 'compte supprimé'}, ${pull.head.ref} → ${pull.base.ref}, ${ago(pull.updated_at)}`}
-            badge={pull.draft ? 'brouillon' : pull.merged_at ? 'fusionnée' : undefined}
-            onClick={() => goTarget({ repo, number: pull.number })}
+            key={request.number}
+            title={request.title}
+            subtitle={`${words.mark}${request.number} de ${request.author ?? 'compte supprimé'}, ${request.from} → ${request.to}, ${ago(request.at)}`}
+            badge={request.draft ? 'brouillon' : request.merged ? 'fusionnée' : undefined}
+            onClick={() => goAddress({ forge, repo, number: request.number })}
           />
         )}
       </Pages>
@@ -815,25 +995,22 @@ function Pulls({ repo }: { repo: string }) {
 }
 
 function StateSwitch({
+  states,
   state,
   setState,
 }: {
-  state: 'open' | 'closed';
-  setState: (value: 'open' | 'closed') => void;
+  states: readonly { id: string; label: string }[];
+  state: string;
+  setState: (value: string) => void;
 }) {
   return (
     <div class="segs" role="group" aria-label="État">
-      {(
-        [
-          ['open', 'Ouvertes'],
-          ['closed', 'Fermées'],
-        ] as const
-      ).map(([otherState, label]) => (
+      {states.map(({ id, label }) => (
         <button
-          key={otherState}
-          class={`seg${otherState === state ? ' oui' : ''}`}
-          aria-pressed={otherState === state}
-          onClick={() => setState(otherState)}
+          key={id}
+          class={`seg${id === state ? ' oui' : ''}`}
+          aria-pressed={id === state}
+          onClick={() => setState(id)}
         >
           {label}
         </button>
@@ -892,7 +1069,7 @@ function Run({ request, title, lead, back }: RunProps) {
 
   const steps = far
     ? [
-        request.number ? 'Lire la pull request' : 'Lire le dépôt',
+        request.number ? `Lire la ${wordsOf(accountOf(request.forge)!).request}` : 'Lire le dépôt',
         'Télécharger le code',
         'Analyser l’architecture',
       ]
@@ -911,6 +1088,7 @@ function Run({ request, title, lead, back }: RunProps) {
       <h1>{name}</h1>
       <p class="lead">{lead}</p>
       <Progress
+        forge={far ? request.forge : undefined}
         failed={failed}
         setAttempt={setAttempt}
         attempt={attempt}
@@ -923,6 +1101,7 @@ function Run({ request, title, lead, back }: RunProps) {
 }
 
 interface ProgressProps {
+  forge: string | undefined;
   failed: { trouble: Trouble; kept?: { at: number; url: string } } | undefined;
   setAttempt: (value: number) => void;
   attempt: number;
@@ -931,10 +1110,10 @@ interface ProgressProps {
   detail: string | undefined;
 }
 
-function Progress({ failed, setAttempt, attempt, steps, here, detail }: ProgressProps) {
+function Progress({ forge, failed, setAttempt, attempt, steps, here, detail }: ProgressProps) {
   return failed ? (
     <>
-      <Problem trouble={failed.trouble} retry={() => setAttempt(attempt + 1)} />
+      <Problem trouble={failed.trouble} forge={forge} retry={() => setAttempt(attempt + 1)} />
       {failed.kept ? (
         <button
           class="btn"
@@ -976,7 +1155,6 @@ function hashParts(): string[] {
 function folderScreen(name: string, first: string, second: string) {
   const home: [string, string] = ['', 'Accueil'];
 
-  if (name === 'github') return <Repos />;
   if (name === 'comparer' && first)
     return (
       <Run
@@ -999,57 +1177,71 @@ function folderScreen(name: string, first: string, second: string) {
   return <FolderHome />;
 }
 
+/** Un écran qui lit une forge : ses dépôts, ses demandes de fusion, ou l'analyse de l'une d'elles. */
+function forgeScreen(
+  name: string,
+  account: HomeAccount,
+  repo: string | undefined,
+  number: string | undefined,
+) {
+  const { request, mark } = wordsOf(account);
+  const forge = account.instance.id;
+
+  if (name === 'forge') return <Repos key={forge} account={account} />;
+  if (name === 'connexion') return <Connect account={account} />;
+  if (!repo) return undefined;
+  const back: [string, string] = [hashOf('depot', forge, repo), repo.split('/').at(-1)!];
+
+  if (name === 'depot') return <Requests key={`${forge} ${repo}`} account={account} repo={repo} />;
+  if (name === 'revue' && POSITIVE_INTEGER.test(number ?? ''))
+    return (
+      <Run
+        request={{ kind: 'distant', forge, repo, number: Number(number) }}
+        title={`${capital(request)} ${mark}${number}`}
+        lead={repo}
+        back={back}
+      />
+    );
+  if (name === 'lire')
+    return <Run request={{ kind: 'distant', forge, repo }} title={back[1]} lead={repo} back={back} />;
+
+  return undefined;
+}
+
 function Screen() {
-  const [name, first, second, character] = hashParts();
+  const [name, first, second, third] = hashParts();
+  const account = accountOf(first);
 
-  const repo = `${first}/${second}`;
+  if (name === 'ajouter') return <AddForge typed={first} />;
+  const screen = account && forgeScreen(name, account, second, third);
 
-  if (name === 'connexion') return <Connect />;
-  if (name === 'depot' && second) return <Pulls key={repo} repo={repo} />;
-  if (name === 'revue' && second && POSITIVE_INTEGER.test(character ?? ''))
-    return (
-      <Run
-        request={{ kind: 'distant', repo, number: Number(character) }}
-        title={`Pull request #${character}`}
-        lead={repo}
-        back={[`depot/${first}/${second}`, second]}
-      />
-    );
-  if (name === 'lire' && second)
-    return (
-      <Run
-        request={{ kind: 'distant', repo }}
-        title={second}
-        lead={repo}
-        back={[`depot/${first}/${second}`, second]}
-      />
-    );
-
+  if (screen) return screen;
   if (host.folder) return folderScreen(name, first, second);
 
-  return <Repos />;
+  return <Repos account={favorite()} />;
+}
+
+/** Une adresse partagée depuis une autre app : l'écran qui lui correspond. */
+function sharedScreen(text: string): string {
+  const address = parseAddress(text, instances());
+
+  if (address)
+    return address.number
+      ? hashOf('revue', address.forge, address.repo, address.number)
+      : hashOf('depot', address.forge, address.repo);
+  const unknown = guessInstance(text);
+
+  if (unknown) return hashOf('ajouter', unknown.url);
+  toast('Aucune adresse GitHub ou GitLab dans ce texte');
+
+  return '';
 }
 
 function paint(): void {
-  const [name, text] = location.hash.slice(1).split('/', 2);
+  const [name, text] = hashParts();
 
   if (name === 'ouvrir') {
-    // Une adresse partagée depuis une autre app.
-    let target;
-
-    try {
-      target = parseTarget(decodeURIComponent(text ?? ''));
-    } catch {
-      target = undefined;
-    }
-
-    history.replaceState(
-      null,
-      '',
-      target ? `#${target.number ? `revue/${target.repo}/${target.number}` : `depot/${target.repo}`}` : '#',
-    );
-
-    if (!target) toast('Aucune adresse GitHub dans ce texte');
+    history.replaceState(null, '', `#${sharedScreen(text ?? '')}`);
   } else if (name === 'memoire') {
     history.replaceState(null, '', '#');
     toast('Mémoire insuffisante pour ce dépôt');

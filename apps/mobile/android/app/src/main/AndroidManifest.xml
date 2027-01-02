@@ -20,7 +20,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Partager une pull request depuis l'app GitHub ou le navigateur. -->
+            <!-- Partager une pull request depuis l’app GitHub, GitLab ou le navigateur. -->
             <intent-filter android:label="Voir l’architecture">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

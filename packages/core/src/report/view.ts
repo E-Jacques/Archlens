@@ -289,5 +289,11 @@ function changedTypes(review: Review, name: (id: string) => string) {
 }
 
 export type View = ReturnType<typeof buildView> & {
-  pr?: { number: number; title: string; url: string; /** Version relue. */ sha?: string };
+  pr?: {
+    number: number;
+    title: string;
+    url: string;
+    /** Version relue. */ sha?: string;
+    /** Ce qui l'héberge ; GitHub si rien n'est dit. */ forge?: string;
+  };
 };

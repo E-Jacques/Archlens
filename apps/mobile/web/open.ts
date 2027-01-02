@@ -1,18 +1,18 @@
 // Ouvre une revue gardée sur le téléphone dans la page d'archlens, la même que sur ordinateur.
 import type { PageHost } from '@archlens/ui/lib/host.ts';
 import { native, syncTheme } from './native.ts';
-import { shelf } from './shelf.ts';
+import { addressIn, shelf } from './shelf.ts';
 
 const key = decodeURIComponent(location.search.slice(1));
-const repo = key.split('#')[0];
+const { forge, repo } = addressIn(key);
 
 syncTheme();
 native.busy(false);
 
 const host: PageHost = {
-  from: repo.split('/')[1] ?? 'Dépôts',
+  from: repo.split('/').at(-1) || 'Dépôts',
   home: () => {
-    location.href = `index.html#depot/${repo}`;
+    location.href = `index.html#depot/${encodeURIComponent(forge)}/${encodeURIComponent(repo)}`;
   },
   theme: syncTheme,
   save: (name, type, text) => native.save(name, type, text),

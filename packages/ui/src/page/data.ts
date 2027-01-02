@@ -1,4 +1,5 @@
 import type { View } from '@archlens/core/report/view.ts';
+import { providerOf } from '@archlens/forges/registry.ts';
 
 /** Les trois premières gravités demandent une décision ; les autres informent. */
 const DECISIVE_SEVERITIES = 3;
@@ -6,6 +7,8 @@ const DECISIVE_SEVERITIES = 3;
 /** L'analyse, posée dans la page par l'hôte. Une page montre une seule analyse, du début à la fin. */
 export const VIEW = JSON.parse(document.getElementById('data')!.textContent!) as View;
 export const REVIEW = VIEW.review;
+/** D'où vient la demande de fusion : son vocabulaire et ses adresses. */
+export const FORGE = providerOf(VIEW.pr?.forge);
 export type Project = View['projects'][number];
 export type TypeRow = View['types'][number];
 export type FindingRow = View['findings'][number];
