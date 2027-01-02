@@ -1,12 +1,17 @@
 {
-  "name": "archlens-vscode",
-  "displayName": "archlens",
+  "name": "archlens-revue",
+  "displayName": "archlens : revue d'architecture",
   "description": "Relire l'architecture d'une branche ou d'une pull request sans quitter l'éditeur (TypeScript, Angular, React, Rust, Java)",
-  "version": "0.1.0",
-  "publisher": "archlens",
+  "version": "0.3.0",
+  "publisher": "E-Jacques",
   "private": true,
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/E-Jacques/Archlens.git",
+    "directory": "apps/vscode"
+  },
   "engines": {
     "vscode": "^1.101.0"
   },
@@ -58,7 +63,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "package": "node build.mjs && npx --yes @vscode/vsce@4 package --no-dependencies --allow-missing-repository --skip-license -o dist/archlens.vsix"
+    "package": "node build.mjs && npx --yes @vscode/vsce@4 package --no-dependencies -o dist/archlens.vsix"
   },
   "devDependencies": {
     "@archlens/core": "*",

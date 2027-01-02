@@ -6,3 +6,4 @@ dist/
 /apps/mobile/android/.gradle/
 /apps/mobile/android/**/build/
 /apps/mobile/android/local.properties
+*.jks
