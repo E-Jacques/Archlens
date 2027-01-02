@@ -9,9 +9,7 @@ Quand des agents écrivent le code, la revue porte surtout sur sa structure : qu
 Node 22.18 ou plus récent, et git.
 
 ```sh
-cd archlens
-npm install
-npm run build && npm link -w apps/cli     # installe la commande archlens
+npm install -g @e-jacques/archlens     # installe la commande archlens
 ```
 
 Puis, dans n'importe quel dépôt :
@@ -82,11 +80,11 @@ Sur la carte du dépôt, un bloc est un module et un plateau est un système, c'
 
 ## Dans VS Code
 
-`npm run vscode`, puis `code --install-extension apps/vscode/dist/archlens.vsix`. Voir [apps/vscode/](apps/vscode/README.md).
+L'extension `E-Jacques.archlens-revue`, sur le Marketplace et sur Open VSX. Voir [apps/vscode/](apps/vscode/README.md).
 
 ## Sur Android
 
-Une app ouvre une pull request GitHub et montre son diff d'architecture, avec la même page. L'analyse se fait sur le téléphone, en lecture seule. Voir [apps/mobile/](apps/mobile/README.md).
+Une app ouvre une pull request GitHub et montre son diff d'architecture, avec la même page. L'analyse se fait sur le téléphone, en lecture seule. L'APK est joint à chaque [release](https://github.com/E-Jacques/Archlens/releases). Voir [apps/mobile/](apps/mobile/README.md).
 
 ## Ce qui est analysé
 
@@ -152,6 +150,13 @@ Une appli choisit une source (`SourceTree`), appelle `inspect` et donne le résu
 npm test            # tests de bout en bout sur de petits dépôts
 npm run typecheck   # vérifie aussi que core n'utilise rien de Node
 npm start           # l'application depuis les sources
+npm run build && npm link -w apps/cli     # la commande archlens depuis les sources
 ```
 
+La CI refait ces contrôles sur chaque pull request. Pour sortir une version, voir [docs/publier.md](docs/publier.md).
+
 La page embarque [Mermaid](https://mermaid.js.org) (MIT), [Preact](https://preactjs.com) (MIT) et la police [Albert Sans](https://github.com/usted/Albert-Sans) (SIL Open Font License 1.1).
+
+## Licence
+
+[MIT](LICENSE)

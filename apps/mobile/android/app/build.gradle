@@ -1,5 +1,9 @@
 plugins { id 'com.android.application' }
 
+// La version est celle de apps/mobile/package.json. Android n'accepte une mise à jour que si versionCode augmente.
+def version = new groovy.json.JsonSlurper().parse(file('../../package.json')).version
+def (major, minor, patch) = version.tokenize('.')*.toInteger()
+
 // Clé de publication, hors du dépôt : ARCHLENS_KEYSTORE, ARCHLENS_KEYSTORE_PASSWORD, ARCHLENS_KEY_ALIAS.
 def keystore = System.getenv('ARCHLENS_KEYSTORE')
 
@@ -10,8 +14,8 @@ android {
         applicationId 'dev.archlens.mobile'
         minSdk 26
         targetSdk 36
-        versionCode 3
-        versionName '0.3.0'
+        versionCode major * 10000 + minor * 100 + patch
+        versionName version
     }
     signingConfigs {
         if (keystore) release {

@@ -1,0 +1,159 @@
+# Un tag vX.Y.Z crée la release GitHub, puis publie sur npm, le Marketplace VS Code et Open VSX.
+# Les trois registres reconnaissent ce fichier par son nom (OIDC) : aucun jeton à garder. Voir docs/publier.md.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Vérifier la version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Le tag est sur main et porte la version des applis
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME n'est pas sur main"; exit 1; }
+          for app in . apps/cli apps/mobile apps/vscode; do
+            version="v$(jq -r .version "$app/package.json")"
+            [ "$version" = "$GITHUB_REF_NAME" ] || { echo "::error::$app est en $version, le tag est $GITHUB_REF_NAME"; exit 1; }
+          done
+
+  ci:
+    name: CI
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  apk:
+    name: APK signé
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - run: node apps/mobile/build.mjs
+      - name: Construire et signer
+        working-directory: apps/mobile/android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ARCHLENS_KEYSTORE_BASE64 }}
+          ARCHLENS_KEYSTORE_PASSWORD: ${{ secrets.ARCHLENS_KEYSTORE_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "::error::Secret ARCHLENS_KEYSTORE_BASE64 absent, voir docs/publier.md"; exit 1; }
+          export ARCHLENS_KEYSTORE="$RUNNER_TEMP/archlens.jks"
+          trap 'rm -f "$ARCHLENS_KEYSTORE"' EXIT
+          printf %s "$KEYSTORE_BASE64" | base64 -d > "$ARCHLENS_KEYSTORE"
+          ./gradlew --no-daemon assembleRelease
+      - name: Vérifier la signature
+        run: |
+          mkdir -p out
+          cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "out/archlens-${GITHUB_REF_NAME#v}.apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs out/*.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: out/
+          if-no-files-found: error
+
+  github:
+    name: Release GitHub
+    needs: [ci, apk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '{paquets,apk}'
+          merge-multiple: true
+          path: out
+      - name: Créer la release
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum * > SHA256SUMS
+          # Relancer le workflow remplace les fichiers au lieu d'échouer.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" * --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" * --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+          fi
+
+  npm:
+    name: npm
+    needs: github
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: paquets
+      - name: Publier
+        run: |
+          if [ -n "$(npm view "@e-jacques/archlens@${GITHUB_REF_NAME#v}" version 2> /dev/null)" ]; then
+            echo "::notice::Version déjà publiée"
+          else
+            npm publish ./*.tgz --access public
+          fi
+
+  marketplace:
+    name: Marketplace VS Code
+    needs: github
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: paquets
+      - run: npx --yes @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath ./*.vsix
+
+  openvsx:
+    name: Open VSX
+    needs: github
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: paquets
+      - run: npx --yes ovsx@1.5.1 publish --trusted-publishing --skip-duplicate --packagePath ./*.vsix

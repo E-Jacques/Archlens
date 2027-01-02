@@ -1,9 +1,19 @@
 {
-  "name": "archlens",
-  "version": "0.1.0",
-  "private": true,
+  "name": "@e-jacques/archlens",
+  "version": "0.3.0",
   "type": "module",
   "description": "Revue d'architecture et aide à la décision par analyse statique (TypeScript, Rust, Java)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/E-Jacques/Archlens.git",
+    "directory": "apps/cli"
+  },
+  "homepage": "https://github.com/E-Jacques/Archlens#readme",
+  "bugs": "https://github.com/E-Jacques/Archlens/issues",
+  "publishConfig": {
+    "access": "public"
+  },
   "bin": {
     "archlens": "dist/cli.js"
   },

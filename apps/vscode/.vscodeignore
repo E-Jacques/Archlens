@@ -5,3 +5,4 @@
 !dist/worker.mjs
 !dist/ui/**
 !dist/grammaires/**
+!LICENSE
