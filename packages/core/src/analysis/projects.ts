@@ -51,6 +51,8 @@ const CARGO_FILE = /^Cargo\.toml$/;
 const NX_FILE = /^nx\.json$/;
 const PACKAGE_FILE = /^package\.json$/;
 const PNPM_WORKSPACE_FILE = /^pnpm-workspace\.yaml$/;
+const ANGULAR_FILE = /^angular\.json$/;
+const NG_PACKAGE_FILE = /^ng-package\.json$/;
 const NX_PROJECT_FILE = /^project\.json$/;
 const ESLINT_FILE = /eslint/;
 const DEPENDENCY_CONSTRAINTS_START = /["']?depConstraints["']?\s*:\s*\[/;
@@ -64,7 +66,7 @@ const SPRING_PROFILE_FILE = /application-/;
 const COMPOSE_FILE = /^(docker-)?compose.*\.ya?ml$/;
 
 export const WANTED =
-  /(^|\/)(package\.json|project\.json|nx\.json|pnpm-workspace\.yaml|Cargo\.toml|pom\.xml|(build|settings)\.gradle(\.kts)?|tsconfig[\w.-]*\.json|\.?eslint(rc)?(\.[\w.]+)?\.?(json|[cm]?js|ts)|\.eslintrc|application(-[\w]+)?\.(ya?ml|properties)|(docker-)?compose[\w.-]*\.ya?ml)$/;
+  /(^|\/)(package\.json|project\.json|nx\.json|angular\.json|ng-package\.json|pnpm-workspace\.yaml|Cargo\.toml|pom\.xml|(build|settings)\.gradle(\.kts)?|tsconfig[\w.-]*\.json|\.?eslint(rc)?(\.[\w.]+)?\.?(json|[cm]?js|ts)|\.eslintrc|application(-[\w]+)?\.(ya?ml|properties)|(docker-)?compose[\w.-]*\.ya?ml)$/;
 
 /** Du plus précis au moins précis : « . » contient tout, même un dossier d'une seule lettre. */
 export const depth = (id: string): number => (id === '.' ? 0 : id.length);
@@ -93,6 +95,8 @@ export interface Workspace {
   declared: DeclaredReference[];
   tsPaths: TsPaths[];
   constraints: DependencyConstraint[];
+  /** Dossier d'un point d'entrée ng-packagr → fichier qu'il publie. */
+  entries: Map<string, string>;
 }
 
 const folderOf = (file: string) => posix.dirname(file);
@@ -165,6 +169,7 @@ class WorkspaceDetector {
   private readonly declared: DeclaredReference[] = [];
   private readonly tsPaths: TsPaths[] = [];
   private readonly constraints: DependencyConstraint[] = [];
+  private readonly entries = new Map<string, string>();
   /** enfant → { parent, via } issu d'une déclaration explicite d'agrégateur. */
   private readonly membership = new Map<string, { parent: string; via: string }>();
   /** Résolutions différées : tous les modules doivent être connus avant. */
@@ -173,9 +178,10 @@ class WorkspaceDetector {
     aucun: 0,
     nx: 1,
     npm: 2,
-    cargo: 3,
-    gradle: 4,
-    maven: 5,
+    angular: 3,
+    cargo: 4,
+    gradle: 5,
+    maven: 6,
   };
   private readonly ignored: (folder: string) => boolean;
   // --- Maven -----------------------------------------------------------------
@@ -212,6 +218,8 @@ class WorkspaceDetector {
 
     this.readNxConfig();
     this.readPackages();
+    this.readAngular();
+    this.readEntries();
     this.readNxProjects();
     this.readConstraints();
     this.readTsConfigs();
@@ -233,6 +241,7 @@ class WorkspaceDetector {
       declared: this.declared,
       tsPaths: this.tsPaths,
       constraints: this.constraints,
+      entries: this.entries,
     };
   }
 
@@ -549,6 +558,46 @@ class WorkspaceDetector {
       ])
         for (const otherKey of Object.keys(manifest[key] ?? {}))
           this.addReference(folder, this.npmNames.get(otherKey), 'npm', scope, file);
+    });
+  }
+
+  private readAngular(): void {
+    this.each(ANGULAR_FILE, (file, source, folder) => {
+      const { projects = {} } = JSON.parse(stripJsonc(source));
+
+      for (const [name, definition] of Object.entries<any>(projects)) {
+        // Un simple chemin renvoie au project.json du dossier, que Nx lit déjà.
+        if (!definition || typeof definition !== 'object') continue;
+        this.addAngularProject(name, joinId(folder, definition.root ?? ''), folder, file);
+      }
+
+      if (!this.byId.has(folder)) this.define(folder, 'angular', file).aggregator = true;
+    });
+  }
+
+  private addAngularProject(name: string, id: string, folder: string, file: string): void {
+    if (id !== '.' && !this.files.some((path) => path.startsWith(id + '/'))) {
+      this.missing(file, name, id);
+
+      return;
+    }
+
+    // Le nom du package.json est celui des imports : il reste le nom principal, celui d'angular.json devient un alias.
+    const known = this.byId.get(id);
+
+    this.define(id, 'angular', known?.manifest ?? file, known?.name ?? name).aliases.push(name);
+
+    if (id !== folder)
+      this.later.push(() => {
+        if (!this.membership.has(id)) this.membership.set(id, { parent: folder, via: 'angular workspace' });
+      });
+  }
+
+  private readEntries(): void {
+    this.each(NG_PACKAGE_FILE, (_, source, folder) => {
+      const entry = JSON.parse(stripJsonc(source)).lib?.entryFile;
+
+      if (typeof entry === 'string') this.entries.set(folder, joinId(folder, entry));
     });
   }
 

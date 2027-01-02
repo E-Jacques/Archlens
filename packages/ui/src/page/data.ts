@@ -53,6 +53,7 @@ const LANGUAGE_NAMES: Record<string, string> = {
   gradle: 'Gradle',
   cargo: 'Cargo',
   nx: 'Nx',
+  angular: 'Angular',
 };
 
 export const nice = (text: string): string => LANGUAGE_NAMES[text] ?? text;

@@ -90,7 +90,7 @@ Une app ouvre une pull request GitHub et montre son diff d'architecture, avec la
 
 ## Ce qui est analysé
 
-- **Modules** : Maven (y compris imbriqué), Gradle, Cargo, npm, pnpm, Nx (`project.json`, tags, dépendances implicites, frontières ESLint). Chaque classe est rattachée à son module. Les dépendances non déclarées ou inutiles sont signalées.
+- **Modules** : Maven (y compris imbriqué), Gradle, Cargo, npm, pnpm, Nx (`project.json`, tags, dépendances implicites, frontières ESLint), Angular CLI (`angular.json`, avec ses applications et ses bibliothèques). Chaque classe est rattachée à son module. Les dépendances non déclarées ou inutiles sont signalées.
 - **Échanges** : Spring, JAX-RS, Feign, Express, NestJS, serveur Node sans framework, fetch, axios, axum, actix, reqwest ; Kafka, RabbitMQ, NATS ; gRPC. Un appel est relié à la route qui le sert, même entre deux langages.
 - **Patterns** : les 23 du GoF, et ceux de l'industrie (hexagonale, clean, couches, atomic design, Feature-Sliced Design, CQRS, event sourcing, DDD, repository, saga, outbox, BFF, etc.). En TypeScript, les variantes écrites en objets et les fonctions qui s'en servent comptent comme des classes. Un cas incertain est rangé dans « Pistes », avec ce qui manque pour en être sûr. Pour les styles d'architecture, les dépendances à contresens sont listées.
 - **Changements** : routes retirées mais encore appelées, contrats modifiés, cycles, doublons, code mal rangé ou sans usage, nouvelles dépendances entre modules, paquets externes ajoutés ou changés de version (npm, Cargo), instructions des fichiers `.sql`, route qui perd sa garde, migration qui supprime des données.

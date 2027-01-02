@@ -81,6 +81,7 @@ const BUILD_LABEL: Record<string, string> = {
   cargo: 'Cargo',
   npm: 'npm',
   nx: 'Nx',
+  angular: 'Angular',
   aucun: '',
 };
 

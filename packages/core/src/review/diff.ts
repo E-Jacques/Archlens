@@ -59,7 +59,7 @@ const OPTIONAL_TYPE = /\?$|Option|Optional/;
 const LAST_WORD = /[A-Z][a-z]+$/;
 
 const BUILD_FILE =
-  /(^|\/)(pom\.xml|Cargo\.toml|package\.json|project\.json|nx\.json|(build|settings)\.gradle(\.kts)?|tsconfig[\w.-]*\.json|pnpm-workspace\.yaml|(docker-)?compose[\w.-]*\.ya?ml|archlens\.json|\.?eslint.*)$/;
+  /(^|\/)(pom\.xml|Cargo\.toml|package\.json|project\.json|nx\.json|angular\.json|ng-package\.json|(build|settings)\.gradle(\.kts)?|tsconfig[\w.-]*\.json|pnpm-workspace\.yaml|(docker-)?compose[\w.-]*\.ya?ml|archlens\.json|\.?eslint.*)$/;
 
 export interface FileChange extends RawChange {
   project: string;

@@ -108,7 +108,7 @@ export class Index {
       ).add(reference.to);
 
     this.#npm = workspace.projects
-      .filter((project) => project.build === 'npm' || project.build === 'nx')
+      .filter((project) => ['npm', 'nx', 'angular'].includes(project.build))
       .flatMap((project) => [project.name, ...project.aliases].map((name) => ({ name, id: project.id })))
       .sort((first, second) => second.name.length - first.name.length);
 
@@ -478,6 +478,7 @@ export class Index {
     const subpath = source.slice(packageName.name.length + 1);
 
     return (
+      this.#libraryEntry(posix.join(packageName.id, subpath)) ??
       (subpath
         ? (this.#probe(posix.join(packageName.id, 'src', subpath)) ??
           this.#probe(posix.join(packageName.id, subpath)))
@@ -485,6 +486,16 @@ export class Index {
           this.#probe(posix.join(packageName.id, 'index')))) ?? {
         project: packageName.id,
       }
+    );
+  }
+
+  /** Ce que publie une bibliothèque Angular, ou l'un de ses points d'entrée secondaires. */
+  #libraryEntry(folder: string): { file: FileFacts; project: string } | undefined {
+    const declared = this.workspace.entries.get(folder);
+
+    return (
+      (declared && this.#probe(declared)) ||
+      (this.#probe(posix.join(folder, 'src/public-api')) ?? this.#probe(posix.join(folder, 'src/public_api')))
     );
   }
 
