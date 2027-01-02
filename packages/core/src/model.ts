@@ -228,7 +228,7 @@ export interface FileFacts {
   hasSyntaxErrors: boolean;
 }
 
-export type BuildSystem = 'maven' | 'gradle' | 'cargo' | 'npm' | 'nx' | 'aucun';
+export type BuildSystem = 'maven' | 'gradle' | 'cargo' | 'npm' | 'nx' | 'angular' | 'aucun';
 
 /** Module de build : artefact Maven, sous-projet Gradle, crate, paquet npm ou projet Nx. */
 export interface Project {

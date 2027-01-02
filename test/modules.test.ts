@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { DEFAULTS } from '@archlens/core/config.ts';
 import { audit } from '@archlens/core/review/audit.ts';
 import type { Snapshot } from '@archlens/core/model.ts';
-import { snapshot } from './helpers.ts';
+import { snapshot, type Files } from './helpers.ts';
 import { systems } from '@archlens/core/analysis/systems.ts';
 
 const tree = (analysis: Snapshot) =>
@@ -110,6 +110,103 @@ test('Nx : project.json, tags et frontières', async () => {
       .filter((finding) => finding.rule === 'FRONTIERE-NX')
       .map((finding) => finding.title),
     ['Frontière Nx franchie : util → ui'],
+  );
+});
+
+const angularProject = (root: string, projectType = 'application') => ({ root, projectType });
+
+const LIBRARY: Files = {
+  'projects/ui/package.json': '{"name":"@ws/ui"}',
+  'projects/ui/ng-package.json': '{"lib":{"entryFile":"src/entry.ts"}}',
+  'projects/ui/src/entry.ts': `export * from './lib/button';`,
+  'projects/ui/src/lib/button.ts': 'export class Button {}',
+  'projects/ui/forms/ng-package.json': '{}',
+  'projects/ui/forms/src/public_api.ts': 'export class Field {}',
+};
+
+test('Angular CLI : applications et bibliothèques d’angular.json', async () => {
+  const app = (name: string): Files => ({
+    [`projects/${name}/src/app/home.ts`]: `import { Component } from '@angular/core';
+import { Button } from '@ws/ui';
+import { Field } from '@ws/ui/forms';
+@Component({ selector: 'app-home', template: '<p>ok</p>' })
+export class Home { button = new Button(); field = new Field(); }`,
+    [`projects/${name}/src/app/app.routes.ts`]: `import { Routes } from '@angular/router';
+import { Home } from './home';
+export const routes: Routes = [{ path: 'home', component: Home }];`,
+  });
+
+  const analysis = await snapshot({
+    'package.json': '{"name":"ws"}',
+    'tsconfig.json': '{"compilerOptions":{"paths":{"@ws/ui":["./dist/ui"]}}}',
+    'angular.json': `{
+      // Écrit par la CLI.
+      "projects": ${JSON.stringify({
+        shop: angularProject('projects/shop'),
+        admin: angularProject('projects/admin/'),
+        ui: angularProject('projects/ui', 'library'),
+        gone: angularProject('projects/gone'),
+      })},
+    }`,
+    ...LIBRARY,
+    ...app('shop'),
+    ...app('admin'),
+  });
+
+  assert.deepEqual(
+    analysis.projects
+      .map(({ id, name, build, parent }) => [id, name, build, parent])
+      .sort(([first], [second]) => first!.localeCompare(second!)),
+    [
+      ['.', 'ws', 'npm', undefined],
+      ['projects/admin', 'admin', 'angular', '.'],
+      ['projects/shop', 'shop', 'angular', '.'],
+      ['projects/ui', '@ws/ui', 'angular', '.'],
+    ],
+  );
+
+  assert.deepEqual(analysis.screens.map((screen) => screen.key).sort(), [
+    'projects/admin|/home',
+    'projects/shop|/home',
+  ]);
+
+  assert.equal(reference(analysis, 'shop', '@ws/ui')?.status, 'inférée');
+
+  // Le lien va jusqu'aux classes, par le point d'entrée déclaré comme par celui par défaut.
+  assert.deepEqual(
+    analysis.typeEdges
+      .filter((edge) => edge.from === 'projects/shop/src/app/home.ts#Home')
+      .map((edge) => edge.to)
+      .sort(),
+    ['projects/ui/forms/src/public_api.ts#Field', 'projects/ui/src/lib/button.ts#Button'],
+  );
+
+  assert.equal(analysis.warnings.length, 1);
+  assert.match(analysis.warnings[0]!, /« gone » est déclaré dans angular\.json/);
+});
+
+test('Angular CLI : application à la racine d’un sous-dossier, à côté d’une bibliothèque', async () => {
+  const files = {
+    'package.json': '{"name":"shop"}',
+    'angular.json': JSON.stringify({
+      projects: { shop: angularProject(''), ui: angularProject('projects/ui', 'library') },
+    }),
+    'src/main.ts': `import { Button } from '@ws/ui';\nexport class Main { button = new Button(); }`,
+    ...LIBRARY,
+  };
+
+  const analysis = await snapshot(
+    Object.fromEntries(Object.entries(files).map(([file, source]) => [`front/${file}`, source])),
+  );
+
+  assert.equal(owner(analysis, 'Main'), 'shop');
+  assert.equal(owner(analysis, 'Button'), '@ws/ui');
+  assert.equal(analysis.projects.find((project) => project.id === 'front/projects/ui')?.parent, 'front');
+  assert.equal(reference(analysis, 'shop', '@ws/ui')?.status, 'inférée');
+
+  assert.deepEqual(
+    audit(analysis, DEFAULTS).filter((finding) => finding.rule === 'REF-NON-DECLAREE'),
+    [],
   );
 });
 

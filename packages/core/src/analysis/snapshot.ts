@@ -303,7 +303,8 @@ function setStatus({ reference, structural, byId, reachable, tooling }: SetStatu
 
   if (reference.uses) {
     if (real.length) reference.status = 'utilisée';
-    // Nx déduit le graphe des imports : l'absence de déclaration y est normale.
+    // Nx déduit le graphe des imports, et angular.json n'a pas de quoi le déclarer : l'absence y est normale.
+    else if (from.build === 'angular') reference.status = 'inférée';
     else if (from.nx && (from.build === 'nx' || from.build === 'npm')) reference.status = 'inférée';
     else reference.status = reachable(reference.from, reference.to) ? 'transitive' : 'non déclarée';
   } else if (!real.length) reference.status = 'structurelle';
