@@ -1,4 +1,4 @@
-// Commenter : C, puis un clic sur un élément, ou un cadre autour de plusieurs. Les remarques vont dans un fichier pour un agent, ou sur la pull request.
+// Commenter : C, puis un clic sur un élément, ou un cadre autour de plusieurs. Les remarques vont dans un fichier pour un agent, ou sur la pull request ou merge request.
 import type { RefObject } from 'preact';
 import type { Touch } from '@archlens/core/review/delta.ts';
 import {
@@ -15,7 +15,7 @@ import { copy, save as store, toast } from '../lib/actions.ts';
 import { HOST } from '../lib/host.ts';
 import { Icon } from '../lib/icons.tsx';
 import { counted } from '../lib/text.ts';
-import { byId, DELTA, projects, types, VIEW, type TypeRow } from './data.ts';
+import { byId, DELTA, FORGE, projects, types, VIEW, type TypeRow } from './data.ts';
 import { Modal } from './parts.tsx';
 import { persist, repaint, saved, ui } from './state.ts';
 
@@ -586,7 +586,7 @@ function Published({ urls }: { urls: string[] }) {
       Publiée{' '}
       {urls.map((url, index) => (
         <a key={url} href={url} target="_blank" rel="noopener">
-          {index ? `, ${index + 1}` : 'sur GitHub'}
+          {index ? `, ${index + 1}` : `sur ${FORGE.name}`}
         </a>
       ))}
     </p>
@@ -647,8 +647,8 @@ function RemarkActions({ all, left, busy, sure, send, setSure }: RemarkActionsPr
           {busy
             ? 'Publication…'
             : sure
-              ? `Confirmer : publier ${counted(left.length, 'remarque')} sur la PR #${VIEW.pr.number}`
-              : 'Publier sur la pull request'}
+              ? `Confirmer : publier ${counted(left.length, 'remarque')} sur la ${FORGE.words.short} ${FORGE.words.mark}${VIEW.pr.number}`
+              : `Publier sur la ${FORGE.words.request}`}
         </button>
       ) : null}
       {HOST?.remarks ? (

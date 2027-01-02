@@ -5,7 +5,7 @@
   },
   "include": [
     "packages/node/src",
-    "packages/github/src",
+    "packages/forges/src",
     "packages/ui/src/html.ts",
     "apps/cli/src",
     "test/*.ts"

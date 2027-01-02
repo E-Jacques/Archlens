@@ -24,7 +24,14 @@ L'application s'ouvre dans le navigateur, servie par un petit serveur local. Il 
 
 - **Ce qui change en ce moment** : la branche en cours comparée à la branche principale, travail non validé compris ; « Relire le code » refait l'analyse.
 - **Deux branches à comparer**, locales ou distantes, sans les extraire.
-- **GitHub** : les pull requests du dépôt, ou d'un autre. Le jeton vient de `GH_TOKEN`, de `GITHUB_TOKEN` ou de `gh auth login` ; sinon, on le colle dans la page, et il reste en mémoire.
+- **GitHub et GitLab** : les pull requests ou merge requests du dépôt, ou d'un autre. Le jeton vient de l'environnement ou de l'outil de la forge ; sinon, on le colle dans la page, et il reste en mémoire.
+
+| | Jeton trouvé dans | Droits du jeton |
+|---|---|---|
+| GitHub | `GH_TOKEN`, `GITHUB_TOKEN`, `gh auth login` | Contents et Pull requests en lecture ; Pull requests en écriture pour commenter |
+| GitLab | `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`, `glab auth login` | `read_api` ; `api` pour commenter |
+
+**GitLab auto-hébergé** (15.7 ou plus récent) : « Auto-hébergé… », puis son adresse, sous-dossier compris s'il y en a un. Il est ajouté de lui-même si le distant du dossier y mène et que son nom contient « gitlab », ou que `glab` le connaît. `GITLAB_HOST=https://git.acme.fr` le propose à chaque lancement, et `GITLAB_TOKEN` n'est alors envoyé qu'à lui. Si son certificat vient d'une autorité interne, indiquez-la avec `NODE_EXTRA_CA_CERTS`.
 
 Le serveur n'écoute que cette machine et exige la clé contenue dans l'adresse affichée au terminal. Le code n'est ni exécuté ni envoyé ailleurs. `Ctrl C` l'arrête.
 
@@ -78,7 +85,7 @@ Sur la carte du dépôt, un bloc est un module et un plateau est un système, c'
 
 ## Commenter
 
-`C`, puis un clic sur un élément ou un cadre autour de plusieurs. Les remarques vont dans `.archlens/remarques/<branche>.json`, qu'un agent sait lire, ou sur la pull request GitHub ouverte. Voir [docs/remarques.md](docs/remarques.md).
+`C`, puis un clic sur un élément ou un cadre autour de plusieurs. Les remarques vont dans `.archlens/remarques/<branche>.json`, qu'un agent sait lire, ou sur la pull request ou merge request ouverte. Voir [docs/remarques.md](docs/remarques.md).
 
 ## Dans VS Code
 
@@ -86,7 +93,7 @@ Sur la carte du dépôt, un bloc est un module et un plateau est un système, c'
 
 ## Sur Android
 
-Une app ouvre une pull request GitHub et montre son diff d'architecture, avec la même page. L'analyse se fait sur le téléphone, en lecture seule. Voir [apps/mobile/](apps/mobile/README.md).
+Une app ouvre une pull request GitHub ou une merge request GitLab et montre son diff d'architecture, avec la même page. L'analyse se fait sur le téléphone, en lecture seule. Voir [apps/mobile/](apps/mobile/README.md).
 
 ## Ce qui est analysé
 
@@ -139,7 +146,7 @@ Facultatif : `archlens.json` à la racine.
 ```
 packages/core     analyse, revue, patterns, Mermaid ; sans Node, tourne aussi dans une page
 packages/node     disque, git local, grammaires
-packages/github   dépôts et pull requests ; n'écrit que les remarques qu'on publie
+packages/forges   GitHub et GitLab : dépôts et demandes de fusion ; n'écrit que les remarques qu'on publie
 packages/ui       l'interface (Preact) : l'accueil et la page d'analyse
 apps/cli          la commande archlens et son serveur local
 apps/mobile       l'app Android
@@ -147,6 +154,24 @@ apps/vscode       l'extension VS Code
 ```
 
 Une appli choisit une source (`SourceTree`), appelle `inspect` et donne le résultat à l'interface. Ce qui lui est propre passe par deux contrats : `HomeHost` pour l'accueil et `PageHost` pour la page.
+
+### Ajouter une forge
+
+`packages/forges` suit le patron ports et adaptateurs. Le reste du code ne connaît que le contrat (`forge.ts`) et le registre (`registry.ts`).
+
+- `Provider` décrit une forge sans la joindre : vocabulaire, adresses, en-têtes, droits du jeton, lectures permises.
+- `ForgeClient` porte ce qui est commun (pages, erreurs, téléchargement) ; l'adaptateur dit où lire et traduit les réponses.
+- `Instance` est une forge à une adresse. Le public et l'auto-hébergé suivent donc le même code.
+- `Transport` est fourni par l'appli, qui y ajoute le jeton.
+
+Pour Gitea ou Bitbucket, par exemple :
+
+1. écrire `packages/forges/src/gitea.ts`, sur le modèle de `gitlab.ts` ;
+2. l'inscrire dans `PROVIDERS` et dans `ForgeKind` ;
+3. dire où trouver son jeton, dans `OUTSIDE` (`packages/node/src/accounts.ts`) : le typage l'exige ;
+4. pour Android, ajouter sa ligne à `Kind`, dans `Forges.java`.
+
+L'accueil, la page, la publication et VS Code suivent sans changement.
 
 ```sh
 npm test            # tests de bout en bout sur de petits dépôts

@@ -7,7 +7,7 @@ import { Icon, type IconName } from '../lib/icons.tsx';
 import { PHONE } from '../lib/nav.ts';
 import { closePop } from '../lib/pop.tsx';
 import { installTypo } from '../lib/text.ts';
-import { COMPONENTS, IS_MAC, points, REVIEW, VIEW } from './data.ts';
+import { COMPONENTS, FORGE, IS_MAC, points, REVIEW, VIEW } from './data.ts';
 import { Components } from './components.tsx';
 import { startMermaid } from './diagram.ts';
 import { Exchanges } from './exchanges.tsx';
@@ -174,7 +174,7 @@ function Compared() {
     <p class="compare" title={`${VIEW.head ?? VIEW.label} comparée à ${VIEW.base ?? ''}`}>
       {VIEW.pr ? (
         <a href={VIEW.pr.url} target="_blank" rel="noopener">
-          {`#${VIEW.pr.number}`}
+          {`${FORGE.words.mark}${VIEW.pr.number}`}
           <Icon name="out" size={14} />
         </a>
       ) : null}

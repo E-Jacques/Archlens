@@ -1,7 +1,7 @@
-// Les remarques d'une relecture : à qui elles s'adressent, sous quelle forme un agent les lit, et où elles se posent dans une pull request.
+// Les remarques d'une relecture : à qui elles s'adressent, sous quelle forme un agent les lit, et où elles se posent dans une pull request ou une merge request.
 
 const MEMBER_NATURE = /^(propriété|méthode)$/;
-const HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(\d+)/;
+const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)/;
 
 export type Nature = 'propriété' | 'méthode' | 'classe' | 'fonction' | 'module' | 'fichier' | 'élément';
 /** Ce sur quoi porte une remarque. `classe` : celle d'un membre. Pas de `ligne` pour ce que la branche a retiré. */
@@ -100,24 +100,26 @@ export type Placement =
 /** Les lignes qu'un fichier de la pull request permet de commenter. Un fichier absent n'est pas dans la pull request. */
 export type Commentable = Map<string, Set<number>>;
 
-/** Lignes de la nouvelle version visibles dans un `patch` de GitHub. */
-export function linesOf(patch: string | undefined): Set<number> {
-  const out = new Set<number>();
-  let at = 0;
+/** Lignes de la nouvelle version visibles dans un diff, chacune avec son numéro dans l'ancienne si elle n'a pas changé. */
+export function oldLinesOf(patch: string | undefined): Map<number, number | undefined> {
+  const out = new Map<number, number | undefined>();
+  let [old, at] = [0, 0];
 
   for (const line of (patch ?? '').split('\n')) {
     const match = HUNK_HEADER.exec(line);
 
-    if (match) {
-      at = Number(match[1]);
-      continue;
-    }
-
-    if (at && (line[0] === '+' || line[0] === ' ')) out.add(at++);
+    if (match) [old, at] = [Number(match[1]), Number(match[2])];
+    else if (!at) continue;
+    else if (line[0] === '+') out.set(at++, undefined);
+    else if (line[0] === '-') old++;
+    else if (line[0] === ' ') out.set(at++, old++);
   }
 
   return out;
 }
+
+/** Lignes de la nouvelle version visibles dans un diff. */
+export const linesOf = (patch: string | undefined): Set<number> => new Set(oldLinesOf(patch).keys());
 
 const called = (target: Target) => `\`${target.classe ? `${target.classe}.` : ''}${target.nom}\``;
 
@@ -129,7 +131,7 @@ const whereIs = (target: Target) =>
  * - un membre : sur sa ligne ; plusieurs membres d'une même classe : sur la ligne de chacun ;
  * - une classe : sur son fichier ; un module : sur le fichier qui le déclare ;
  * - tout autre mélange : en commentaire général.
- * Quand GitHub ne permet pas la place voulue, on prend la suivante : la ligne, puis le fichier, puis le commentaire général.
+ * Quand la forge ne permet pas la place voulue, on prend la suivante : la ligne, puis le fichier, puis le commentaire général.
  */
 export function place(remark: Pick<Remark, 'texte' | 'elements'>, can: Commentable): Placement[] {
   const scope = scopeOf(remark.elements);

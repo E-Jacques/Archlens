@@ -26,7 +26,7 @@
   },
   "devDependencies": {
     "@archlens/core": "*",
-    "@archlens/github": "*",
+    "@archlens/forges": "*",
     "@archlens/node": "*",
     "@archlens/ui": "*",
     "esbuild": "^0.28.2"

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gitHub } from '@archlens/github/client.ts';
-import { publish } from '@archlens/github/remarks.ts';
+import type { Transport } from '@archlens/forges/forge.ts';
+import { github } from '@archlens/forges/github.ts';
+import { publish } from '@archlens/forges/remarks.ts';
 import {
   linesOf,
   place,
@@ -93,13 +94,15 @@ test('remarques : le fichier remis à un agent se suffit à lui-même', () => {
 
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 
-const reader = gitHub(
-  async (path) =>
-    /\/files/.test(path)
-      ? reply(200, [{ filename: 'src/loans.ts', patch: PATCH }])
-      : reply(200, { head: { sha: 'abc' } }),
-  () => true,
-);
+const reader = (write: Required<Transport>['write']) =>
+  github.client({
+    connected: () => true,
+    read: async (path) =>
+      /\/files/.test(path)
+        ? reply(200, [{ filename: 'src/loans.ts', patch: PATCH }])
+        : reply(200, { head: { sha: 'abc' } }),
+    write,
+  });
 
 const remark = (id: string, ...elements: Target[]): Remark => ({ id, texte: 'À revoir', elements, le: '' });
 
@@ -107,12 +110,12 @@ test('remarques : publication, avec repli quand GitHub refuse la ligne', async (
   const seen: [string, any][] = [];
 
   const sent = await publish(
-    reader,
-    async (path, body: any) => {
+    github,
+    reader(async (path, body: any) => {
       seen.push([path, body]);
 
       return body.line === 41 ? reply(422, {}) : reply(201, { html_url: `u${seen.length}` });
-    },
+    }),
     'moi/shop',
     7,
     [remark('a', otherRemark('add', 9), otherRemark('late', 41)), remark('b', classTarget, module)],
@@ -135,7 +138,13 @@ test('remarques : publication, avec repli quand GitHub refuse la ligne', async (
 
 test('remarques : un jeton sans droit d’écriture se dit clairement', async () => {
   await assert.rejects(
-    publish(reader, async () => reply(403, {}), 'moi/shop', 7, [remark('a', classTarget)]),
+    publish(
+      github,
+      reader(async () => reply(403, {})),
+      'moi/shop',
+      7,
+      [remark('a', classTarget)],
+    ),
     /écriture/,
   );
 });

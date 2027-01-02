@@ -4,9 +4,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { allowed, parseTarget } from '@archlens/github/client.ts';
+import { github } from '@archlens/forges/github.ts';
 import { remarksFile } from '@archlens/core/remarks.ts';
-import { branches, gitHubRepo } from '@archlens/node/repo.ts';
+import { branches, originOf } from '@archlens/node/repo.ts';
 import type { Folder } from '@archlens/ui/protocol.ts';
 import { libraryRepo } from './library.ts';
 import { serve, type App } from '../apps/cli/src/server.ts';
@@ -42,7 +42,7 @@ const dataOf = async (id: string) =>
   JSON.parse(/id="data">(.*?)<\/script>/s.exec(await (await get(`/vue/${id}`)).text())![1]);
 
 test('application : sans la clé, rien ne sort ; un autre nom d’hôte est refusé', async () => {
-  for (const path of ['/', '/api/dossier', '/gh/user', '/?cle=faux'])
+  for (const path of ['/', '/api/dossier', '/forge/github.com/user', '/?cle=faux'])
     assert.equal((await fetch(base + path, { redirect: 'manual' })).status, 403, path);
   const { port } = new URL(base);
 
@@ -105,7 +105,12 @@ test('application : relancer relit la copie de travail', async () => {
 test('application : demandes incorrectes, dites clairement', async () => {
   assert.match((await analyse({ kind: 'branche', base: '--output=/tmp/x' })).error!, /Ref git inconnue/);
   assert.equal((await get('/api/analyse', { method: 'POST', body: '{"kind":"autre"}' })).status, 400);
-  assert.equal((await get('/api/compte', { method: 'POST', body: '{"token":"a b"}' })).status, 400);
+
+  assert.equal(
+    (await get('/api/comptes', { method: 'POST', body: '{"forge":"github.com","token":"a b"}' })).status,
+    400,
+  );
+
   assert.equal((await get('/vue/0123456789abcdef')).status, 302);
 });
 
@@ -135,7 +140,7 @@ test('GitHub : seules des lectures attendues passent par le relais', async () =>
     'repos/a/b/pulls/3/files?page=2',
     'repos/a/b/tarball/abc',
   ])
-    assert.ok(allowed(path), path);
+    assert.ok(github.allowed(path), path);
   for (const path of [
     'users/x',
     'repos/a/b/keys',
@@ -145,26 +150,17 @@ test('GitHub : seules des lectures attendues passent par le relais', async () =>
     '/user',
     'repos/a',
   ])
-    assert.ok(!allowed(path), path);
-  assert.equal((await get('/gh/user/emails')).status, 403);
-  assert.equal((await get('/gh/user', { method: 'POST' })).status, 404);
+    assert.ok(!github.allowed(path), path);
+  assert.equal((await get('/forge/github.com/user/emails')).status, 403);
+  assert.equal((await get('/forge/github.com/user', { method: 'POST' })).status, 404);
 });
 
-test('GitHub : adresses reconnues, et distant du dépôt local', () => {
-  assert.deepEqual(parseTarget('voir https://github.com/moi/library/pull/12 svp'), {
-    repo: 'moi/library',
-    number: 12,
-  });
-
-  assert.deepEqual(parseTarget('moi/library'), { repo: 'moi/library', number: undefined });
-  assert.equal(parseTarget('bonjour'), undefined);
+test('application : le distant du dossier est lu par git', () => {
   const otherFolder = folder();
   const git = (...argumentList: string[]) => execFileSync('git', argumentList, { cwd: otherFolder });
 
   git('init', '-q');
-  assert.deepEqual([branches(otherFolder), gitHubRepo(otherFolder)], [[], undefined]);
-  git('remote', 'add', 'origin', 'git@github.com:moi/library.git');
-  assert.equal(gitHubRepo(otherFolder), 'moi/library');
-  git('remote', 'set-url', 'origin', 'https://github.com.pirate.example/moi/library');
-  assert.equal(gitHubRepo(otherFolder), undefined);
+  assert.deepEqual([branches(otherFolder), originOf(otherFolder)], [[], undefined]);
+  git('remote', 'add', 'origin', 'git@git.acme.fr:moi/library.git');
+  assert.equal(originOf(otherFolder), 'git@git.acme.fr:moi/library.git');
 });

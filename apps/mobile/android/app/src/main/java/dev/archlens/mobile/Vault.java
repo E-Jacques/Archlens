@@ -13,10 +13,13 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-/** Garde le jeton GitHub, chiffré par une clé qui ne sort pas du Keystore du téléphone. */
+/** Garde un jeton par forge, chiffré par une clé qui ne sort pas du Keystore du téléphone. */
 final class Vault {
     private static final String STORE = "AndroidKeyStore", ALIAS = "github", AES = "AES/GCM/NoPadding";
     private final SharedPreferences prefs;
+
+    /** GitHub garde ses clés d'origine : le jeton posé par une version précédente reste valable. */
+    private static String at(String name, String forge) { return forge.equals("github.com") ? name : name + " " + forge; }
 
     Vault(Context c) { prefs = c.getSharedPreferences("vault", Context.MODE_PRIVATE); }
 
@@ -30,30 +33,30 @@ final class Vault {
         return g.generateKey();
     }
 
-    synchronized void put(String token) {
+    synchronized void put(String forge, String token) {
         try {
             Cipher c = Cipher.getInstance(AES);
             c.init(Cipher.ENCRYPT_MODE, key());
             byte[] sealed = c.doFinal(token.getBytes(StandardCharsets.UTF_8));
-            prefs.edit().putString("iv", Base64.encodeToString(c.getIV(), Base64.NO_WRAP)).putString("token", Base64.encodeToString(sealed, Base64.NO_WRAP)).apply();
+            prefs.edit().putString(at("iv", forge), Base64.encodeToString(c.getIV(), Base64.NO_WRAP)).putString(at("token", forge), Base64.encodeToString(sealed, Base64.NO_WRAP)).apply();
         } catch (GeneralSecurityException | java.io.IOException e) {
             throw new IllegalStateException("Le coffre du téléphone est indisponible", e);
         }
     }
 
     /** Le jeton, ou null s'il n'y en a pas ou si la clé a été perdue. */
-    synchronized String get() {
-        String iv = prefs.getString("iv", null), token = prefs.getString("token", null);
+    synchronized String get(String forge) {
+        String iv = prefs.getString(at("iv", forge), null), token = prefs.getString(at("token", forge), null);
         if (iv == null || token == null) return null;
         try {
             Cipher c = Cipher.getInstance(AES);
             c.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)));
             return new String(c.doFinal(Base64.decode(token, Base64.NO_WRAP)), StandardCharsets.UTF_8);
         } catch (GeneralSecurityException | java.io.IOException | IllegalArgumentException e) {
-            clear();
+            clear(forge);
             return null;
         }
     }
 
-    synchronized void clear() { prefs.edit().clear().apply(); }
+    synchronized void clear(String forge) { prefs.edit().remove(at("iv", forge)).remove(at("token", forge)).apply(); }
 }

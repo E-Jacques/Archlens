@@ -1,10 +1,11 @@
 /** Ce que l'interface et l'appli qui l'héberge se disent. */
+import type { Address } from '@archlens/forges/registry.ts';
 
-/** Ce qu'on veut regarder. Sans `head`, une branche est la copie de travail. */
+/** Ce qu'on veut regarder. Sans `head`, une branche est la copie de travail. `forge` : l'instance, « gitlab.com ». */
 export type Request =
   | { kind: 'depot'; ref?: string }
   | { kind: 'branche'; base: string; head?: string }
-  | { kind: 'distant'; repo: string; number?: number };
+  | ({ kind: 'distant' } & Address);
 
 /** Avancement d'une analyse. `step` : 0 repérage, 1 téléchargement, 2 analyse. */
 export type Message =
@@ -31,8 +32,8 @@ export interface Folder {
   /** Ce que l'ouverture rapide lance. */
   request: Request;
   branches: FolderBranch[];
-  /** « propriétaire/dépôt » si le distant est chez GitHub. */
-  gitHub?: string;
+  /** Le dépôt distant, s'il est chez une forge connue. */
+  remote?: Address;
 }
 
 /** Posé dans la page d'analyse par l'application locale. */

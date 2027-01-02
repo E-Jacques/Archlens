@@ -4,7 +4,7 @@ import { copy, save } from '../lib/actions.ts';
 import { HOST } from '../lib/host.ts';
 import { Icon } from '../lib/icons.tsx';
 import { counted } from '../lib/text.ts';
-import { DELTA, points, REVIEW, type FindingRow } from './data.ts';
+import { DELTA, FORGE, points, REVIEW, type FindingRow } from './data.ts';
 import { GLOSSARY } from '../lib/glossary.ts';
 import { systemOf } from './map.ts';
 import type { DeltaOptions } from './delta.ts';
@@ -320,11 +320,11 @@ function Points({ title, done, fix, talk }: PointsProps) {
 function Paste({ text }: { text: string }) {
   return (
     <section>
-      <label for="texte-bilan">À coller dans la pull request</label>
+      <label for="texte-bilan">{`À coller dans la ${FORGE.words.request}`}</label>
       <textarea id="texte-bilan" readOnly value={text} />
       <button class="cta" onClick={() => copy(text, 'Compte rendu copié')}>
         <Icon name="copy" />
-        Copier pour la pull request
+        {`Copier pour la ${FORGE.words.request}`}
       </button>
       {HOST?.share ? (
         <button class="btn" onClick={() => HOST!.share!(text)}>

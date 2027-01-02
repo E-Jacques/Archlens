@@ -1,21 +1,45 @@
-// L'accueil sur le téléphone : GitHub par le relais natif, l'analyse dans un worker, les revues gardées sur place.
-import { gitHub, Trouble, type Loaded } from '@archlens/github/client.ts';
-import { startHome } from '@archlens/ui/home/home.tsx';
+// L'accueil sur le téléphone : GitHub et GitLab par le relais natif, l'analyse dans un worker, les revues gardées sur place.
+import { Trouble, type ForgeKind, type Loaded } from '@archlens/forges/forge.ts';
+import { instanceAt, type Address } from '@archlens/forges/registry.ts';
+import { startHome, type HomeAccount } from '@archlens/ui/home/home.tsx';
+import { relayed } from '@archlens/ui/home/relay.ts';
 import type { Request } from '@archlens/ui/protocol.ts';
 import { native, syncTheme } from './native.ts';
-import { shelf } from './shelf.ts';
+import { keyOf, shelf } from './shelf.ts';
 
 const MAX_ARCHIVE = 250e6;
 
-const relay = gitHub(
-  (path, signal) => fetch(`/gh/${path}`, { signal, cache: 'no-store' }),
-  () => native.hasToken(),
-);
+/** Les comptes, tels que l'appli Android les connaît à cet instant. */
+const accounts = (): HomeAccount[] =>
+  (JSON.parse(native.forges()) as { kind: ForgeKind; url: string; connected: boolean; added: boolean }[]).map(
+    ({ kind, url, connected, added }) => ({
+      instance: instanceAt(kind, url),
+      connected,
+      typed: connected,
+      added,
+    }),
+  );
 
-const keyOf = (request: Request) => {
-  if (request.kind !== 'distant') throw new Trouble('Ce téléphone ne lit que GitHub.');
+const accountOf = (forge: string) => accounts().find(({ instance }) => instance.id === forge);
 
-  return request.number ? `${request.repo}#${request.number}` : request.repo;
+const clientOf = (forge: string) => {
+  const account = accountOf(forge);
+
+  if (!account) throw new Trouble(`« ${forge} » n’est pas connu sur ce téléphone.`);
+
+  return relayed(account.instance, () => !!accountOf(forge)?.connected);
+};
+
+const addressOf = (request: Request): Address => {
+  if (request.kind !== 'distant') throw new Trouble('Ce téléphone ne lit que GitHub et GitLab.');
+
+  return request;
+};
+
+const forget = async (forge: string) => {
+  native.clearToken(forge);
+  localStorage.removeItem('archlens:seen');
+  await shelf.clear(forge);
 };
 
 const pageOf = (key: string) => `revue.html?${encodeURIComponent(key)}`;
@@ -58,39 +82,42 @@ syncTheme();
 native.busy(false);
 
 startHome({
-  gitHub: relay,
+  accounts,
+  client: clientOf,
   here: 'ce téléphone',
-  connected: () => native.hasToken(),
-  canDisconnect: () => native.hasToken(),
-  connect: async (text) => native.setToken(text),
-  disconnect: async () => {
-    native.clearToken();
-    localStorage.removeItem('archlens:seen');
-    await shelf.clear();
+  setToken: async (forge, token) => (token ? native.setToken(forge, token) : forget(forge)),
+  add: async (instance) => {
+    if (!instance.url.startsWith('https:')) throw new Trouble('Ce téléphone ne se connecte qu’en https.');
+    if (!native.addForge(instance.kind, instance.url)) throw new Trouble('L’ajout a été refusé.');
   },
-  tokenNote: 'Le jeton est chiffré sur ce téléphone et n’est envoyé qu’à GitHub.',
+  remove: async (forge) => {
+    await forget(forge);
+    native.removeForge(forge);
+  },
+  tokenNote: 'Le jeton est chiffré sur ce téléphone et n’est envoyé qu’à cette adresse.',
   recents: () => shelf.list(),
   kept: async (request) => {
-    const key = keyOf(request);
+    const key = keyOf(addressOf(request));
     const meta = await shelf.meta(key);
 
     return meta && { at: meta.at, url: pageOf(key) };
   },
   onTheme: syncTheme,
   async open(request, on, signal) {
-    const key = keyOf(request);
-    const { repo, number } = request as Extract<Request, { kind: 'distant' }>;
+    const { forge, repo, number } = addressOf(request);
+    const key = keyOf({ forge, repo, number });
+    const client = clientOf(forge);
 
     native.busy(true);
 
     try {
       on({ step: 0 });
-      const target = await relay.target(repo, number, native.version(), signal);
+      const target = await client.target(repo, number, native.version(), signal);
 
       if ((await shelf.meta(key).catch(() => undefined))?.id === target.id) return pageOf(key);
       on({ step: 1, title: target.title });
 
-      const job = await relay.load(target, {
+      const job = await client.load(target, {
         signal,
         max: MAX_ARCHIVE,
         onBytes: (bytes) => on({ step: 1, bytes }),
@@ -99,7 +126,7 @@ startHome({
       on({ step: 2 });
       const view = await compute(job, signal, (detail) => on({ step: 2, detail }));
 
-      await shelf.put({ key, repo, number, id: target.id, title: target.title, at: Date.now() }, view);
+      await shelf.put({ key, forge, repo, number, id: target.id, title: target.title, at: Date.now() }, view);
 
       return pageOf(key);
     } finally {

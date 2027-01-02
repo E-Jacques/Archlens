@@ -4,14 +4,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setGrammars } from '@archlens/core/extract/grammars.ts';
 import type { View } from '@archlens/core/report/view.ts';
-import { GITHUB_API, gitHub, gitHubHeaders, toJob, Trouble } from '@archlens/github/client.ts';
-import { run } from '@archlens/github/run.ts';
+import { toJob, Trouble } from '@archlens/forges/forge.ts';
+import { connect } from '@archlens/forges/registry.ts';
+import { direct } from '@archlens/node/transport.ts';
+import { run } from '@archlens/forges/run.ts';
 import {
   branches,
   compareLocal,
-  gitHubRepo,
   inspectLocal,
   mainBranch,
+  originOf,
   situation,
 } from '@archlens/node/repo.ts';
 import { html } from '@archlens/ui/html.ts';
@@ -32,7 +34,7 @@ const say = (answer: Answer) =>
   });
 
 async function view(options: Extract<Ask, { kind: 'analyse' }>): Promise<View> {
-  const { request, root, token } = options;
+  const { request, root, token, instance } = options;
 
   const otherOptions = {
     lenient: true,
@@ -52,15 +54,18 @@ async function view(options: Extract<Ask, { kind: 'analyse' }>): Promise<View> {
       })
     ).view;
 
-  const gitHub = client(token);
+  const client = connect(
+    instance!,
+    direct(instance!, () => token),
+  );
 
-  const target = await gitHub.target(request.repo, request.number, '');
+  const target = await client.target(request.repo, request.number, '');
 
   await say({ detail: target.title });
 
   return run(
     toJob(
-      await gitHub.load(target, {
+      await client.load(target, {
         max: 1e9,
         onBytes: (count) => {
           void say({ detail: `Téléchargement : ${Math.round(count / MEGABYTE)} Mo` });
@@ -68,17 +73,6 @@ async function view(options: Extract<Ask, { kind: 'analyse' }>): Promise<View> {
       }),
     ),
     otherOptions.onProgress,
-  );
-}
-
-function client(token: string | undefined) {
-  return gitHub(
-    (path, signal) =>
-      fetch(GITHUB_API + path, {
-        signal,
-        headers: gitHubHeaders(token),
-      }),
-    () => !!token,
   );
 }
 
@@ -99,8 +93,8 @@ process.once('message', async (question: Ask) => {
               ? { kind: 'branche', base: otherSituation.base! }
               : { kind: 'depot' },
           branches: branches(question.root),
-          gitHub: gitHubRepo(question.root),
         },
+        origin: originOf(question.root),
       });
     } else {
       const otherView = await view(question);
